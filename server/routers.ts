@@ -7,6 +7,8 @@ import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import * as db from "./db";
 import { computeIntent, isRecruitSource, sendFubNote, sendToFub, sendWebsiteInquiryToFub, WEBSITE_INQUIRY_SOURCE, WEBSITE_INQUIRY_TAG } from "./fub";
 import { stevenUserId } from "./dealsFub";
+import { callTimeNoteBody, callTimeToken, createCallTimeTask, verifyCallTimeToken } from "./callTime";
+import { isValidCallSlot } from "@shared/callSlots";
 import { emailWebsiteInquiryCopy } from "./inquiryEmail";
 import { buildActivityNote } from "./activityNote";
 import { extractCriteria, matchListings } from "./aiSearch";
@@ -400,8 +402,34 @@ export const appRouter = router({
         }).catch(() => undefined);
       }
 
-      return { success: true, intent } as const;
+      // Dec 5, 2026: the Get Started thank-you step offers a call-time picker; this token ties the pick to this lead.
+      return { success: true, intent, leadId, callToken: callTimeToken(leadId) } as const;
     }),
+    /**
+     * Dec 5, 2026 (Peter: "get it done"): after leaving their number on Get Started, the visitor may pick an hour for
+     * the call. Writes a FUB note plus a Call task due at that time, assigned to whoever holds the lead. Number first,
+     * always: this only exists after a submit, and only for that lead (signed token).
+     */
+    pickCallTime: publicProcedure
+      .input(z.object({ leadId: z.number().int().positive(), token: z.string().min(10).max(200), slot: z.string().datetime() }))
+      .mutation(async ({ input }) => {
+        if (!verifyCallTimeToken(input.leadId, input.token)) throw new TRPCError({ code: "FORBIDDEN" });
+        const at = new Date(input.slot);
+        if (!isValidCallSlot(at)) throw new TRPCError({ code: "BAD_REQUEST", message: "That time isn't available. Please pick another." });
+        const lead = (await db.getLeads()).find((row) => row.id === input.leadId);
+        if (!lead) throw new TRPCError({ code: "NOT_FOUND" });
+        const body = callTimeNoteBody(at);
+        await db.updateLead(input.leadId, { message: [lead.message, body].filter(Boolean).join("\n") });
+        if (lead.fubId) {
+          const note = await sendFubNote(lead.fubId, "Call time picked on website", body);
+          if (!note.ok) console.error("[call-time] FUB note failed:", note.error);
+          const task = await createCallTimeTask(lead.fubId, at);
+          if (!task.ok) console.error("[call-time] FUB task failed:", task.error);
+        } else {
+          notifyOwner({ title: `Call time picked (no FUB contact): ${lead.name}`, content: `${body}\nPhone: ${lead.phone ?? "—"}` }).catch(() => undefined);
+        }
+        return { ok: true as const };
+      }),
     list: adminProcedure.query(() => db.getLeads()),
     /**
      * Nov 3, 2026 (Peter: Claude texts every website sign-up as Pete from his Mac, and every send and reply is a

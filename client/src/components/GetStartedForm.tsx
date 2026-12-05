@@ -8,7 +8,8 @@ import { markLeadCaptured } from "@/lib/leadSession";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { MessageSquareText } from "lucide-react";
+import { CalendarClock, Check, MessageSquareText } from "lucide-react";
+import { callSlotLabel, upcomingCallSlots } from "@shared/callSlots";
 import { cn } from "@/lib/utils";
 
 /**
@@ -24,12 +25,14 @@ export default function GetStartedForm({ compact = false }: { compact?: boolean 
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [done, setDone] = useState(false);
+  const [callLink, setCallLink] = useState<{ leadId: number; token: string } | null>(null);
 
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const submit = trpc.leads.submit.useMutation({
-    onSuccess: () => {
+    onSuccess: (res) => {
       setDone(true);
+      if (res && "callToken" in res && res.callToken && res.leadId) setCallLink({ leadId: res.leadId, token: res.callToken });
       markLeadCaptured(); // suppresses the exit-intent nudge for the rest of the session
     },
     onError: (err) => setSubmitError(humanizeSubmitError(err)),
@@ -43,6 +46,7 @@ export default function GetStartedForm({ compact = false }: { compact?: boolean 
         <p className="text-sm text-muted-foreground max-w-sm">
           We'll text you in the next few minutes to hear what you're looking for — we typically respond within 30 minutes.
         </p>
+        {callLink && <CallTimePicker leadId={callLink.leadId} token={callLink.token} />}
       </div>
     );
   }
@@ -128,5 +132,54 @@ export default function GetStartedForm({ compact = false }: { compact?: boolean 
         and <Link href="/terms" className="underline underline-offset-2 hover:text-gold">Terms</Link>.
       </p>
     </form>
+  );
+}
+
+/**
+ * Dec 5, 2026 (Peter: "get it done"): optional call-time picker shown after the number is in. Number first, always;
+ * this is the same "what's a good time for a quick call" question the texts ask, one step sooner. The pick lands on
+ * the FUB contact as a note and a Call task for whoever holds the lead.
+ */
+function CallTimePicker({ leadId, token }: { leadId: number; token: string }) {
+  const [slots] = useState(() => upcomingCallSlots());
+  const [picked, setPicked] = useState<Date | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const pick = trpc.leads.pickCallTime.useMutation({
+    onError: (err) => { setPicked(null); setError(humanizeSubmitError(err)); },
+  });
+
+  if (slots.length === 0) return null;
+
+  if (picked && pick.isSuccess) {
+    return (
+      <div data-call-time-picked className="mt-4 flex items-center gap-2 text-sm text-foreground">
+        <Check className="h-4 w-4 text-gold" /> You're set for {callSlotLabel(picked)}. We'll call you then.
+      </div>
+    );
+  }
+
+  return (
+    <div data-call-time-picker className="mt-6 w-full max-w-sm border-t border-border pt-6">
+      <p className="flex items-center justify-center gap-2 font-serif text-lg text-foreground">
+        <CalendarClock className="h-5 w-5 text-gold" /> Want to pick a time for a quick call?
+      </p>
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        {slots.map((slot) => (
+          <button
+            key={slot.toISOString()}
+            type="button"
+            disabled={pick.isPending}
+            onClick={() => { setError(null); setPicked(slot); pick.mutate({ leadId, token, slot: slot.toISOString() }); }}
+            className={cn(
+              "min-h-11 border border-border bg-secondary/60 px-3 text-sm transition-colors hover:border-gold hover:text-gold disabled:opacity-60",
+              picked?.getTime() === slot.getTime() && "border-gold text-gold",
+            )}>
+            {callSlotLabel(slot)}
+          </button>
+        ))}
+      </div>
+      {error && <p role="alert" className="mt-3 text-[11px] text-destructive">{error}</p>}
+      <p className="mt-3 text-[11px] text-muted-foreground">Central time. Or skip it, and we'll just text you.</p>
+    </div>
   );
 }

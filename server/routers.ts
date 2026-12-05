@@ -421,13 +421,23 @@ export const appRouter = router({
         // One pick per lead, claimed atomically BEFORE anything goes to FUB: a repeat or a simultaneous second request
         // changes nothing, so there are never duplicate appointments.
         const claim = `${CALL_PICKED_MARKER} (booking ${at.toISOString()})`;
-        if (!(await db.reserveCallPick(input.leadId, CALL_PICKED_MARKER, claim))) return { ok: true as const };
-        const alert = async (title: string, content: string) => {
+        if (!(await db.reserveCallPick(input.leadId, CALL_PICKED_MARKER, claim))) {
+          // Someone already claimed this lead's pick. Only say "you're set" if that booking actually finished (its
+          // note body, "<marker>: <time>", is on the row); a claim still in progress (or one whose request died)
+          // gets a retry message instead of a false confirmation.
+          const now = (await db.getLeads()).find((row) => row.id === input.leadId);
+          if ((now?.message ?? "").includes(`${CALL_PICKED_MARKER}: `)) return { ok: true as const };
+          throw new TRPCError({ code: "CONFLICT", message: "We're still saving your time. Give it a moment, or we'll just text you." });
+        }
+        const alert = async (title: string, content: string): Promise<boolean> => {
           // Awaited, and a failure is logged loudly rather than swallowed.
           try {
-            if (!(await notifyOwner({ title, content }))) console.error("[call-time] owner alert was not delivered:", title);
+            const delivered = await notifyOwner({ title, content });
+            if (!delivered) console.error("[call-time] owner alert was not delivered:", title);
+            return delivered;
           } catch (err) {
             console.error("[call-time] owner alert failed:", title, err);
+            return false;
           }
         };
         const remember = async (line: string) => {
@@ -457,9 +467,14 @@ export const appRouter = router({
               `${r.noteBody}\nPhone: ${lead.phone ?? "—"}\nFUB contact ${lead.fubId}: ${problems.join("; ")}.`);
           }
         } else {
+          // No FUB contact: the owner alert is the only place a person sees this. If it didn't go out, don't tell the
+          // visitor they're set.
           const body = callTimeNoteBody(at);
+          if (!(await alert(`Call time picked (no FUB contact): ${lead.name}`, `${body}\nPhone: ${lead.phone ?? "—"}`))) {
+            try { await db.releaseCallPick(input.leadId, claim); } catch (err) { console.error("[call-time] release failed:", err); }
+            throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "We couldn't save that time. Please try again, or we'll just text you." });
+          }
           await remember(body);
-          await alert(`Call time picked (no FUB contact): ${lead.name}`, `${body}\nPhone: ${lead.phone ?? "—"}`);
         }
         return { ok: true as const };
       }),

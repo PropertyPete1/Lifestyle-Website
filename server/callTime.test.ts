@@ -175,7 +175,11 @@ describe("wiring", () => {
     const routers = readFileSync(new URL("./routers.ts", import.meta.url), "utf8");
     const pick = routers.slice(routers.indexOf("pickCallTime:"), routers.indexOf("list: adminProcedure"));
     // The claim is one atomic DB update, made before anything goes to FUB.
-    expect(pick).toMatch(/if \(!\(await db\.reserveCallPick\(input\.leadId, CALL_PICKED_MARKER, claim\)\)\) return \{ ok: true as const \}/);
+    expect(pick).toMatch(/if \(!\(await db\.reserveCallPick\(input\.leadId, CALL_PICKED_MARKER, claim\)\)\) \{/);
+    // A losing request only says "you're set" when the winner's booking finished; otherwise it's told to retry.
+    expect(pick).toMatch(/includes\(`\$\{CALL_PICKED_MARKER\}: `\)\) return \{ ok: true as const \};\s*throw new TRPCError\(\{ code: "CONFLICT"/);
+    // No FUB contact and the alert didn't go out: release and error, never a false "you're set".
+    expect(pick).toMatch(/No FUB contact: the owner alert[\s\S]*if \(!\(await alert\([\s\S]*releaseCallPick[\s\S]*INTERNAL_SERVER_ERROR/);
     expect(pick.indexOf("reserveCallPick")).toBeLessThan(pick.indexOf("scheduleCallInFub("));
     expect(pick).toContain("Website call time needs a manual check");
     // Owner alerts are awaited and their failure is logged, never swallowed.

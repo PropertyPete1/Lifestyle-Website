@@ -418,29 +418,48 @@ export const appRouter = router({
         if (!isValidCallSlot(at)) throw new TRPCError({ code: "BAD_REQUEST", message: "That time isn't available. Please pick another." });
         const lead = (await db.getLeads()).find((row) => row.id === input.leadId);
         if (!lead) throw new TRPCError({ code: "NOT_FOUND" });
-        // One pick per lead: a repeat (double tap, retried request) changes nothing, so no duplicate appointments.
-        if ((lead.message ?? "").includes(CALL_PICKED_MARKER)) return { ok: true as const };
+        // One pick per lead, claimed atomically BEFORE anything goes to FUB: a repeat or a simultaneous second request
+        // changes nothing, so there are never duplicate appointments.
+        const claim = `${CALL_PICKED_MARKER} (booking ${at.toISOString()})`;
+        if (!(await db.reserveCallPick(input.leadId, CALL_PICKED_MARKER, claim))) return { ok: true as const };
+        const alert = async (title: string, content: string) => {
+          // Awaited, and a failure is logged loudly rather than swallowed.
+          try {
+            if (!(await notifyOwner({ title, content }))) console.error("[call-time] owner alert was not delivered:", title);
+          } catch (err) {
+            console.error("[call-time] owner alert failed:", title, err);
+          }
+        };
+        const remember = async (line: string) => {
+          try { await db.appendLeadMessage(input.leadId, line); } catch (err) { console.error("[call-time] lead row update failed:", err); }
+        };
         if (lead.fubId) {
           const r = await scheduleCallInFub(lead.fubId, at, lead.name ?? "");
-          await db.updateLead(input.leadId, { message: [lead.message, r.noteBody].filter(Boolean).join("\n") });
-          // The visitor was told "we'll call you then": if it didn't land on a calendar (or isn't tracked), a person
+          if (!r.appointmentId && !r.taskSet && !r.noteOk) {
+            // Nothing reached FUB at all. Don't tell the visitor they're set: release the claim so they can try again,
+            // and tell the owner.
+            try { await db.releaseCallPick(input.leadId, claim); } catch (err) { console.error("[call-time] release failed:", err); }
+            await alert(`Website call time FAILED to save: ${lead.name}`,
+              `${r.noteBody}\nPhone: ${lead.phone ?? "—"}\nFUB contact ${lead.fubId}: appointment, Call task and note all failed.`);
+            throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "We couldn't save that time. Please try again, or we'll just text you." });
+          }
+          await remember(r.noteBody);
+          // The visitor is told "we'll call you then": if it didn't land on a calendar (or isn't tracked), a person
           // needs to know.
           const problems = [
-            !r.appointmentId && (r.taskSet ? "calendar appointment failed (a Call task was set instead)" : "calendar appointment AND Call task both failed"),
+            !r.appointmentId && (r.taskSet ? "calendar appointment failed (a Call task was set instead)" : "calendar appointment AND Call task both failed (only the note was saved)"),
             r.appointmentId && !r.noteOk && "note failed, so the appointment won't move if the lead is handed off",
             r.appointmentId && r.noteOk && !r.tagOk && "tag failed, so the appointment won't move if the lead is handed off",
             !r.appointmentId && !r.noteOk && "FUB note failed",
           ].filter(Boolean);
           if (problems.length) {
-            notifyOwner({
-              title: `Website call time needs a manual check: ${lead.name}`,
-              content: `${r.noteBody}\nPhone: ${lead.phone ?? "—"}\nFUB contact ${lead.fubId}: ${problems.join("; ")}.`,
-            }).catch(() => undefined);
+            await alert(`Website call time needs a manual check: ${lead.name}`,
+              `${r.noteBody}\nPhone: ${lead.phone ?? "—"}\nFUB contact ${lead.fubId}: ${problems.join("; ")}.`);
           }
         } else {
           const body = callTimeNoteBody(at);
-          await db.updateLead(input.leadId, { message: [lead.message, body].filter(Boolean).join("\n") });
-          notifyOwner({ title: `Call time picked (no FUB contact): ${lead.name}`, content: `${body}\nPhone: ${lead.phone ?? "—"}` }).catch(() => undefined);
+          await remember(body);
+          await alert(`Call time picked (no FUB contact): ${lead.name}`, `${body}\nPhone: ${lead.phone ?? "—"}`);
         }
         return { ok: true as const };
       }),

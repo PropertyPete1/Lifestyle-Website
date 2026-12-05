@@ -174,9 +174,16 @@ describe("wiring", () => {
   it("a second pick for the same lead changes nothing, and a failed booking alerts the owner", () => {
     const routers = readFileSync(new URL("./routers.ts", import.meta.url), "utf8");
     const pick = routers.slice(routers.indexOf("pickCallTime:"), routers.indexOf("list: adminProcedure"));
-    expect(pick).toMatch(/includes\(CALL_PICKED_MARKER\)\) return \{ ok: true as const \}/);
-    expect(pick.indexOf("CALL_PICKED_MARKER")).toBeLessThan(pick.indexOf("scheduleCallInFub("));
+    // The claim is one atomic DB update, made before anything goes to FUB.
+    expect(pick).toMatch(/if \(!\(await db\.reserveCallPick\(input\.leadId, CALL_PICKED_MARKER, claim\)\)\) return \{ ok: true as const \}/);
+    expect(pick.indexOf("reserveCallPick")).toBeLessThan(pick.indexOf("scheduleCallInFub("));
     expect(pick).toContain("Website call time needs a manual check");
+    // Owner alerts are awaited and their failure is logged, never swallowed.
+    expect(pick).not.toMatch(/notifyOwner\([^)]*\)\.catch\(\(\) => undefined\)/);
+    // Nothing reached FUB: the claim is released and the visitor gets an error instead of "you're set".
+    expect(pick).toMatch(/releaseCallPick[\s\S]*INTERNAL_SERVER_ERROR/);
+    const dbSrc = readFileSync(new URL("./db.ts", import.meta.url), "utf8");
+    expect(dbSrc).toMatch(/LOCATE\(\$\{marker\}, \$\{leads\.message\}\) = 0/);
   });
 
   it("the picker only appears after the number is in", () => {

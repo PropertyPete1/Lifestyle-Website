@@ -313,6 +313,36 @@ export async function updateLead(id: number, data: Partial<InsertLead>) {
   await db.update(leads).set(data).where(eq(leads.id, id));
 }
 
+/**
+ * Call-time picker (Dec 5 review fix): claim the one pick a lead gets, atomically. A single conditional UPDATE appends
+ * `line` only when the lead's message doesn't contain `marker` yet, so two simultaneous picks can't both win.
+ * Returns true for the request that claimed it.
+ */
+export async function reserveCallPick(id: number, marker: string, line: string): Promise<boolean> {
+  const db = await getDb();
+  if (!db) throw new Error("DB unavailable");
+  const result = await db
+    .update(leads)
+    .set({ message: sql`CONCAT(COALESCE(${leads.message}, ''), ${"\n" + line})` })
+    .where(and(eq(leads.id, id), sql`(${leads.message} IS NULL OR LOCATE(${marker}, ${leads.message}) = 0)`));
+  const header = (Array.isArray(result) ? result[0] : result) as { affectedRows?: number };
+  return Number(header?.affectedRows ?? 0) === 1;
+}
+
+/** Undo a claim (the booking failed everywhere), so the visitor can try again. */
+export async function releaseCallPick(id: number, line: string): Promise<void> {
+  const db = await getDb();
+  if (!db) throw new Error("DB unavailable");
+  await db.update(leads).set({ message: sql`REPLACE(${leads.message}, ${"\n" + line}, '')` }).where(eq(leads.id, id));
+}
+
+/** Append a line to the lead's message without overwriting what another request wrote meanwhile. */
+export async function appendLeadMessage(id: number, line: string): Promise<void> {
+  const db = await getDb();
+  if (!db) throw new Error("DB unavailable");
+  await db.update(leads).set({ message: sql`CONCAT(COALESCE(${leads.message}, ''), ${"\n" + line})` }).where(eq(leads.id, id));
+}
+
 export async function getLeads() {
   const db = await getDb();
   if (!db) return [];

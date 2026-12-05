@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { callSlotLabel, callSlotLong, centralToUtc, isValidCallSlot, upcomingCallSlots } from "@shared/callSlots";
-import { callTimeToken, createCallTimeTask, verifyCallTimeToken } from "./callTime";
+import { callTimeNoteBody, callTimeToken, createCallTimeTask, scheduleCallInFub, verifyCallTimeToken, WEBSITE_CALL_TAG } from "./callTime";
 
 // Sat Dec 5 2026, 11:48 AM Central (CST, UTC-6).
 const NOW = new Date("2026-12-05T17:48:00Z");
@@ -71,6 +71,67 @@ describe("FUB call task", () => {
     expect(await createCallTimeTask("777", at)).toEqual({ ok: true });
     const task = JSON.parse(calls.find((c) => c.url.endsWith("/tasks"))!.body!);
     expect(task).toMatchObject({ personId: 777, type: "Call", dueDateTime: at.toISOString(), assignedUserId: 35 });
+  });
+});
+
+describe("FUB calendar appointment", () => {
+  afterEach(() => { vi.unstubAllGlobals(); delete process.env.FUB_API_KEY; });
+
+  function stubFub(assignedUserId: number | null, apptId = 5150) {
+    const calls: { url: string; method: string; body?: any }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(init.body as string) : undefined });
+      if (url.includes("/people/") && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify({ assignedUserId }), { status: 200 });
+      if (url.includes("/appointments")) return new Response(JSON.stringify({ id: apptId }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    }));
+    return calls;
+  }
+
+  it("puts a 30-minute appointment on the holder's calendar, invites nobody by email, tags the contact", async () => {
+    process.env.FUB_API_KEY = "k";
+    const calls = stubFub(35);
+    const at = new Date("2026-12-05T21:00:00Z");
+    expect(await scheduleCallInFub("777", at, "Jose Reyes")).toEqual({ appointmentId: 5150, userId: 35 });
+
+    const appt = calls.find((c) => c.url.includes("/appointments"))!;
+    expect(appt.method).toBe("POST");
+    expect(appt.url).toContain("sendInvitation=false");
+    expect(appt.body).toMatchObject({
+      title: "Call: Jose Reyes (picked on website)",
+      start: "2026-12-05T21:00:00.000Z",
+      end: "2026-12-05T21:30:00.000Z",
+      invitees: [{ userId: 35 }, { personId: 777 }],
+    });
+
+    const tag = calls.find((c) => c.method === "PUT" && c.url.includes("/people/777"))!;
+    expect(tag.url).toContain("mergeTags=true");
+    expect(tag.body).toEqual({ tags: [WEBSITE_CALL_TAG] });
+
+    // One holder lookup serves both the task and the appointment.
+    expect(calls.filter((c) => c.method === "GET").length).toBe(1);
+    expect(calls.find((c) => c.url.endsWith("/tasks"))!.body).toMatchObject({ assignedUserId: 35 });
+  });
+
+  it("no tag when the appointment fails, so the runner has nothing to chase", async () => {
+    process.env.FUB_API_KEY = "k";
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.includes("/appointments")) return new Response("nope", { status: 500 });
+      return new Response(JSON.stringify({ assignedUserId: 35 }), { status: 200 });
+    }));
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(await scheduleCallInFub("777", new Date("2026-12-05T21:00:00Z"), "Jose")).toEqual({ appointmentId: null, userId: 35 });
+    expect(calls.some((c) => c.startsWith("PUT"))).toBe(false);
+    err.mockRestore();
+  });
+
+  it("the note carries the line the runner reads", () => {
+    const at = new Date("2026-12-05T21:00:00Z");
+    const body = callTimeNoteBody(at, { appointmentId: 5150, userId: 35 });
+    expect(body.split("\n").pop()).toBe("[website-call appt=5150 start=2026-12-05T21:00:00.000Z user=35]");
+    expect(callTimeNoteBody(at)).not.toContain("[website-call");
   });
 });
 

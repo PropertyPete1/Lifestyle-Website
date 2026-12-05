@@ -38,7 +38,7 @@ export function isValidCallSlot(at: Date, now: Date = new Date()): boolean {
   if (t - now.getTime() < CALL_MIN_LEAD_MS) return false;
   if (t - now.getTime() > CALL_WINDOW_DAYS * 86_400_000) return false;
   const p = centralParts(at);
-  return p.min === 0 && at.getUTCSeconds() === 0 && p.h >= CALL_FIRST_HOUR && p.h <= CALL_LAST_START_HOUR;
+  return p.min === 0 && at.getUTCSeconds() === 0 && at.getUTCMilliseconds() === 0 && p.h >= CALL_FIRST_HOUR && p.h <= CALL_LAST_START_HOUR;
 }
 
 /** The next bookable slots, earliest first. */

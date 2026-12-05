@@ -92,7 +92,7 @@ describe("FUB calendar appointment", () => {
     process.env.FUB_API_KEY = "k";
     const calls = stubFub(35);
     const at = new Date("2026-12-05T21:00:00Z");
-    expect(await scheduleCallInFub("777", at, "Jose Reyes")).toEqual({ appointmentId: 5150, userId: 35 });
+    expect(await scheduleCallInFub("777", at, "Jose Reyes")).toMatchObject({ appointmentId: 5150, userId: 35, taskSet: false, noteOk: true, tagOk: true });
 
     const appt = calls.find((c) => c.url.includes("/appointments"))!;
     expect(appt.method).toBe("POST");
@@ -108,23 +108,51 @@ describe("FUB calendar appointment", () => {
     expect(tag.url).toContain("mergeTags=true");
     expect(tag.body).toEqual({ tags: [WEBSITE_CALL_TAG] });
 
-    // One holder lookup serves both the task and the appointment.
-    expect(calls.filter((c) => c.method === "GET").length).toBe(1);
-    expect(calls.find((c) => c.url.endsWith("/tasks"))!.body).toMatchObject({ assignedUserId: 35 });
+    // No Call task when the appointment lands: the appointment follows the lead, a task would stay behind with Laila.
+    expect(calls.some((c) => c.url.endsWith("/tasks"))).toBe(false);
+    // Order: holder, appointment, note (with the ref line), THEN the tag, so the runner never sees a tag without it.
+    const order = calls.map((c) => `${c.method} ${c.url.replace(/^.*\/v1/, "").split("?")[0]}`);
+    expect(order).toEqual(["GET /people/777", "POST /appointments", "POST /notes", "PUT /people/777"]);
+    expect(calls.find((c) => c.url.endsWith("/notes"))!.body.body).toContain("[website-call appt=5150 start=2026-12-05T21:00:00.000Z user=35]");
   });
 
-  it("no tag when the appointment fails, so the runner has nothing to chase", async () => {
+  it("appointment fails: falls back to a Call task on the holder, note says so, no tag", async () => {
     process.env.FUB_API_KEY = "k";
-    const calls: string[] = [];
+    const calls: { url: string; method: string; body?: any }[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-      calls.push(`${init?.method ?? "GET"} ${url}`);
+      calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(init.body as string) : undefined });
       if (url.includes("/appointments")) return new Response("nope", { status: 500 });
       return new Response(JSON.stringify({ assignedUserId: 35 }), { status: 200 });
     }));
     const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    expect(await scheduleCallInFub("777", new Date("2026-12-05T21:00:00Z"), "Jose")).toEqual({ appointmentId: null, userId: 35 });
+    const r = await scheduleCallInFub("777", new Date("2026-12-05T21:00:00Z"), "Jose");
+    expect(r).toMatchObject({ appointmentId: null, userId: 35, taskSet: true, tagOk: false });
+    expect(calls.find((c) => c.url.endsWith("/tasks"))!.body).toMatchObject({ assignedUserId: 35, type: "Call" });
+    expect(r.noteBody).toContain("a Call task is set for that time instead");
+    expect(r.noteBody).not.toContain("[website-call");
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    err.mockRestore();
+  });
+
+  it("the tag is skipped when the note fails, so no tagged contact ever lacks its ref line", async () => {
+    process.env.FUB_API_KEY = "k";
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.includes("/appointments")) return new Response(JSON.stringify({ id: 5150 }), { status: 200 });
+      if (url.endsWith("/notes")) return new Response("down", { status: 503 });
+      return new Response(JSON.stringify({ assignedUserId: 35 }), { status: 200 });
+    }));
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const r = await scheduleCallInFub("777", new Date("2026-12-05T21:00:00Z"), "Jose");
+    expect(r).toMatchObject({ appointmentId: 5150, noteOk: false, tagOk: false });
     expect(calls.some((c) => c.startsWith("PUT"))).toBe(false);
     err.mockRestore();
+  });
+
+  it("refuses a slot with stray milliseconds", () => {
+    expect(isValidCallSlot(new Date("2026-12-05T22:00:00.999Z"), NOW)).toBe(false);
+    expect(isValidCallSlot(new Date("2026-12-05T22:00:00.000Z"), NOW)).toBe(true);
   });
 
   it("the note carries the line the runner reads", () => {
@@ -141,6 +169,14 @@ describe("wiring", () => {
     expect(routers).toContain("callToken: callTimeToken(leadId)");
     expect(routers).toContain("verifyCallTimeToken(input.leadId, input.token)");
     expect(routers).toContain("isValidCallSlot(at)");
+  });
+
+  it("a second pick for the same lead changes nothing, and a failed booking alerts the owner", () => {
+    const routers = readFileSync(new URL("./routers.ts", import.meta.url), "utf8");
+    const pick = routers.slice(routers.indexOf("pickCallTime:"), routers.indexOf("list: adminProcedure"));
+    expect(pick).toMatch(/includes\(CALL_PICKED_MARKER\)\) return \{ ok: true as const \}/);
+    expect(pick.indexOf("CALL_PICKED_MARKER")).toBeLessThan(pick.indexOf("scheduleCallInFub("));
+    expect(pick).toContain("Website call time needs a manual check");
   });
 
   it("the picker only appears after the number is in", () => {

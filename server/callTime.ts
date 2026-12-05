@@ -1,13 +1,13 @@
 /**
  * Call-time picker, server side (Dec 5, 2026). After Get Started, the visitor can pick an hour for the call. The pick
- * goes on their FUB contact as a note plus a Call task due at that hour, assigned to whoever holds the lead right
- * then (so it follows the lead to the agent who takes it, and the speed-to-lead team sees it).
+ * goes on their FUB contact as a calendar appointment with whoever holds the lead, plus a note (a Call task only as
+ * the fallback when the appointment can't be created). See scheduleCallInFub for the order.
  *
  * The page only knows the lead id it was just given, so each submit also returns a signed token for that id. A pick
  * without a matching token is refused, so nobody can write notes onto other people's contacts.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { fubHeaders } from "./fub";
+import { fubHeaders, sendFubNote } from "./fub";
 import { callSlotLong } from "@shared/callSlots";
 
 const FUB_API_URL = "https://api.followupboss.com/v1";
@@ -44,11 +44,16 @@ export function callTimeRefLine(ref: { appointmentId: number; at: Date; userId: 
   return `[website-call appt=${ref.appointmentId} start=${ref.at.toISOString()} user=${ref.userId ?? 0}]`;
 }
 
-export function callTimeNoteBody(at: Date, ref?: { appointmentId: number; userId: number | null }): string {
-  const lines = [`Picked a call time on the website: ${callSlotLong(at)}. Call them then (a Call task is set for that time).`];
+/** Marker the router uses to refuse a second pick for the same lead (no duplicate appointments). */
+export const CALL_PICKED_MARKER = "Picked a call time on the website";
+
+export function callTimeNoteBody(at: Date, ref?: { appointmentId: number; userId: number | null }, taskSet = false): string {
+  const lines = [`${CALL_PICKED_MARKER}: ${callSlotLong(at)}. Call them then.`];
   if (ref) {
     lines.push("It's on the calendar of whoever holds the lead, and moves with the lead if it's handed off.");
     lines.push(callTimeRefLine({ ...ref, at }));
+  } else if (taskSet) {
+    lines.push("The calendar appointment could not be created, so a Call task is set for that time instead.");
   }
   return lines.join("\n");
 }
@@ -127,22 +132,46 @@ export async function tagCallTime(personId: string): Promise<{ ok: boolean; erro
   }
 }
 
+export interface ScheduledCall {
+  appointmentId: number | null;
+  userId: number | null;
+  taskSet: boolean;
+  noteBody: string;
+  noteOk: boolean;
+  tagOk: boolean;
+}
+
 /**
- * Everything a pick does in FUB, in order: find the holder, Call task, appointment, tag, then the note (last, so it
- * can carry the appointment line). Each step logs its own failure and the rest still run.
+ * Everything a pick does in FUB, in this order (review fixes, Dec 5):
+ *  1. find who holds the lead;
+ *  2. the appointment (it follows the lead, so no Call task is needed; a task would stay with Laila after a hand-off);
+ *  3. only if the appointment failed: a Call task, so the call is still on someone's list;
+ *  4. the note, carrying the appointment line;
+ *  5. the tag, LAST, so the runner never finds a tagged contact whose newest call isn't in the notes yet.
+ * Each step logs its own failure; the caller alerts the owner when the call didn't make it onto a calendar.
  */
-export async function scheduleCallInFub(personId: string, at: Date, leadName: string): Promise<{ appointmentId: number | null; userId: number | null }> {
+export async function scheduleCallInFub(personId: string, at: Date, leadName: string): Promise<ScheduledCall> {
   const apiKey = process.env.FUB_API_KEY;
   const userId = apiKey ? await currentAssignee(personId, apiKey) : null;
-  const task = await createCallTimeTask(personId, at, userId);
-  if (!task.ok) console.error("[call-time] FUB task failed:", task.error);
   const appt = await createCallAppointment(personId, at, leadName, userId);
   if (!appt.ok) console.error("[call-time] FUB appointment failed:", appt.error);
-  if (appt.ok) {
+  let taskSet = false;
+  if (!appt.ok) {
+    const task = await createCallTimeTask(personId, at, userId);
+    taskSet = task.ok;
+    if (!task.ok) console.error("[call-time] FUB task failed:", task.error);
+  }
+  const appointmentId = appt.appointmentId ?? null;
+  const noteBody = callTimeNoteBody(at, appointmentId ? { appointmentId, userId } : undefined, taskSet);
+  const note = await sendFubNote(personId, "Call time picked on website", noteBody);
+  if (!note.ok) console.error("[call-time] FUB note failed:", note.error);
+  let tagOk = false;
+  if (appointmentId && note.ok) {
     const tag = await tagCallTime(personId);
+    tagOk = tag.ok;
     if (!tag.ok) console.error("[call-time] FUB tag failed:", tag.error);
   }
-  return { appointmentId: appt.appointmentId ?? null, userId };
+  return { appointmentId, userId, taskSet, noteBody, noteOk: note.ok, tagOk };
 }
 
 export async function createCallTimeTask(personId: string, at: Date, holder?: number | null): Promise<{ ok: boolean; error?: string }> {

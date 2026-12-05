@@ -7,7 +7,7 @@ import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import * as db from "./db";
 import { computeIntent, isRecruitSource, sendFubNote, sendToFub, sendWebsiteInquiryToFub, WEBSITE_INQUIRY_SOURCE, WEBSITE_INQUIRY_TAG } from "./fub";
 import { stevenUserId } from "./dealsFub";
-import { callTimeNoteBody, callTimeToken, scheduleCallInFub, verifyCallTimeToken } from "./callTime";
+import { CALL_PICKED_MARKER, callTimeNoteBody, callTimeToken, scheduleCallInFub, verifyCallTimeToken } from "./callTime";
 import { isValidCallSlot } from "@shared/callSlots";
 import { emailWebsiteInquiryCopy } from "./inquiryEmail";
 import { buildActivityNote } from "./activityNote";
@@ -418,12 +418,25 @@ export const appRouter = router({
         if (!isValidCallSlot(at)) throw new TRPCError({ code: "BAD_REQUEST", message: "That time isn't available. Please pick another." });
         const lead = (await db.getLeads()).find((row) => row.id === input.leadId);
         if (!lead) throw new TRPCError({ code: "NOT_FOUND" });
+        // One pick per lead: a repeat (double tap, retried request) changes nothing, so no duplicate appointments.
+        if ((lead.message ?? "").includes(CALL_PICKED_MARKER)) return { ok: true as const };
         if (lead.fubId) {
-          const { appointmentId, userId } = await scheduleCallInFub(lead.fubId, at, lead.name ?? "");
-          const body = callTimeNoteBody(at, appointmentId ? { appointmentId, userId } : undefined);
-          await db.updateLead(input.leadId, { message: [lead.message, body].filter(Boolean).join("\n") });
-          const note = await sendFubNote(lead.fubId, "Call time picked on website", body);
-          if (!note.ok) console.error("[call-time] FUB note failed:", note.error);
+          const r = await scheduleCallInFub(lead.fubId, at, lead.name ?? "");
+          await db.updateLead(input.leadId, { message: [lead.message, r.noteBody].filter(Boolean).join("\n") });
+          // The visitor was told "we'll call you then": if it didn't land on a calendar (or isn't tracked), a person
+          // needs to know.
+          const problems = [
+            !r.appointmentId && (r.taskSet ? "calendar appointment failed (a Call task was set instead)" : "calendar appointment AND Call task both failed"),
+            r.appointmentId && !r.noteOk && "note failed, so the appointment won't move if the lead is handed off",
+            r.appointmentId && r.noteOk && !r.tagOk && "tag failed, so the appointment won't move if the lead is handed off",
+            !r.appointmentId && !r.noteOk && "FUB note failed",
+          ].filter(Boolean);
+          if (problems.length) {
+            notifyOwner({
+              title: `Website call time needs a manual check: ${lead.name}`,
+              content: `${r.noteBody}\nPhone: ${lead.phone ?? "—"}\nFUB contact ${lead.fubId}: ${problems.join("; ")}.`,
+            }).catch(() => undefined);
+          }
         } else {
           const body = callTimeNoteBody(at);
           await db.updateLead(input.leadId, { message: [lead.message, body].filter(Boolean).join("\n") });

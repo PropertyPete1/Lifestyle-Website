@@ -1,0 +1,38 @@
+name: team-hide-member
+run-name: "team: hide Tanya Torres from the Meet the Team page (one-off)"
+# One-off, manual only (Peter, Dec 7 2026: "Take Tanya off website she quit").
+# Turns her card off (active = false). Her row stays, so it can be turned back on.
+# This file is removed right after the run.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Hide the card
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          npm install --no-save --silent mysql2@3
+          cat > hide.mjs <<'EOF'
+          import mysql from "mysql2/promise";
+          const conn = await mysql.createConnection(process.env.DATABASE_URL);
+          const [res] = await conn.execute(
+            "UPDATE team_members SET active = 0 WHERE id = 120002 AND name = 'Tanya Torres'"
+          );
+          console.log("rows changed:", res.affectedRows);
+          const [rows] = await conn.execute("SELECT id, name, active FROM team_members ORDER BY sortOrder, id");
+          for (const r of rows) console.log(r.id, r.name, r.active ? "shown" : "hidden");
+          await conn.end();
+          if (res.affectedRows !== 1) { console.error("Expected exactly one row"); process.exit(1); }
+          EOF
+          node hide.mjs

@@ -84,8 +84,115 @@ const promoCaches = new Map<string, { fetchedAt: number; promotions: WeekleyProm
 const listingCaches = new Map<string, { fetchedAt: number; counts: Map<string, number> }>();
 export function resetWeekleyCaches(): void { promoCaches.clear(); listingCaches.clear(); }
 
-/** The page's `window.pageData= {...}` object, read by matching braces outside strings; null when absent or not JSON. */
+/**
+ * The page's inventory data: the `window.pageData= {...}` object, or, on the page the site has served since
+ * December 7, 2026, its `#community-page-vue-container` `data-configuration` read into that same shape
+ * (see weekleyConfigPageData). Null when neither is there or readable.
+ */
 export function parseWeekleyPageData(html: string): Json | null {
+  return parseLegacyPageData(html) ?? weekleyConfigPageData(html);
+}
+
+/** The labels and prices the page's rendered quick move-in cards show, by the home's page path. */
+function weekleyCardLabels(rendered: string): Map<string, { label: string | null; price: number | null }> | null {
+  const root = parseHtmlElements(rendered);
+  if (!root) return null;
+  const section = descendants(root).find((element) => element.attributes.id === "showcases");
+  const cards = new Map<string, { label: string | null; price: number | null }>();
+  if (!section) return cards;
+  for (const card of descendants(section).filter((element) => elementClass(element, "plan-card"))) {
+    const within = descendants(card);
+    const hrefs = Array.from(new Set(within.filter((element) => element.tag === "a" && /^\/homes-ready-soon\//i.test(element.attributes.href ?? "")).map((element) => element.attributes.href!.replace(/\/+$/, "").toLowerCase())));
+    // A card linking two homes cannot say which one its badge is for.
+    if (hrefs.length !== 1) return null;
+    const labels = within.filter((element) => elementClass(element, "overlay-text-content")).map((element) => elementText(element, rendered).replace(/\s+/g, " ").trim()).filter(Boolean);
+    const prices = within.filter((element) => element.tag === "span" && elementClass(element, "price")).map((element) => elementText(element, rendered));
+    if (cards.has(hrefs[0]!)) return null;
+    cards.set(hrefs[0]!, { label: labels.length === 1 ? labels[0]! : null, price: prices.length === 1 && /^\s*\$[\d,]+\s*$/.test(prices[0]!) ? num(prices[0]) : null });
+  }
+  return cards;
+}
+
+/**
+ * Dec 8, 2026: the community page became a Vue page. Its inventory is the `data-configuration` JSON of
+ * `#community-page-vue-container`: `CommunityInfo` (`CommunityId`, `Name`, `Token`, `CityName`, `BasePrice`,
+ * `CallForPricing`, `CommunityStatusName` "Active"/"Close Out", `PhoneNumber`, `Amenities[]`, `SalesOffices[0]`
+ * with `Address.Line1/City/ZipCode` and `MapPoint`), `CommunityDetails.SchoolDistricts[].DistrictName`,
+ * `FloorPlans[]` (`PlanMasterName`, `Token`, `BasePrice`, `CallForPricing`, `HidePlans`, `Bedrooms.Minimum`…,
+ * `Thumbnail`) and `Qmi[]` (`Token`, `PlanMasterName`, `CommunityId`, `BasePrice`, `CallForPricing`, `Hide`,
+ * `FullAddress` "13224 Hanging Willow, San Antonio, TX 78245", `ReadyDate`, `Bedrooms`…, `Thumbnail`). The homes
+ * no longer carry their "Ready Now" / "Ready 12/17/2026" label: it is read from each home's rendered card in
+ * `ServerRenderedHtml` (`#showcases .plan-card`), and a home with no card or no single label gets none (held).
+ * A home's price is shown only when its card shows the same price. Read into the October `pageData` shape so
+ * the reader's checks stay the same.
+ */
+export function weekleyConfigPageData(html: string): Json | null {
+  if (!/id="community-page-vue-container"/.test(html)) return null;
+  const root = parseHtmlElements(html);
+  const container = root ? descendants(root).find((element) => element.attributes.id === "community-page-vue-container") : undefined;
+  const raw = container?.attributes["data-configuration"];
+  if (!raw) return null;
+  let config: Json | null;
+  try { config = obj(JSON.parse(raw)); } catch { return null; }
+  const info = obj(config?.CommunityInfo);
+  if (!config || !info || !Array.isArray(config.FloorPlans) || !Array.isArray(config.Qmi)) return null;
+  const rendered = typeof config.ServerRenderedHtml === "string" ? config.ServerRenderedHtml : null;
+  const cards = rendered ? weekleyCardLabels(rendered) : null;
+  // Without the rendered cards no home's status can be read: the page is not read at all.
+  if (!cards) return null;
+  const callForPricing = info.CallForPricing === true;
+  const community = { PhoneNumber: info.PhoneNumber, HidePricing: { HidePlanPrices: callForPricing, HideQmiPrices: false } };
+  const office = obj(arr(info.SalesOffices)[0]);
+  const officeAddress = obj(office?.Address);
+  const point = obj(office?.MapPoint);
+  const line1 = str(officeAddress?.Line1);
+  const officeCity = str(officeAddress?.City);
+  const officeZip = str(officeAddress?.ZipCode);
+  // Plan thumbnails are site paths ("/media/ElevationRendering/…"), home thumbnails asset-host links.
+  const photos = (thumbnail: unknown) => { const link = str(thumbnail); try { return link ? [{ Url: new URL(link, `https://${WEEKLEY_HOST}`).toString() }] : []; } catch { return []; } };
+  const floorplans = config.FloorPlans.map((raw) => {
+    const plan = obj(raw);
+    if (!plan) return null;
+    const hidden = plan.CallForPricing === true || plan.HidePlans === true;
+    return {
+      Name: plan.PlanMasterName, Token: plan.Token, CommunityId: plan.CommunityId, Community: community,
+      BasePrice: plan.BasePrice, PriceDisplay: hidden ? "Call For Information" : "$", HidePlanPrice: hidden,
+      Bedrooms: plan.Bedrooms, FullBaths: plan.FullBaths, HalfBaths: plan.HalfBaths, Garages: plan.Garages, SquareFootage: plan.SquareFootage, Stories: plan.Stories,
+      ExteriorPhotos: photos(plan.Thumbnail),
+    };
+  }).filter(Boolean);
+  const quickMoveIns = config.Qmi.map((raw) => {
+    const home = obj(raw);
+    if (!home) return null;
+    const token = str(home.Token);
+    const card = token ? cards.get(token.replace(/\/+$/, "").toLowerCase()) : undefined;
+    const address = /^(.+?),\s*([A-Za-z .'-]+),\s*TX\s+(\d{5})$/.exec(str(home.FullAddress) ?? "");
+    const price = num(home.BasePrice);
+    return {
+      Token: home.Token, Name: home.PlanMasterName, CommunityId: home.CommunityId, Community: community,
+      Address: address ? { Line1: address[1], City: address[2], ZipCode: address[3] } : null,
+      ReadyLabel: card?.label ?? null, ReadyDate: home.ReadyDate,
+      Price: home.BasePrice, HideQmiPrice: home.CallForPricing === true || !card || card.price === null || card.price !== price,
+      Hidden: home.Hide === true,
+      Bedrooms: home.Bedrooms, FullBaths: home.FullBaths, HalfBaths: home.HalfBaths, Garages: home.Garages, SquareFootage: home.SquareFootage, Stories: home.Stories,
+      JobNumber: token ? /\/(\d+)\/?$/.exec(token)?.[1] ?? null : null,
+      ExteriorPhotos: photos(home.Thumbnail),
+    };
+  }).filter(Boolean);
+  return {
+    communityId: info.CommunityId, communityName: info.Name, city: info.CityName, url: info.Token,
+    basePrice: callForPricing || info.IsOverrideBasePrice === true ? null : info.BasePrice,
+    communityAvailability: callForPricing ? "Call For Pricing" : info.CommunityStatusName,
+    salesOffices: line1 && officeCity && officeZip ? [{ Address: `${line1}<br />${officeCity}, TX ${officeZip}`, SearchableAddress: typeof point?.Latitude === "number" && typeof point?.Longitude === "number" ? `${point.Latitude},${point.Longitude}` : null }] : [],
+    amenities: arr(info.Amenities).map((item) => str(item)).filter(Boolean).join(", "),
+    schoolDistricts: arr(obj(config.CommunityDetails)?.SchoolDistricts).map((item) => ({ Name: obj(item)?.DistrictName })),
+    floorplans,
+    quickMoveIns,
+  };
+}
+
+/** The page's `window.pageData= {...}` object, read by matching braces outside strings; null when absent or not JSON. */
+function parseLegacyPageData(html: string): Json | null {
   const match = /window\.pageData\s*=\s*\{/.exec(html);
   if (!match) return null;
   const start = match.index + match[0].length - 1;

@@ -247,3 +247,85 @@ describe("David Weekley reader: a community", () => {
     expect(DEAL_ADAPTERS["David Weekley Homes"].builder).toBe("David Weekley Homes");
   });
 });
+
+/**
+ * Dec 8, 2026: the Vue community page. The inventory is the `data-configuration` JSON of
+ * `#community-page-vue-container`; each home's "Ready …" label and shown price are on its rendered card in
+ * `ServerRenderedHtml`. Names and addresses are invented.
+ */
+describe("David Weekley reader: Vue community page (December 2026)", () => {
+  const esc = (text: string) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const vueHome = (job: string, street: string, price: number, date: string, extra: Record<string, unknown> = {}) => ({
+    Id: `showcases/${job}`, Thumbnail: `${ASSETS}/th${job}`, Token: `/homes-ready-soon/tx/san-antonio/san-antonio/fixture-ranch-45/${job}`, PlanMasterName: "Amaryllis", CommunityId: "communities/22915",
+    BasePrice: price, SquareFootage: 1_891, Stories: 1, Bedrooms: 3, FullBaths: 2, HalfBaths: 1, Garages: 2, FullAddress: `${street}, San Antonio, TX 78245`, ReadyDate: date, Hide: false, CallForPricing: false, ...extra,
+  });
+  const vuePlan = (name: string, price: number, extra: Record<string, unknown> = {}) => ({
+    Id: `FloorPlans/${name}`, Thumbnail: `/media/ElevationRendering/${name.toLowerCase()}.jpg`, Token: `/new-homes/tx/san-antonio/san-antonio/fixture-ranch-45/${name.toLowerCase()}`, PlanMasterName: name, CommunityId: "communities/22915",
+    BasePrice: price, SquareFootage: { Minimum: 1_652, Maximum: 1_661 }, Stories: { Minimum: 2, Maximum: 2 }, Bedrooms: { Minimum: 3, Maximum: 3 }, FullBaths: { Minimum: 2, Maximum: 2 }, HalfBaths: { Minimum: 1, Maximum: 1 }, Garages: { Minimum: 2, Maximum: 2 }, CallForPricing: false, HidePlans: false, ...extra,
+  });
+  const card = (job: string, label: string | null, price: string) => `<div class="plan-card" data-v-1><div class="image-container"><a class="thumbnail-image" href="/homes-ready-soon/tx/san-antonio/san-antonio/fixture-ranch-45/${job}"><div class="orange-bg overlay-text">${label === null ? "" : `<span class="overlay-text-content">${label}</span>`}</div><img src="${ASSETS}/th${job}?w=400" alt=""></a></div><div class="card-info-container"><p class="price-sqft"><span class="price">${price}</span><span class="separator">|</span><span class="sqft">Sq. Ft: 1891</span></p></div></div>`;
+  const HOMES_V = [vueHome("31000001", "100 Fixture Willow", 344_480, "2026-07-31T00:00:00"), vueHome("31000002", "102 Fixture Willow", 404_670, "2026-12-17T00:00:00")];
+  const CARDS_V = [card("31000001", "Ready Now", "$344,480"), card("31000002", "Ready 12/17/2026", "$404,670")];
+  function vuePage(input: { homes?: unknown[]; cards?: string[]; rendered?: boolean; status?: string; plans?: unknown[] } = {}) {
+    const config = {
+      ScriptBundleName: "communityPageServer",
+      CommunityInfo: { CommunityId: "communities/22915", Token: "/new-homes/tx/san-antonio/san-antonio/fixture-ranch-45", Name: "Fixture Ranch – Select Classic Series", CityName: "San Antonio", BasePrice: 367_990, CallForPricing: false, IsOverrideBasePrice: false, PhoneNumber: "210-555-0100", CommunityStatusName: input.status ?? "Active", Amenities: ["Park", "Pool"],
+        SalesOffices: [{ Address: { Line1: "13222 Fixture Acacia", City: "San Antonio", StateAbbreviation: "TX", ZipCode: "78245" }, MapPoint: { Latitude: 29.39, Longitude: -98.75 } }] },
+      CommunityDetails: { SchoolDistricts: [{ DistrictName: "Fixture Valley ISD" }] },
+      Qmi: input.homes ?? HOMES_V,
+      FloorPlans: input.plans ?? [vuePlan("Cassia", 367_990), vuePlan("Dahlia", 411_990, { CallForPricing: true })],
+      ...(input.rendered === false ? {} : { ServerRenderedHtml: `<div class="fah-community-page"><div id="showcases" class="qmi-section"><h2>Quick Move-ins</h2><div class="qmi-listing-container">${(input.cards ?? CARDS_V).join("")}</div></div><div id="floorplans"></div></div>` }),
+    };
+    return `<!DOCTYPE html><html><head><title>Fixture Ranch</title></head><body><div id="community-page-vue-container" data-configuration="${esc(JSON.stringify(config))}"></div></body></html>`;
+  }
+
+  it("reads plans and homes from the configuration, each home's status and price from its rendered card", () => {
+    const parsed = parseWeekleyCommunity(vuePage(), COMMUNITY, NOW)!;
+    expect(parsed.record).toEqual({ name: "Fixture Ranch – Select Classic Series", street: "13222 Fixture Acacia", city: "San Antonio", zip: "78245", phone: "2105550100", priceFrom: 367_990, geo: { lat: 29.39, lng: -98.75 } });
+    expect(parsed).toMatchObject({ communityId: "communities/22915", availability: "Active", foreignPage: false, foreignPlan: false, foreignHome: false });
+    expect(parsed.homes.map((home) => [home.privateAddress, home.status, home.price, home.bathrooms, home.homesite, home.moveInDate, home.gallery?.map((image) => image.sourceUrl)])).toEqual([
+      ["100 Fixture Willow, San Antonio, TX 78245", "Quick Move-In (Move-In Ready)", 344_480, 2.5, "Job 31000001", null, [`${ASSETS}/th31000001`]],
+      ["102 Fixture Willow, San Antonio, TX 78245", "Quick Move-In (December 2026)", 404_670, 2.5, "Job 31000002", "December 2026", [`${ASSETS}/th31000002`]],
+    ]);
+    // A call-for-pricing plan keeps no price; a plan thumbnail on the site resolves to the official host.
+    expect(parsed.plans.map((entry) => [entry.privatePlanName, entry.price, entry.bathrooms, entry.stories, entry.gallery?.[0]?.sourceUrl])).toEqual([
+      ["Cassia", 367_990, 2.5, 2, `${HOST}/media/ElevationRendering/cassia.jpg`],
+      ["Dahlia", null, 2.5, 2, `${HOST}/media/ElevationRendering/dahlia.jpg`],
+    ]);
+    expect(parsed.facts).toEqual({ schoolDistrict: "Fixture Valley ISD", amenities: ["Park", "Pool"] });
+    expect(parseWeekleyCommunity(vuePage({ status: "Close Out" }), COMMUNITY, NOW)!.availability).toBe("Close Out");
+  });
+
+  it("keeps holding what the cards do not show: a home with no card or no label has no status, a price the card does not show is not taken, no rendered cards is no page", () => {
+    // Partial signal: one home's card is missing, another's badge is empty.
+    const partial = parseWeekleyCommunity(vuePage({ cards: [card("31000002", null, "$404,670")] }), COMMUNITY, NOW)!;
+    expect(partial.homes.map((home) => [home.status, home.price])).toEqual([[null, null], [null, 404_670]]);
+    // The card shows another price, or none: the configuration's price is not published.
+    const priced = parseWeekleyCommunity(vuePage({ cards: [card("31000001", "Ready Now", "$399,000"), card("31000002", "Ready 12/17/2026", "Call for pricing")] }), COMMUNITY, NOW)!;
+    expect(priced.homes.map((home) => [home.status, home.price])).toEqual([["Quick Move-In (Move-In Ready)", null], ["Quick Move-In (December 2026)", null]]);
+    // A hidden home is not on the page; a home under another community's slug marks the page foreign.
+    const odd = parseWeekleyCommunity(vuePage({ homes: [vueHome("31000001", "100 Fixture Willow", 344_480, "2026-07-31T00:00:00", { Hide: true }), vueHome("31000003", "9 Other St", 1, "2026-07-31T00:00:00", { Token: "/homes-ready-soon/tx/san-antonio/san-antonio/other-ranch/31000003" })] }), COMMUNITY, NOW)!;
+    expect(odd.homes.map((home) => home.status)).toEqual([null]);
+    expect(odd.foreignHome).toBe(true);
+    // Without the rendered page, or with one card for two homes, nothing is read.
+    expect(parseWeekleyCommunity(vuePage({ rendered: false }), COMMUNITY, NOW)).toBeNull();
+    const doubled = `<div class="plan-card"><a href="/homes-ready-soon/tx/san-antonio/san-antonio/fixture-ranch-45/31000001">a</a><a href="/homes-ready-soon/tx/san-antonio/san-antonio/fixture-ranch-45/31000002">b</a><span class="overlay-text-content">Ready Now</span></div>`;
+    expect(parseWeekleyCommunity(vuePage({ cards: [doubled] }), COMMUNITY, NOW)).toBeNull();
+    // An unknown community status still holds in the adapter (it is passed through as written).
+    expect(parseWeekleyCommunity(vuePage({ status: "Sold Out Soon" }), COMMUNITY, NOW)!.availability).toBe("Sold Out Soon");
+  });
+
+  it("syncs the Vue page through the adapter with the market list and promotions", async () => {
+    const vueSite = { ...site, [COMMUNITY]: { body: vuePage() } };
+    const vueFetcher = vi.fn(async (input: string) => {
+      const entry = vueSite[input];
+      return entry ? new Response(entry.body, { status: 200, headers: { "content-type": entry.type ?? "text/html; charset=utf-8" } }) : new Response("not found", { status: 404, headers: { "content-type": "text/html" } });
+    });
+    // The market list counts three homes for this community: two on the page is within one of it.
+    const result = await new DavidWeekleyAdapter().load(config, { fetcher: vueFetcher as never, now: () => NOW });
+    expect(result.catalogOk).toBe(true);
+    expect(result.private.homes.map((home) => home.status)).toEqual(["Quick Move-In (Move-In Ready)", "Quick Move-In (December 2026)"]);
+    const noCards = await new DavidWeekleyAdapter().load(config, { fetcher: (async (input: string) => input === COMMUNITY ? new Response(vuePage({ rendered: false }), { status: 200, headers: { "content-type": "text/html" } }) : vueFetcher(input)) as never, now: () => NOW });
+    expect(noCards.catalogOk).toBe(false);
+  });
+});

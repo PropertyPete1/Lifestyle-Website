@@ -9,6 +9,8 @@ import { DEAL_ADAPTERS, loadOfficialDeals, type CommunitySourceConfig } from "./
  */
 const HOST = "https://www.highlandhomes.com";
 const COMMUNITY = `${HOST}/san-antonio/san-antonio/fixture-ranch`;
+/** The fixture cards were written in October 2026: their "Ready Nov/Dec" tags are read as of then, not as of the day the suite runs. */
+const NOW = new Date("2026-10-20T12:00:00Z");
 
 const card = (input: { lot: string; price: number; street: string; plan: string; beds: number; baths: string; stories: number; garages: number; sqft: number; tag: string | null; image?: string }) => `
 <a href="/san-antonio/san-antonio/fixture-ranch/${input.lot}" class="thumbnail home-container homeSpec algolia-track-view" data-algolia-object-id="spec-${input.lot}" data-equalizer-watch="">
@@ -77,7 +79,7 @@ describe("Highland Homes reader: cards", () => {
   });
 
   it("reads every card: price, street with the office's city and ZIP, plan, beds, baths from full/half, square feet, garage, status tag, photo", () => {
-    const homes = parseHighlandCards(communityPage(), COMMUNITY)!;
+    const homes = parseHighlandCards(communityPage(), COMMUNITY, NOW)!;
     expect(homes.map((home) => [home.privateAddress, home.privatePlanName, home.status, home.price, home.bedrooms, home.bathrooms, home.squareFeet, home.garage, home.readyNow, home.moveInDate])).toEqual([
       ["13207 Fixture Pine, San Antonio, TX 78245", "216 Plan", "Quick Move-In (Move-In Ready)", 649_816, 4, 3, 3_050, 3, true, null],
       ["4122 Fixture Tree, San Antonio, TX 78245", "218 Plan", "Quick Move-In (November 2026)", 674_040, 4, 4.5, 3_032, 3, false, "November 2026"],
@@ -106,7 +108,7 @@ describe("Highland Homes reader: cards", () => {
 
 describe("Highland Homes reader: a community", () => {
   it("reads the page once and publishes the homes scrubbed; plans are not on the page", async () => {
-    const result = await loadOfficialDeals(config, { fetcher });
+    const result = await loadOfficialDeals(config, { fetcher, now: () => NOW });
     expect(result.holdReasons).toEqual([]);
     expect(requested).toEqual([COMMUNITY]);
     expect(result.private.homes).toHaveLength(3);

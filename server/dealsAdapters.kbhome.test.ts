@@ -125,7 +125,7 @@ describe("KB Home reader: stories", () => {
 
 describe("KB Home reader: a community", () => {
   it("reads the page once and publishes homes and plans scrubbed; an empty move-in list is a community with plans only", async () => {
-    const result = await loadOfficialDeals(config, { fetcher });
+    const result = await loadOfficialDeals(config, { fetcher, now: () => NOW });
     expect(result.holdReasons).toEqual([]);
     expect(requested).toEqual([COMMUNITY]);
     expect(result.private.homes).toHaveLength(2);

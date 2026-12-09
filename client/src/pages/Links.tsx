@@ -234,7 +234,7 @@ export default function Links() {
             flash && "form-flash"
           )}>
           <p className="text-center font-serif text-[1.6rem] font-medium leading-snug sm:text-[1.9rem]">
-            Or skip the browsing — drop your number and we'll text you
+            Or skip the browsing — tell us what you're looking for
           </p>
           <div className="mt-3 flex flex-col items-center gap-2.5">
             <ResponseBadge />
@@ -242,14 +242,14 @@ export default function Links() {
           <div className="mt-5">
             <LeadForm
               sourceTag="Website - Links Page"
-              submitLabel="Text me"
+              submitLabel="Get Started"
               compact
-              textMe
+              emailRequired
               qualifying={[
                 {
                   key: "interest",
-                  label: "I'm interested in...",
-                  options: ["Buying", "Selling", "Leasing", "Joining the team"],
+                  label: "I'm interested in... *",
+                  options: ["Buying", "Selling", "Apartment search", "Leasing out my property", "Joining the team"],
                 },
               ]}
               onSuccess={logFormSubmit}

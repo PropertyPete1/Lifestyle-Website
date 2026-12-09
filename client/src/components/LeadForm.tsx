@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import FormError from "@/components/FormError";
-import { humanizeSubmitError, isUsablePhone, PHONE_HINT } from "@shared/formErrors";
+import { EMAIL_HINT, humanizeSubmitError, isUsableEmail, isUsablePhone, PHONE_HINT } from "@shared/formErrors";
 import { trpc } from "@/lib/trpc";
 import { SITE } from "@shared/site";
 import { markLeadCaptured } from "@/lib/leadSession";
@@ -43,6 +43,8 @@ interface LeadFormProps {
    * consent checkbox go; consent is the sentence under the button, and the thank-you says a text is coming.
    */
   textMe?: boolean;
+  /** Dec 9, 2026 (Peter: "I want serious people"): the email box is required, not optional. */
+  emailRequired?: boolean;
 }
 
 /**
@@ -60,6 +62,7 @@ export default function LeadForm({
   compact = false,
   onSuccess,
   textMe = false,
+  emailRequired = false,
 }: LeadFormProps) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -140,6 +143,14 @@ export default function LeadForm({
       setFieldError(PHONE_HINT);
       return;
     }
+    if (emailRequired && !textMe && !isUsableEmail(email)) {
+      setFieldError(EMAIL_HINT);
+      return;
+    }
+    if (emailRequired && qualifying.some((q) => !answers[q.key])) {
+      setFieldError("Please pick what you're interested in.");
+      return;
+    }
     doSubmit();
   };
 
@@ -152,8 +163,8 @@ export default function LeadForm({
           <Input id={`${sourceTag}-name`} autoComplete={textMe ? "given-name" : undefined} value={name} onChange={(e) => setName(e.target.value)} required className="bg-secondary/60 border-border" />
         </div>
         {!textMe && <div className="space-y-1.5">
-          <Label htmlFor={`${sourceTag}-email`} className="text-xs uppercase tracking-widest text-muted-foreground">Email <span className="normal-case tracking-normal">(optional)</span></Label>
-          <Input id={`${sourceTag}-email`} type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className="bg-secondary/60 border-border" />
+          <Label htmlFor={`${sourceTag}-email`} className="text-xs uppercase tracking-widest text-muted-foreground">Email {emailRequired ? "*" : <span className="normal-case tracking-normal">(optional)</span>}</Label>
+          <Input id={`${sourceTag}-email`} type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required={emailRequired || undefined} className="bg-secondary/60 border-border" />
         </div>}
         <div className="space-y-1.5 sm:col-span-2">
           <Label htmlFor={`${sourceTag}-phone`} className="text-xs uppercase tracking-widest text-muted-foreground">{textMe ? "Your mobile number *" : "Phone *"}</Label>

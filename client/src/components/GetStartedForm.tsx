@@ -1,29 +1,42 @@
 import { useState } from "react";
 import { Link } from "wouter";
 import FormError from "@/components/FormError";
-import { humanizeSubmitError, isUsablePhone, PHONE_HINT } from "@shared/formErrors";
+import { EMAIL_HINT, humanizeSubmitError, isUsableEmail, isUsablePhone, PHONE_HINT } from "@shared/formErrors";
 import { trpc } from "@/lib/trpc";
 import { getVisitorId } from "@/lib/visitor";
 import { markLeadCaptured } from "@/lib/leadSession";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { CalendarClock, Check, MessageSquareText } from "lucide-react";
+import { CalendarClock, Check, CheckCircle2 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SITE } from "@shared/site";
 import { callSlotLabel, upcomingCallSlots } from "@shared/callSlots";
 import { cn } from "@/lib/utils";
 
 /**
- * THE primary site conversion point. Nov 3, 2026 (Peter: "make it so they put their number and we text them in two
- * or three minutes"): one box, the buyer's mobile number (first name optional). The buying/selling and timeline
- * questions moved into that text conversation (Peter: name and number, so the text can say their name). Posts to FUB tagged "Website - Get Started"; Pete's FUB action
- * plan on that tag sends the text a few minutes later.
+ * THE primary site conversion point. Dec 9, 2026 (Peter: "change the website back ... I want serious people"): the
+ * full form again. Name, phone and email are all required, plus what they want and when. The Nov 3 one-box
+ * "drop your number, we'll text you" version brought sign-ups that never answered. Apartment search is one of the
+ * choices now. Posts to FUB tagged "Website - Get Started".
  */
-/** What the FUB note says, so the agent sees why the person is there. */
-export const GET_STARTED_TEXT_ME_ANSWER = "Yes - asked to be texted from the website";
+export const GET_STARTED_LOOKING_TO = [
+  "Buy a home",
+  "Buy new construction",
+  "Sell my home",
+  "Find an apartment",
+  "Lease out my property",
+] as const;
+export const GET_STARTED_TIMELINES = ["ASAP", "1-3 months", "3-6 months", "6+ months", "Just browsing"] as const;
 
 export default function GetStartedForm({ compact = false }: { compact?: boolean }) {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [lookingTo, setLookingTo] = useState("");
+  const [timeline, setTimeline] = useState("");
+  const [consent, setConsent] = useState(false);
   const [done, setDone] = useState(false);
   const [callLink, setCallLink] = useState<{ leadId: number; token: string } | null>(null);
 
@@ -41,10 +54,10 @@ export default function GetStartedForm({ compact = false }: { compact?: boolean 
   if (done) {
     return (
       <div data-lead-converted className="flex flex-col items-center text-center py-12 gap-3">
-        <MessageSquareText className="h-10 w-10 text-gold" />
-        <h3 className="font-serif text-2xl">Check your texts.</h3>
+        <CheckCircle2 className="h-10 w-10 text-gold" />
+        <h3 className="font-serif text-2xl">Thank You</h3>
         <p className="text-sm text-muted-foreground max-w-sm">
-          We'll text you in the next few minutes to hear what you're looking for — we typically respond within 30 minutes.
+          Your request is in. One of our agents will reach out — we typically respond within 30 minutes.
         </p>
         {callLink && <CallTimePicker leadId={callLink.leadId} token={callLink.token} />}
       </div>
@@ -59,10 +72,10 @@ export default function GetStartedForm({ compact = false }: { compact?: boolean 
     setSubmitError(null);
     submit.mutate({
       name: name.trim(),
-      email: "",
+      email: email.trim(),
       phone,
       sourceTag: "Website - Get Started",
-      answers: { textMe: GET_STARTED_TEXT_ME_ANSWER },
+      answers: { goal: lookingTo, timeline },
       tcpaConsent: true,
       visitorId: getVisitorId() || undefined,
     });
@@ -73,21 +86,37 @@ export default function GetStartedForm({ compact = false }: { compact?: boolean 
     setSubmitError(null);
     setFieldError(null);
     if (!name.trim()) {
-      setFieldError("Please add your first name so we know who to text.");
+      setFieldError("Please add your name so we know who to reach out to.");
       return;
     }
     if (!isUsablePhone(phone)) {
       setFieldError(PHONE_HINT);
       return;
     }
+    if (!isUsableEmail(email)) {
+      setFieldError(EMAIL_HINT);
+      return;
+    }
+    if (!lookingTo || !timeline) {
+      setFieldError("Please tell us what you're looking for and your timeline.");
+      return;
+    }
+    if (!consent) {
+      setFieldError("Please agree to the consent terms to continue.");
+      return;
+    }
     doSubmit();
   };
 
   return (
-    <form onSubmit={handleSubmit} data-get-started-text-me="true" className="space-y-4 text-left">
+    <form onSubmit={handleSubmit} data-get-started-full-form="true" className="space-y-4 text-left">
       <div className={cn("gap-4", compact ? "space-y-3" : "grid sm:grid-cols-2")}>
+        <div className="space-y-1.5 sm:col-span-2">
+          <Label htmlFor="gs-name" className="text-xs uppercase tracking-widest text-muted-foreground">Full name *</Label>
+          <Input id="gs-name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} required className="h-12 bg-secondary/60 border-border text-base" />
+        </div>
         <div className="space-y-1.5">
-          <Label htmlFor="gs-phone" className="text-xs uppercase tracking-widest text-muted-foreground">Your mobile number *</Label>
+          <Label htmlFor="gs-phone" className="text-xs uppercase tracking-widest text-muted-foreground">Phone *</Label>
           <Input
             id="gs-phone"
             type="tel"
@@ -106,12 +135,62 @@ export default function GetStartedForm({ compact = false }: { compact?: boolean 
           )}
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="gs-name" className="text-xs uppercase tracking-widest text-muted-foreground">First name *</Label>
-          <Input id="gs-name" autoComplete="given-name" value={name} onChange={(e) => setName(e.target.value)} required className="h-12 bg-secondary/60 border-border text-base" />
+          <Label htmlFor="gs-email" className="text-xs uppercase tracking-widest text-muted-foreground">Email *</Label>
+          <Input
+            id="gs-email"
+            type="email"
+            autoComplete="email"
+            inputMode="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            aria-invalid={fieldError === EMAIL_HINT || undefined}
+            aria-describedby={fieldError === EMAIL_HINT ? "gs-email-error" : undefined}
+            className="h-12 bg-secondary/60 border-border text-base"
+          />
+          {fieldError === EMAIL_HINT && (
+            <p id="gs-email-error" role="alert" className="text-[11px] text-destructive">{EMAIL_HINT}</p>
+          )}
+        </div>
+        <div className="space-y-1.5">
+          <Label className="text-xs uppercase tracking-widest text-muted-foreground">I'm Looking To *</Label>
+          <Select value={lookingTo} onValueChange={setLookingTo}>
+            <SelectTrigger aria-label="I'm looking to" className="h-12 w-full bg-secondary/60 border-border text-base">
+              <SelectValue placeholder="Select..." />
+            </SelectTrigger>
+            <SelectContent>
+              {GET_STARTED_LOOKING_TO.map((o) => (
+                <SelectItem key={o} value={o}>{o}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1.5">
+          <Label className="text-xs uppercase tracking-widest text-muted-foreground">Timeline *</Label>
+          <Select value={timeline} onValueChange={setTimeline}>
+            <SelectTrigger aria-label="Timeline" className="h-12 w-full bg-secondary/60 border-border text-base">
+              <SelectValue placeholder="Select..." />
+            </SelectTrigger>
+            <SelectContent>
+              {GET_STARTED_TIMELINES.map((o) => (
+                <SelectItem key={o} value={o}>{o}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </div>
 
-      {fieldError && fieldError !== PHONE_HINT && (
+      {/* TCPA consent, required on every lead form */}
+      <div className="flex items-start gap-3 pt-1">
+        <Checkbox id="gs-consent" checked={consent} onCheckedChange={(v) => setConsent(v === true)} className="mt-0.5" />
+        <label htmlFor="gs-consent" className="text-[11px] leading-relaxed text-muted-foreground cursor-pointer">
+          {SITE.tcpaConsent}{" "}
+          <Link href="/privacy" className="underline underline-offset-2 hover:text-gold">Privacy Policy</Link>{" "}
+          and <Link href="/terms" className="underline underline-offset-2 hover:text-gold">Terms</Link>.
+        </label>
+      </div>
+
+      {fieldError && fieldError !== PHONE_HINT && fieldError !== EMAIL_HINT && (
         <p role="alert" className="text-[11px] text-destructive">{fieldError}</p>
       )}
       {submitError && (
@@ -122,15 +201,8 @@ export default function GetStartedForm({ compact = false }: { compact?: boolean 
         type="submit"
         disabled={submit.isPending}
         className="glow-gold min-h-12 w-full bg-gold text-primary-foreground hover:bg-gold/90 font-serif text-[19px] font-normal normal-case tracking-normal px-8 py-6 rounded-none">
-        {submit.isPending ? "Sending..." : "Text me about homes"}
+        {submit.isPending ? "Submitting..." : "Get Started"}
       </Button>
-
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        By tapping the button you agree to get a text from Lifestyle Design Realty at this number about buying or selling a home. Message and data rates may apply.
-        Reply STOP anytime. See our{" "}
-        <Link href="/privacy" className="underline underline-offset-2 hover:text-gold">Privacy Policy</Link>{" "}
-        and <Link href="/terms" className="underline underline-offset-2 hover:text-gold">Terms</Link>.
-      </p>
     </form>
   );
 }
@@ -179,7 +251,7 @@ function CallTimePicker({ leadId, token }: { leadId: number; token: string }) {
         ))}
       </div>
       {error && <p role="alert" className="mt-3 text-[11px] text-destructive">{error}</p>}
-      <p className="mt-3 text-[11px] text-muted-foreground">Central time. Or skip it, and we'll just text you.</p>
+      <p className="mt-3 text-[11px] text-muted-foreground">Central time. Or skip it, and we'll reach out.</p>
     </div>
   );
 }

@@ -159,8 +159,7 @@ export default function Home() {
               Ready to Buy or Sell?<br />Let&rsquo;s Get Started.
             </h2>
             <p className="mt-6 max-w-md leading-relaxed text-muted-foreground">
-              Drop your number and we'll text you in a few minutes to hear what you&rsquo;re
-              looking for — no forms, no pressure, no obligation.
+              Tell us what you&rsquo;re looking for and one of our agents will reach out. No pressure, no obligation.
             </p>
             <div className="mt-8 space-y-3 text-sm text-muted-foreground">
               <p className="flex items-center gap-3"><span className="inline-block h-px w-8 bg-gold" /> Local expertise across five Texas markets</p>

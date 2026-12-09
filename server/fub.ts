@@ -102,13 +102,16 @@ export function buildTag(
   // in buyer/seller pipelines. "Leasing" routes as a Landlord lead.
   const interest = String(answers?.interest ?? "");
   if (interest === "Joining the team") tags.push("Recruit - Website");
-  else if (interest === "Leasing") tags.push("Landlord");
+  else if (interest === "Leasing" || interest === "Leasing out my property") tags.push("Landlord");
+  else if (interest === "Apartment search") tags.push("Apartment Search");
   else if (interest === "Buying" || interest === "Selling") tags.push(`Interest - ${interest}`);
   // Get Started uses "goal" rather than "interest", so its leasing selection is
   // routed here too — a landlord who comes through the main form must land in
   // the same FUB pipeline as one who used /lease or the /links capture.
   const goal = String(answers?.goal ?? "");
   if (/lease/i.test(goal)) tags.push("Landlord");
+  // Dec 9, 2026 (Peter: "add an apartment search to the options"): a renter is tagged so the locators can find them.
+  if (/apartment/i.test(goal)) tags.push("Apartment Search");
   if (intent !== "Unknown") tags.push(`${sourceTag} - ${intent}`);
   // De-dupe: several routes can legitimately conclude "Landlord" (the /lease
   // source tag, a Leasing interest, a leasing goal) and FUB should receive the

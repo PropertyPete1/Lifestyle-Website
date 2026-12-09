@@ -15,10 +15,10 @@ describe("/links owner shortcuts removed", () => {
     expect(page).not.toContain("Selling or renting out a property?");
   });
 
-  it("keeps the text-me form with the optional interest selector and its routing tag", () => {
+  it("keeps the lead form with the interest selector and its routing tag", () => {
     expect(page).toContain('sourceTag="Website - Links Page"');
-    expect(page).toContain("textMe");
-    expect(page).toContain('options: ["Buying", "Selling", "Leasing", "Joining the team"]');
+    expect(page).toContain("emailRequired");
+    expect(page).toContain('options: ["Buying", "Selling", "Apartment search", "Leasing out my property", "Joining the team"]');
     expect(page).toContain("onSuccess={logFormSubmit}");
   });
 });

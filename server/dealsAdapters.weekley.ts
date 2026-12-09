@@ -166,11 +166,13 @@ export function weekleyConfigPageData(html: string): Json | null {
     if (!home) return null;
     const token = str(home.Token);
     const card = token ? cards.get(token.replace(/\/+$/, "").toLowerCase()) : undefined;
-    const address = /^(.+?),\s*([A-Za-z .'-]+),\s*TX\s+(\d{5})$/.exec(str(home.FullAddress) ?? "");
+    // Dec 9, 2026 (Central Living, held two days): a home's address may end at "…, Austin, TX" with no ZIP. The street
+    // and city are still the home's own; no ZIP is taken (the community office's ZIP is not this home's).
+    const address = /^(.+?),\s*([A-Za-z .'-]+),\s*TX(?:\s+(\d{5}))?$/.exec(str(home.FullAddress) ?? "");
     const price = num(home.BasePrice);
     return {
       Token: home.Token, Name: home.PlanMasterName, CommunityId: home.CommunityId, Community: community,
-      Address: address ? { Line1: address[1], City: address[2], ZipCode: address[3] } : null,
+      Address: address ? { Line1: address[1], City: address[2], ZipCode: address[3] ?? null, NoZip: address[3] === undefined } : null,
       ReadyLabel: card?.label ?? null, ReadyDate: home.ReadyDate,
       Price: home.BasePrice, HideQmiPrice: home.CallForPricing === true || !card || card.price === null || card.price !== price,
       Hidden: home.Hide === true,
@@ -359,7 +361,7 @@ export function parseWeekleyCommunity(html: string, pageUrl: string, now: Date =
     const status = weekleyStatus(str(home.ReadyLabel), str(home.ReadyDate), now);
     const full = num(home.FullBaths);
     const homeCity = str(address?.City) ?? city;
-    const homeZip = /^\d{5}/.exec(str(address?.ZipCode) ?? "")?.[0] ?? zip;
+    const homeZip = /^\d{5}/.exec(str(address?.ZipCode) ?? "")?.[0] ?? (address?.NoZip === true ? null : zip);
     homes.push({
       sourceUrl: readable ? page!.toString() : `${community.origin}${community.pathname.replace(/\/+$/, "")}/unreadable-${homes.length}`,
       privateName: street,

@@ -315,6 +315,18 @@ describe("David Weekley reader: Vue community page (December 2026)", () => {
     expect(parseWeekleyCommunity(vuePage({ status: "Sold Out Soon" }), COMMUNITY, NOW)!.availability).toBe("Sold Out Soon");
   });
 
+  it("reads a home whose address has no ZIP (street and city its own, no ZIP borrowed); a street-less address still holds", () => {
+    const homes = [HOMES_V[0], vueHome("31000002", "102 Fixture Willow", 404_670, "2026-12-17T00:00:00", { FullAddress: "102 Fixture Willow, San Antonio, TX" })];
+    const parsed = parseWeekleyCommunity(vuePage({ homes }), COMMUNITY, NOW)!;
+    expect(parsed.homes.map((home) => [home.privateAddress, home.status])).toEqual([
+      ["100 Fixture Willow, San Antonio, TX 78245", "Quick Move-In (Move-In Ready)"],
+      ["102 Fixture Willow, San Antonio, TX", "Quick Move-In (December 2026)"],
+    ]);
+    // Partial signal: an address with no city line is not read, so that home has no status (held).
+    const partial = parseWeekleyCommunity(vuePage({ homes: [HOMES_V[0], vueHome("31000002", "102 Fixture Willow", 404_670, "2026-12-17T00:00:00", { FullAddress: "102 Fixture Willow, TX" })] }), COMMUNITY, NOW)!;
+    expect(partial.homes.map((home) => home.status)).toEqual(["Quick Move-In (Move-In Ready)", null]);
+  });
+
   it("syncs the Vue page through the adapter with the market list and promotions", async () => {
     const vueSite = { ...site, [COMMUNITY]: { body: vuePage() } };
     const vueFetcher = vi.fn(async (input: string) => {

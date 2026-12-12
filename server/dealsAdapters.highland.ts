@@ -61,6 +61,11 @@ export function highlandStatus(tag: string | null, now: Date = new Date()): { st
   return { status: null, readyNow: false, moveInDate: null };
 }
 
+/** A price line that names no figure but says to call ("CALL", "Call for pricing"): the home is for sale with no published price (Alsatian Oaks, Dec 2026). */
+export function highlandCallForPrice(text: string | null): boolean {
+  return /^call(?:\s+for\s+(?:pricing|price|details|information))?\.?$/i.test((text ?? "").replace(/\s+/g, " ").trim());
+}
+
 /** The community's sales office line ("13316 Sweet Acacia, San Antonio, TX 78245"), name, phone and coordinates, for addresses and discovery. */
 export function highlandCommunityFacts(html: string): { name: string | null; street: string | null; city: string | null; zip: string | null; phone: string | null; geo: { lat: number; lng: number } | null } {
   const office = /id="salesOfficeAddressDirectionsLink"[^>]*>([\s\S]*?)<\/span>/.exec(html);
@@ -122,7 +127,7 @@ export function parseHighlandCards(html: string, communityUrl: string, now: Date
       privateAddress: street && cityLine ? `${street}, ${cityLine}` : street,
       privatePlanName: planName ? normalize(planName) : null,
       // A card without its link, street or price is not read on a guess: no status, so the run is held.
-      status: street && price && page && sameOfficialHost(page, HIGHLAND_HOST) ? status.status : null,
+      status: street && (price || highlandCallForPrice(priceText)) && page && sameOfficialHost(page, HIGHLAND_HOST) ? status.status : null,
       price,
       bedrooms: details.has("beds") ? Number(details.get("beds")) || null : null,
       bathrooms: details.has("baths") ? highlandBaths(details.get("baths")!) : null,
@@ -160,7 +165,8 @@ function highlandHomeCard(card: HtmlElement, html: string, community: URL, place
   const street = address ? normalize(address[1]!) : null;
   const city = address ? normalize(address[2]!) : null;
   const zip = place && city && place.city.toLowerCase() === city.toLowerCase() ? place.zip : null;
-  const price = Number((/\$\s*([\d,]{6,})/.exec(read("home-price") ?? "")?.[1] ?? "").replace(/,/g, "")) || null;
+  const priceText = read("home-price");
+  const price = Number((/\$\s*([\d,]{6,})/.exec(priceText ?? "")?.[1] ?? "").replace(/,/g, "")) || null;
   const status = highlandStatus(read("home-tag"), now);
   const plan = read("home-plan");
   const beds = leadingFigure(read("home-bedrooms"));
@@ -175,7 +181,8 @@ function highlandHomeCard(card: HtmlElement, html: string, community: URL, place
     privateName: street,
     privateAddress: street && city ? `${street}, ${city}, ${zip ? `TX ${zip}` : "TX"}` : street,
     privatePlanName: plan ? normalize(/^(.*?\bPlan)\b/.exec(plan)?.[1] ?? plan) : null,
-    status: street && price && official ? status.status : null,
+    // "CALL" in place of a price is the builder's own wording: the home is for sale with no price, as the other readers keep it.
+    status: street && (price || highlandCallForPrice(priceText)) && official ? status.status : null,
     price,
     bedrooms: beds ? Number(beds) || null : null,
     bathrooms: baths ? highlandBaths(baths) : null,

@@ -15,7 +15,7 @@ import type { GatedCatalogProps, GatedCommunity, GatedLead } from "../client/src
 (globalThis as { React?: typeof React }).React = React;
 const { GateSheetView } = await import("../client/src/components/deals/GateSheet");
 const { GatedCatalog } = await import("../client/src/components/deals/GatedCatalog");
-const { AgentTools, clientMessage, clientStatus, confirmAndRemove, confirmAndRevoke, linkRemovable, smsHref, absoluteLink, gmailComposeHref, emailAppHref } = await import("../client/src/components/deals/AgentTools");
+const { AgentTools, clientMessage, emailMessage, clientStatus, confirmAndRemove, confirmAndRevoke, linkRemovable, smsHref, absoluteLink, gmailComposeHref, emailAppHref } = await import("../client/src/components/deals/AgentTools");
 const { clientLinkState } = await import("../client/src/components/builder-deals/ClientLinksSection");
 const { createElement } = React;
 const decode = (value: string) => value.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
@@ -222,6 +222,30 @@ describe("agent tools on /deals/team", () => {
     expect(decodeURIComponent(lifestyle)).toContain("https://lifestyledesignrealty.com/deals?c=x");
     // A personal address on file is never picked for them: Google's own account comes up instead.
     expect(gmailComposeHref({ clientName: "Maria", agentName: "Tiffany Agent", url: "u", agentEmail: "tiffany@gmail.com" })).toMatch(/^https:\/\/mail\.google\.com\/mail\/u\/0\//);
+  });
+
+  it("Email it writes a real email, not the text message: paragraphs, numbered steps, and Gmail's signature under Truly (Dec 15)", () => {
+    const body = emailMessage({ clientName: "Maria Lopez", agentName: "Tiffany Agent", url: "https://lifestyledesignrealty.com/deals?c=x" });
+    const lines = body.split("\n");
+    expect(lines[0]).toBe("Hi Maria,");
+    // The link sits on its own line with a blank line on each side.
+    const at = lines.indexOf("https://lifestyledesignrealty.com/deals?c=x");
+    expect(at).toBeGreaterThan(0);
+    expect(lines[at - 1]).toBe("");
+    expect(lines[at + 1]).toBe("");
+    expect(body).toContain("    1. Tap any home");
+    expect(body).toContain("    3. I will set up the tours");
+    // No typed name or brokerage line: the agent's Gmail signature goes under "Truly,".
+    expect(body.trimEnd().endsWith("Truly,")).toBe(true);
+    expect(body).not.toContain("Tiffany Agent");
+    expect(body).not.toContain("Text me with questions");
+    expect(body).not.toMatch(/\u2014|realtor|school|safe/i);
+    expect(emailMessage({ clientName: "Maria", agentName: "T", url: "u", pickCount: 3 })).toContain("I picked 3 new-build homes for you.");
+    expect(emailMessage({ clientName: "Maria", agentName: "T", url: "u", pickCount: 1 })).toContain("I picked 1 new-build home for you.");
+    expect(emailMessage({ clientName: "", agentName: "T", url: "u", listCount: 1240, listSummary: "Kyle, under $400K" })).toContain("Hi there,\n\nI put together 1,240 new-build homes for you (Kyle, under $400K).");
+    // The draft Gmail opens carries the same message.
+    const web = gmailComposeHref({ clientName: "Maria", agentName: "Tiffany Agent", url: "https://lifestyledesignrealty.com/deals?c=x", agentEmail: "tiffany@lifestyledesignrealty.com" });
+    expect(new URL(web).searchParams.get("body")).toBe(emailMessage({ clientName: "Maria", agentName: "Tiffany Agent", url: "https://lifestyledesignrealty.com/deals?c=x" }));
   });
 
   it("an agent with no client links yet gets no empty Your clients row (Oct 28: dead space)", () => {

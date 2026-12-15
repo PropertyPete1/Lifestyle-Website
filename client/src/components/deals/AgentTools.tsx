@@ -120,10 +120,43 @@ export function clientMessage(input: { clientName: string; agentName: string; ur
   return `Hi ${first}, here's your private list of new-build deals from ${agentFirst} at Lifestyle Design Realty: ${input.url}. Tap any home for photos and pricing. Text me with questions.`;
 }
 
+/**
+ * Dec 15, 2026 (Peter: "when you click email it, it's just a sentence. It should pull up their Google signature and then
+ * indent the sentences and make it professional"): the email is its own message, not the text message pasted into a
+ * draft. Greeting, the link on its own line, numbered next steps, and a sign-off. It ends on "Truly," because Gmail puts
+ * the agent's own signature (name, phone, IABS and TREC links) right under it, in the browser and in the Gmail app.
+ */
+export function emailMessage(input: { clientName: string; agentName: string; url: string; pickCount?: number; listCount?: number; listSummary?: string }) {
+  const first = input.clientName.trim().split(/\s+/)[0] || "there";
+  const opening = input.pickCount && input.pickCount > 0
+    ? `I picked ${input.pickCount} new-build home${input.pickCount === 1 ? "" : "s"} for you. Your private list is here:`
+    : input.listCount && input.listCount > 0
+      ? `I put together ${input.listCount.toLocaleString("en-US")} new-build home${input.listCount === 1 ? "" : "s"} for you${input.listSummary ? ` (${input.listSummary})` : ""}. Your private list is here:`
+      : "I put together your private list of new-build homes. You can open it here:";
+  return [
+    `Hi ${first},`,
+    "",
+    opening,
+    "",
+    input.url,
+    "",
+    "How to use it:",
+    "",
+    "    1. Tap any home to see photos, pricing and this week's builder incentives.",
+    "    2. Reply with your favorites and the days that work for you.",
+    "    3. I will set up the tours and confirm the details with each builder.",
+    "",
+    "Builder pricing and incentives change often, so reach out if one stands out and I will check it for you.",
+    "",
+    "Truly,",
+    "",
+  ].join("\n");
+}
+
 /** Oct 27, 2026 (Peter: send clients the list by email too): the agent's mail app opens with the message; they add the address. */
 export function mailtoHref(input: { clientName: string; agentName: string; url: string; pickCount?: number }) {
   const subject = input.pickCount && input.pickCount > 0 ? `${input.pickCount} new-build home${input.pickCount === 1 ? "" : "s"} I picked for you` : "Your private list of new-build deals";
-  const body = `${clientMessage(input)}\n\n${input.agentName}\nLifestyle Design Realty`;
+  const body = emailMessage(input);
   return `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
@@ -134,7 +167,7 @@ export function mailtoHref(input: { clientName: string; agentName: string; url: 
  */
 export function gmailComposeHref(input: { clientName: string; agentName: string; url: string; pickCount?: number; listCount?: number; listSummary?: string; agentEmail?: string | null }) {
   const subject = input.pickCount && input.pickCount > 0 ? `${input.pickCount} new-build home${input.pickCount === 1 ? "" : "s"} I picked for you` : input.listCount && input.listCount > 0 ? `${input.listCount.toLocaleString("en-US")} new-build home${input.listCount === 1 ? "" : "s"} for you` : "Your private list of new-build deals";
-  const body = `${clientMessage(input)}\n\n${input.agentName}\nLifestyle Design Realty`;
+  const body = emailMessage(input);
   const account = input.agentEmail && /@lifestyledesignrealty\.com$/i.test(input.agentEmail.trim()) ? encodeURIComponent(input.agentEmail.trim().toLowerCase()) : "0";
   return `https://mail.google.com/mail/u/${account}/?view=cm&fs=1&tf=1&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }

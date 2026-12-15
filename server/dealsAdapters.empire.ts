@@ -183,6 +183,18 @@ export function parseEmpireCommunity(html: string, pageUrl: string): EmpirePage 
     const url = pageUrlOf(link);
     if (!cardUrls.includes(url)) cardUrls.push(url);
   }
+  // Dec 15, 2026 (Adelton held a day): the page now keeps a sold home's card ("<span class="pre-title-state sold">Sold</span>")
+  // while the for-sale listing rightly drops it. A card whose own status reads Sold, by both its class and its text, is not
+  // a home the listing must carry; any other card still has to be in the listing.
+  const soldCards = new Set<string>();
+  for (const content of all.filter((node) => elementClass(node, "homes-content"))) {
+    const inner = descendants(content);
+    const state = inner.find((node) => elementClass(node, "pre-title-state"));
+    if (!state || !elementClass(state, "sold") || !/^sold$/i.test(elementText(state, html).trim())) continue;
+    const links = Array.from(new Set(inner.filter((node) => node.tag === "a").map((node) => asUrl(decodeHtmlEntities(node.attributes.href ?? ""))).filter((link): link is URL => link !== null && sameOfficialHost(link, host) && `${pagePath(link)}/`.startsWith(base) && `${pagePath(link)}/` !== base).map(pageUrlOf)));
+    if (links.length === 1) soldCards.add(links[0]!);
+  }
+  for (let index = cardUrls.length - 1; index >= 0; index--) if (soldCards.has(cardUrls[index]!)) cardUrls.splice(index, 1);
   const banner = all.find((node) => elementClass(node, "banner-promotion-single"));
   const promo = banner ? cleanOfferText(elementText(banner, html).replace(/\bRequest Information\b.*$/i, "").replace(/\b(?:View|See)\s+(?:the\s+)?Offers?\b|\bLearn\s+More\b|\bGet\s+in\s+Touch\b/gi, " ")) || null : null;
   // The campaign page: a link in the banner itself first, else the market's own campaign/offers/promotion page (another market's page is never this community's terms).

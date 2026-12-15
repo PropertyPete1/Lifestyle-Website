@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { PerryHomesAdapter, decodeFlightPayload, parsePerryDetail, perrySlugKind, resetPerrySitemapCache } from "./dealsAdapters.perry";
+import { PerryHomesAdapter, decodeFlightPayload, parsePerryDetail, perryPageNotAvailable, perrySlugKind, resetPerrySitemapCache } from "./dealsAdapters.perry";
 import { loadOfficialDeals, type CommunitySourceConfig } from "./dealsAdapters";
 
 /**
@@ -165,6 +165,34 @@ describe("Perry Homes reader: a community", () => {
     resetPerrySitemapCache();
     const huge = vi.fn(async (input: string) => input === "https://www.perryhomes.com/sitemap.xml" ? new Response(sitemap(Array.from({ length: 160 }, (_, index) => `${COLLECTION}/${index + 100}-fixture-trail`)), { status: 200, headers: { "content-type": "application/xml" } }) : fetcher(input));
     expect((await loadOfficialDeals(config, { fetcher: huge })).holdReasons).toEqual(["incomplete_inventory"]);
+  });
+
+  it("skips a retired plan the sitemap still lists only when it answers 404 with Perry's own notice; anything less still holds", async () => {
+    // Dec 15, 2026: a retired design's page answers 404 with the site's "Page Not Available" notice.
+    const notAvailable = flightHtml("<title>Perry Homes</title>", "Page Not Available", `e:["$","main",null,{"children":[["$","h1",null,{"children":"Page Not Available"}],["$","p",null,{"children":"The page you are trying to access isn’t here right now."}],["$","a",null,{"children":"Find Your New Home"}]]}]`);
+    expect(perryPageNotAvailable(notAvailable)).toBe(true);
+    expect(perryPageNotAvailable(pages[`${COLLECTION}/2206h`]!)).toBe(false);
+    const retiredUrl = `${COLLECTION}/9999z`;
+    const withRetired = (status: number, body: string, url = retiredUrl) => vi.fn(async (input: string) => {
+      if (input === "https://www.perryhomes.com/sitemap.xml") return new Response(sitemap([...SITEMAP_URLS, url]), { status: 200, headers: { "content-type": "application/xml" } });
+      return input === url ? new Response(body, { status, headers: { "content-type": "text/html" } }) : fetcher(input);
+    });
+    const read = await loadOfficialDeals(config, { fetcher: withRetired(404, notAvailable), now: () => new Date("2026-12-15T12:00:00Z") });
+    expect(read.ok).toBe(true);
+    expect(read.private.plans.map((plan) => plan.privatePlanName)).toEqual(["Design 2206H"]);
+    expect(read.private.homes).toHaveLength(2);
+    // A bare 404 (no notice) is a failed read.
+    resetPerrySitemapCache();
+    expect((await loadOfficialDeals(config, { fetcher: withRetired(404, "missing") })).holdReasons).toEqual(["detail_fetch_failed"]);
+    // The notice on a server error is not a retirement.
+    resetPerrySitemapCache();
+    expect((await loadOfficialDeals(config, { fetcher: withRetired(500, notAvailable) })).holdReasons).toEqual(["detail_fetch_failed"]);
+    // A home page that 404s is never skipped this way, even with the notice.
+    resetPerrySitemapCache();
+    expect((await loadOfficialDeals(config, { fetcher: withRetired(404, notAvailable, `${COLLECTION}/301-fixture-trail`) })).holdReasons).toEqual(["detail_fetch_failed"]);
+    // The notice served with a 200 on a plan page is a changed page, not a retirement.
+    resetPerrySitemapCache();
+    expect((await loadOfficialDeals(config, { fetcher: withRetired(200, notAvailable) })).holdReasons).toEqual(["expected_detail_container_not_found"]);
   });
 
   it("is an adapter the registry knows", () => {

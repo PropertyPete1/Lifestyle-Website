@@ -182,6 +182,43 @@ export function perryHomeSold(html: string, pageUrl: string): boolean {
 }
 
 /**
+ * True when a page is Perry's own "Page Not Available" notice: its Flight
+ * payload carries no home or plan object and reads, as whole texts, "Page Not
+ * Available" and "The page you are trying to access isn’t here right now."
+ */
+export function perryPageNotAvailable(html: string): boolean {
+  const flight = decodeFlightPayload(html);
+  if (flight.includes("\"home_details\":{") || flight.includes("\"home_url\":")) return false;
+  return flight.includes("\"children\":\"Page Not Available\"") && /"children":"The page you are trying to access isn[’']t here right now\."/.test(flight);
+}
+
+/**
+ * Dec 15, 2026 (every Perry community held a day): Perry retired several
+ * designs (2969W, 2443H, 2263W...) whose plan pages the sitemap still lists;
+ * each now answers 404 with the site's "Page Not Available" notice. A plan
+ * page retired both ways (the 404 status and Perry's own notice) is skipped.
+ * Anything else (a bare 404, a server error, a home page) still holds.
+ */
+async function perryPlanRetired(url: string, fetcher: HtmlFetcher): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const response = await fetcher(url, {
+      method: "GET", redirect: "manual", signal: controller.signal,
+      headers: { Accept: "text/html,application/xhtml+xml", "User-Agent": "LifestyleDesignRealtyDeals/1.0 (read-only official-page parser)" },
+    });
+    if (response.status !== 404 && response.status !== 410) return false;
+    if (response.url && !sameOfficialHost(new URL(response.url), PERRY_HOST)) return false;
+    const text = await response.text();
+    return text.length <= 2_000_000 && perryPageNotAvailable(text);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * The home's own photos: Cloudinary images whose metadata carries this home's
  * job number. A plan gets the design's representative images. Never the
  * floor-plan drawing (it shows the plan name).
@@ -259,6 +296,7 @@ export class PerryHomesAdapter implements DealAdapter {
       if (seen.has(key)) continue;
       seen.add(key);
       const detail = await getDocument(key, fetcher, "text/html,application/xhtml+xml", PERRY_HOST);
+      if (!detail.ok && kind === "plan" && (detail.status === 404 || detail.status === 410) && await perryPlanRetired(key, fetcher)) continue;
       if (!detail.ok) return failedResult(config, fetchedAt, privateSnapshot, [fetchFailureHold(detail, "detail_fetch_failed")]);
       const parsed = parsePerryDetail(detail.text, key);
       // A home the sitemap still lists but whose page says it just sold is left out (the sync marks it sold); only a home page can say so.

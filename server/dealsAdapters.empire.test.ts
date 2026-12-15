@@ -254,6 +254,22 @@ describe("Empire reader: adapter", () => {
     expect((await loadOfficialDeals(config, { fetcher: away })).holdReasons).toEqual(["unsupported_official_host"]);
   });
 
+  it("lets a card the page itself marks Sold (class and text) be absent from the for-sale listing; a partial sold signal still holds", async () => {
+    const load = (overrides: Record<string, string | null>) => loadOfficialDeals(config, { fetcher: withSite(overrides), now: () => NOW });
+    const firstCard = card(HOMES[0]!);
+    const marked = (state: string) => communityPage().replace(firstCard, firstCard.replace('<span class="pre-title-state green">Move-in Ready</span>', state));
+    const withoutSold = listing(HOMES.slice(1).map(homeRow));
+    const sold = await load({ [COMMUNITY]: marked('<span class="pre-title-state sold">Sold</span>'), [HOMES_URL]: withoutSold });
+    expect(sold.catalogOk).toBe(true);
+    expect(sold.private.homes.map((home) => home.sourceUrl)).toEqual(HOMES.slice(1).map((home) => `${COMMUNITY}listing/${home.slug}`));
+    expect(parseEmpireCommunity(marked('<span class="pre-title-state sold">Sold</span>'), COMMUNITY)?.cardUrls).toEqual(HOMES.slice(1, 4).map((home) => `${COMMUNITY}listing/${home.slug}`));
+    // Only the class, or only the word, is not enough: the card must still be in the listing.
+    expect((await load({ [COMMUNITY]: marked('<span class="pre-title-state sold">Move-in Ready</span>'), [HOMES_URL]: withoutSold })).holdReasons).toEqual(["incomplete_inventory"]);
+    expect((await load({ [COMMUNITY]: marked('<span class="pre-title-state green">Sold</span>'), [HOMES_URL]: withoutSold })).holdReasons).toEqual(["incomplete_inventory"]);
+    // An unmarked card missing from the listing still holds.
+    expect((await load({ [HOMES_URL]: withoutSold })).holdReasons).toEqual(["incomplete_inventory"]);
+  });
+
   it("holds a community with more homes for sale than one listing page carries", async () => {
     const many = Array.from({ length: EMPIRE_MAX_HOMES + 1 }, (_, index) => homeRow({ ...HOMES[0]!, slug: `fixture-${index}-h${1000 + index}`, street: `${100 + index} Fixture Glen` }));
     expect((await loadOfficialDeals(config, { fetcher: withSite({ [HOMES_URL]: listing(many) }), now: () => NOW })).holdReasons).toEqual(["incomplete_inventory"]);

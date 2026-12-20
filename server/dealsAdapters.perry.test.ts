@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { PerryHomesAdapter, decodeFlightPayload, parsePerryDetail, perryPageNotAvailable, perrySlugKind, resetPerrySitemapCache } from "./dealsAdapters.perry";
+import { PerryHomesAdapter, decodeFlightPayload, parsePerryDetail, perryCommunitySoldOut, perryPageNotAvailable, perrySlugKind, resetPerrySitemapCache } from "./dealsAdapters.perry";
 import { loadOfficialDeals, type CommunitySourceConfig } from "./dealsAdapters";
 
 /**
@@ -193,6 +193,30 @@ describe("Perry Homes reader: a community", () => {
     // The notice served with a 200 on a plan page is a changed page, not a retirement.
     resetPerrySitemapCache();
     expect((await loadOfficialDeals(config, { fetcher: withRetired(200, notAvailable) })).holdReasons).toEqual(["expected_detail_container_not_found"]);
+  });
+
+  it("reads a community whose page says all homes have sold as nothing for sale only when the sitemap lists none of its homes or plans", async () => {
+    // Dec 20, 2026: the sold-out page keeps the title, drops every collection and shows Perry's notice.
+    const soldOutPage = flightHtml("<title>Fixture Heights New Homes | San Antonio Area</title>", "Fixture Heights Thank you for your interest, but all homes have sold and this community is no longer available.", `e:["$","main",null,{"children":[["$","h1",null,{"children":"Fixture Heights"}],["$","p",null,{"children":"Thank you for your interest, but all homes have sold and this community is no longer available."}]]}]`);
+    expect(perryCommunitySoldOut(soldOutPage)).toBe(true);
+    expect(perryCommunitySoldOut(communityPage)).toBe(false);
+    const soldOut = (urls: string[], body = soldOutPage) => vi.fn(async (input: string) => {
+      if (input === "https://www.perryhomes.com/sitemap.xml") return new Response(sitemap(urls), { status: 200, headers: { "content-type": "application/xml" } });
+      return input.replace(/\/$/, "") === COMMUNITY ? new Response(body, { status: 200, headers: { "content-type": "text/html" } }) : fetcher(input);
+    });
+    const read = await loadOfficialDeals(config, { fetcher: soldOut(["https://www.perryhomes.com/", COMMUNITY]) });
+    expect(read.ok).toBe(true);
+    expect(read.private.homes).toEqual([]);
+    expect(read.private.plans).toEqual([]);
+    // Partial signal: the notice while the sitemap still lists one of its homes holds.
+    resetPerrySitemapCache();
+    expect((await loadOfficialDeals(config, { fetcher: soldOut([COMMUNITY, `${COLLECTION}/119-fixture-trail`]) })).holdReasons).toEqual(["expected_community_container_not_found"]);
+    // Other wording, or a blank page, is not a sold-out community.
+    resetPerrySitemapCache();
+    const otherWording = soldOutPage.replace(/all homes have sold and this community is no longer available/g, "this community is temporarily unavailable");
+    expect((await loadOfficialDeals(config, { fetcher: soldOut([COMMUNITY], otherWording) })).holdReasons).toEqual(["expected_community_container_not_found"]);
+    resetPerrySitemapCache();
+    expect((await loadOfficialDeals(config, { fetcher: soldOut([COMMUNITY], "<html><body></body></html>") })).holdReasons).toEqual(["expected_community_container_not_found"]);
   });
 
   it("is an adapter the registry knows", () => {

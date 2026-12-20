@@ -182,6 +182,18 @@ export function perryHomeSold(html: string, pageUrl: string): boolean {
 }
 
 /**
+ * Dec 20, 2026 (Corley Farms held four days): a sold-out community's page keeps its title but drops every
+ * collection and reads, as one whole text, "Thank you for your interest, but all homes have sold and this community
+ * is no longer available." True only for that notice on a page with no collection, home or plan object; the adapter
+ * also requires the sitemap to list no home or plan of the community before reading it as nothing for sale.
+ */
+export function perryCommunitySoldOut(html: string): boolean {
+  const flight = decodeFlightPayload(html);
+  if (flight.includes("\"section_title\"") || flight.includes("\"section_url\"") || flight.includes("\"home_details\"") || flight.includes("\"home_url\":")) return false;
+  return /"children":"Thank you for your interest, but all homes have sold and this community is no longer available\."/.test(flight);
+}
+
+/**
  * True when a page is Perry's own "Page Not Available" notice: its Flight
  * payload carries no home or plan object and reads, as whole texts, "Page Not
  * Available" and "The page you are trying to access isn’t here right now."
@@ -276,11 +288,19 @@ export class PerryHomesAdapter implements DealAdapter {
     privateSnapshot.pages.push(sourcePage("community", community.toString(), config.privateCommunityName));
     // The community page carries its collections in the Flight payload; without them this is not a community page.
     const flight = decodeFlightPayload(page.text);
-    if (!flight.includes("\"section_title\"") && !flight.includes("\"section_url\"")) return failedResult(config, fetchedAt, privateSnapshot, ["expected_community_container_not_found"]);
+    const soldOut = !flight.includes("\"section_title\"") && !flight.includes("\"section_url\"") && perryCommunitySoldOut(page.text);
+    if (!soldOut && !flight.includes("\"section_title\"") && !flight.includes("\"section_url\"")) return failedResult(config, fetchedAt, privateSnapshot, ["expected_community_container_not_found"]);
     privateSnapshot.communityFacts = parseCommunityFacts(page.text);
     const communityPath = community.pathname.replace(/\/+$/, "");
     const sitemap = await perrySitemapUrls(fetcher, privateSnapshot, now().getTime());
     if (sitemap.holds.length) return failedResult(config, fetchedAt, privateSnapshot, sitemap.holds);
+    if (soldOut) {
+      // The notice is read as nothing for sale only when the sitemap agrees: no home or plan page of this community is listed.
+      const listed = sitemap.urls.some((raw) => { const url = asUrl(raw); if (!url || !sameOfficialHost(url, PERRY_HOST)) return false; const kind = perrySlugKind(url.pathname.replace(/\/+$/, ""), communityPath); return kind === "home" || kind === "plan"; });
+      if (listed) return failedResult(config, fetchedAt, privateSnapshot, ["expected_community_container_not_found"]);
+      privateSnapshot.communityFacts = { ...privateSnapshot.communityFacts, fromPrice: null };
+      return successfulResult(fetchedAt, privateSnapshot, makePublicSnapshot(privateSnapshot, config));
+    }
     const detailUrls: Array<{ url: URL; kind: "home" | "plan" }> = [];
     for (const raw of sitemap.urls) {
       const url = asUrl(raw);

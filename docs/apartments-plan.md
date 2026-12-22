@@ -53,6 +53,37 @@ Deploying needs Peter's yes (Manus is used for deploy only).
   bulk-load screen (paste rows or upload a sheet: community, percent, flat
   bonus, notes) plus fast one-tap daily edits from his phone.
 
+- Dec 21 2026, 6:51 PM, Peter: "The whole point of this is so you have every
+  apartment complex that pays commission." Rule that follows: a community is
+  shown (to renters and in a locator's default search) only once its pay is on
+  file. Communities without pay stay drafts. The list of who pays comes from
+  Trey's own calls.
+- Dec 21 2026, 6:46-6:50 PM, Peter: copy every feature Smart has. Features
+  yes, built in our own code and our own look. Not done: going back into the
+  logged-in app, reusing its design or its data.
+
+## Feature checklist (locator tools as a category)
+
+From Peter's own description plus what locator software publicly advertises:
+
+- Search by floor plan, size, rent and amenities, on a map. (step 3)
+- Send a client a list; get told which ones they liked. (step 4: add a
+  "love it" button on the sent list and notify the locator)
+- Sort and filter by what pays the most. (step 4)
+- Pay shown on the locator's card, with who confirmed it and when. (step 4)
+- Check the lease and the commission before invoicing. (step 5: lease
+  confirmation feeds the invoice, amount worked out from the confirmed rent)
+- Locator notes on each community: how fast it pays, how the office treats
+  clients. Team-only. (step 4)
+- Each locator's own link, and a search they can embed on their own site.
+  (step 4, step 6)
+- Lead form builder. (step 6)
+- "Near me" on a phone. (step 3)
+- Guest card, lease confirmation, two invoices, with the FUB client
+  type-ahead. (step 5)
+- Second-chance filter. (step 3)
+- Free movers flag at 100% and up. (step 4)
+
 ## Build order
 
 1. Schema and migration: apartment communities, floor plans, photos,

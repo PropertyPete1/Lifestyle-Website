@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildInquiryNote, marketForCity, marketForMetro, matchKey, newHandle, newToken, parseBulkCommissions, parsePay, parsePaysLocators, parseSheetDate, payChange, payOnFile, shownToRenters, sortByPay, splitLine } from "./apartmentsService";
+import { listPath, listTextMessage, parseHandles, toggleLoved, buildInquiryNote, marketForCity, marketForMetro, matchKey, newHandle, newToken, parseBulkCommissions, parsePay, parsePaysLocators, parseSheetDate, payChange, payOnFile, shownToRenters, sortByPay, splitLine } from "./apartmentsService";
 import { payIsStale } from "../shared/apartments";
 import { planBulk } from "./apartmentsBulk";
 import { bearerToken, hashImportKey, newImportKey, readImportBody } from "./apartmentsRoutes";
@@ -345,5 +345,35 @@ describe("the team's commission sheet, exactly as it is laid out", () => {
     expect(payIsStale("2026-11-20", now)).toBe(true);
     expect(payIsStale(null, now)).toBe(true);
     expect(payIsStale("soon", now)).toBe(true);
+  });
+});
+
+describe("client lists", () => {
+  const A = "a".repeat(16);
+  const B = "b".repeat(16);
+  const C = "c".repeat(16);
+
+  it("cleans stored handle lists", () => {
+    expect(parseHandles(JSON.stringify([A, B, A, "nope", 7]))).toEqual([A, B]);
+    expect(parseHandles("not json")).toEqual([]);
+    expect(parseHandles(null)).toEqual([]);
+    expect(parseHandles(JSON.stringify({ a: 1 }))).toEqual([]);
+  });
+
+  it("lets a client love only what is on their list, and take it back", () => {
+    const picks = JSON.stringify([A, B]);
+    expect(toggleLoved(null, picks, A, true)).toEqual({ loved: [A], changed: true });
+    expect(toggleLoved(JSON.stringify([A]), picks, A, true)).toEqual({ loved: [A], changed: false });
+    expect(toggleLoved(JSON.stringify([A]), picks, B, true)).toEqual({ loved: [A, B], changed: true });
+    expect(toggleLoved(JSON.stringify([A, B]), picks, A, false)).toEqual({ loved: [B], changed: true });
+    expect(toggleLoved(null, picks, C, true)).toEqual({ loved: [], changed: false });
+  });
+
+  it("writes the text a locator sends, with no pay in it", () => {
+    const text = listTextMessage({ clientName: "Jane Doe", locatorFirstName: "Trey", url: "https://lifestyledesignrealty.com/apartments?list=x", count: 3 });
+    expect(text).toBe("Hi Jane, it's Trey with Lifestyle Design Realty. I picked 3 apartments for you. Tap the heart on the ones you like and I'll set up tours: https://lifestyledesignrealty.com/apartments?list=x");
+    expect(listTextMessage({ clientName: " ", locatorFirstName: "Trey", url: "u", count: 1 })).toContain("Hi there, it's Trey with Lifestyle Design Realty. I picked an apartment for you.");
+    expect(text).not.toMatch(/commission|%|\$/i);
+    expect(listPath("abc")).toBe("/apartments?list=abc");
   });
 });

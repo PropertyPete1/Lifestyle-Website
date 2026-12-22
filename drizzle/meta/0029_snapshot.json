@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "5837241e-0439-42bb-b47a-46c66fa05920",
+  "id": "d3403244-b55d-4915-94f4-bc6894cdc8ae",
   "prevId": "14c30b06-3ddc-444a-a410-29031c927a76",
   "tables": {
     "apartment_client_lists": {
@@ -68,6 +68,20 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "loved": {
+          "name": "loved",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "last_loved_at": {
+          "name": "last_loved_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         },
         "opened_at": {

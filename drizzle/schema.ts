@@ -935,6 +935,9 @@ export const apartmentClientLists = mysqlTable(
     fubPersonId: varchar("fub_person_id", { length: 80 }),
     note: varchar("note", { length: 500 }),
     picks: text("picks").notNull(),
+    /** JSON array of the handles the client marked "Love it". */
+    loved: text("loved"),
+    lastLovedAt: timestamp("last_loved_at"),
     openedAt: timestamp("opened_at"),
     openCount: int("open_count").default(0).notNull(),
     expiresAt: timestamp("expires_at"),

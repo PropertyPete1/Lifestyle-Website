@@ -361,3 +361,36 @@ export function buildInquiryNote(input: InquiryForNote): string {
   ];
   return lines.filter(Boolean).join("\n");
 }
+
+/** A stored JSON array of community handles (a list's picks, or the ones a client loved), cleaned. */
+export function parseHandles(value: string | null | undefined): string[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(new Set(parsed.filter((item): item is string => typeof item === "string" && /^[a-f0-9]{16}$/.test(item))));
+  } catch {
+    return [];
+  }
+}
+
+/** Adds or removes one handle; only a handle that is on the list can be loved. */
+export function toggleLoved(lovedJson: string | null | undefined, picksJson: string | null | undefined, handle: string, loved: boolean): { loved: string[]; changed: boolean } {
+  const current = parseHandles(lovedJson);
+  const picks = parseHandles(picksJson);
+  if (!picks.includes(handle)) return { loved: current, changed: false };
+  const has = current.includes(handle);
+  if (loved === has) return { loved: current, changed: false };
+  return { loved: loved ? [...current, handle] : current.filter((item) => item !== handle), changed: true };
+}
+
+export function listPath(token: string): string {
+  return `/apartments?list=${token}`;
+}
+
+/** The text a locator sends with a list. Says how many places and who it is from; never what anything pays. */
+export function listTextMessage(input: { clientName: string; locatorFirstName: string; url: string; count: number }): string {
+  const first = input.clientName.trim().split(/\s+/)[0] || "there";
+  const places = input.count === 1 ? "an apartment" : `${input.count} apartments`;
+  return `Hi ${first}, it's ${input.locatorFirstName} with Lifestyle Design Realty. I picked ${places} for you. Tap the heart on the ones you like and I'll set up tours: ${input.url}`;
+}

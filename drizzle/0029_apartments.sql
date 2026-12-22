@@ -8,6 +8,8 @@ CREATE TABLE `apartment_client_lists` (
 	`fub_person_id` varchar(80),
 	`note` varchar(500),
 	`picks` text NOT NULL,
+	`loved` text,
+	`last_loved_at` timestamp,
 	`opened_at` timestamp,
 	`open_count` int NOT NULL DEFAULT 0,
 	`expires_at` timestamp,

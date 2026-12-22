@@ -30,11 +30,11 @@ import { ENV } from "./_core/env";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { commitBulkCommissions, planBulk } from "./apartmentsBulk";
 import { newImportKey } from "./apartmentsRoutes";
-import { BULK_MAX_ROWS, buildInquiryNote, isMarket, marketForCity, newHandle, parseBulkCommissions, shownToRenters, sortByPay } from "./apartmentsService";
+import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { agentForLead, agentForTeamId, type DealsAgent } from "./dealsClientLinks";
 import { dealsPublicHeaders, isLiveDealSession } from "./dealsService";
-import { searchFubPeople, sendToFub } from "./fub";
+import { searchFubPeople, sendFubNote, sendToFub } from "./fub";
 
 /**
  * Apartments (Dec 21, 2026).
@@ -190,7 +190,7 @@ export const apartmentsRouter = router({
       const slug = validAgentPageSlug(input.a);
       if (slug) rememberAgentPage(ctx.res, slug);
     }
-    const picks = who.list ? (() => { try { const parsed: unknown = JSON.parse(who.list!.picks); return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : []; } catch { return []; } })() : null;
+    const picks = who.list ? parseHandles(who.list.picks) : null;
     const reveal: RevealMode = who.list ? "named" : await revealMode();
     const rows = (await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.status, "live"))).filter(shownToRenters);
     const chosen = picks ? picks.map((handle) => rows.find((row) => row.handle === handle)).filter((row): row is ApartmentCommunity => Boolean(row)) : rows;
@@ -207,7 +207,7 @@ export const apartmentsRouter = router({
       reveal,
       /** The locator whose link or list this is: first name and a way to reach them, nothing else. */
       locator: who.agent ? { name: who.agent.name, firstName: who.agent.firstName ?? who.agent.name } : null,
-      list: who.list ? { clientName: who.list.clientName, note: who.list.note ?? null } : null,
+      list: who.list ? { clientName: who.list.clientName, note: who.list.note ?? null, loved: parseHandles(who.list.loved) } : null,
       consentText: APARTMENTS_CONSENT_TEXT,
     };
   }),
@@ -221,6 +221,23 @@ export const apartmentsRouter = router({
     const reveal: RevealMode = who?.list ? "named" : await revealMode();
     const extras = await extrasFor(db, [row.id]);
     return toPublicApartment(row, reveal, { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) });
+  }),
+
+  /** The heart on a sent list: the client marks the ones they like and their locator sees it. */
+  love: publicProcedure.input(z.object({ list: z.string().regex(/^[a-f0-9]{48}$/), handle: handleInput, loved: z.boolean() })).mutation(async ({ input, ctx }) => {
+    dealsPublicHeaders(ctx.res);
+    const db = await requireDb();
+    const [list] = await db.select().from(apartmentClientLists).where(eq(apartmentClientLists.token, input.list)).limit(1);
+    if (!list || list.revokedAt || (list.expiresAt && list.expiresAt.getTime() <= Date.now())) throw new TRPCError({ code: "NOT_FOUND", message: "This list is no longer open. Ask your locator for a new one." });
+    const next = toggleLoved(list.loved, list.picks, input.handle, input.loved);
+    if (!next.changed) return { loved: next.loved };
+    await db.update(apartmentClientLists).set({ loved: JSON.stringify(next.loved), lastLovedAt: new Date() }).where(eq(apartmentClientLists.id, list.id));
+    // The locator's Follow Up Boss contact gets a line when the client loves one (never when they take it back).
+    if (input.loved && list.fubPersonId) {
+      const [community] = await db.select({ name: apartmentCommunities.name, city: apartmentCommunities.city }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (community) await sendFubNote(list.fubPersonId, "Loved an apartment", `${list.clientName} tapped Love it on ${community.name}, ${community.city} (apartment list).`).catch(() => undefined);
+    }
+    return { loved: next.loved };
   }),
 
   /** A renter asks about one apartment, or for help in general. Lands in Follow Up Boss under the locator whose link, form or list it came through. */
@@ -421,6 +438,59 @@ export const apartmentsRouter = router({
       const result = await searchFubPeople({ query: input.query, assignedUserId: agent.fubUserId, everyone: teamLead });
       if (!result.ok) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Client search is unavailable. Type the client's details in." });
       return { people: result.people, scope: teamLead ? "everyone" as const : "mine" as const, note: null };
+    }),
+
+    /** A list of apartments for one client: its own link, named, with a heart on each. */
+    createList: publicProcedure.input(z.object({
+      clientName: z.string().trim().min(2).max(190),
+      clientPhone: z.string().trim().max(60).optional(),
+      clientEmail: z.string().trim().email().max(320).optional(),
+      fubPersonId: z.string().regex(/^\d{1,20}$/).optional(),
+      note: z.string().trim().max(500).optional(),
+      picks: z.array(handleInput).min(1).max(30),
+    })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const phone = input.clientPhone ? normalizeUsPhone(input.clientPhone) : null;
+      if (phone && !phone.ok) throw new TRPCError({ code: "BAD_REQUEST", message: "Enter a valid US mobile number, or leave the phone blank." });
+      const picks = Array.from(new Set(input.picks));
+      const found = await db.select({ handle: apartmentCommunities.handle, status: apartmentCommunities.status }).from(apartmentCommunities).where(inArray(apartmentCommunities.handle, picks));
+      const live = picks.filter((handle) => found.some((row) => row.handle === handle && row.status === "live"));
+      if (!live.length) throw new TRPCError({ code: "BAD_REQUEST", message: "Pick at least one community that is live. Drafts can't be sent to a client." });
+      const token = newToken();
+      await db.insert(apartmentClientLists).values({ token, locatorTeamId: agent.teamId, clientName: input.clientName, clientPhoneE164: phone?.ok ? phone.e164 : null, clientEmail: input.clientEmail?.toLowerCase() ?? null, fubPersonId: input.fubPersonId ?? null, note: input.note ?? null, picks: JSON.stringify(live) });
+      const path = listPath(token);
+      return { path, count: live.length, dropped: picks.length - live.length, clientName: input.clientName, clientPhoneDigits: phone?.ok ? phone.e164.replace(/^\+1/, "") : null, message: listTextMessage({ clientName: input.clientName, locatorFirstName: agent.firstName ?? agent.name, url: `{link}`, count: live.length }) };
+    }),
+
+    /** The lists this locator sent, with what the client opened and loved; a team lead sees everyone's. */
+    lists: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const base = db.select().from(apartmentClientLists);
+      const rows = await (teamLead ? base : base.where(eq(apartmentClientLists.locatorTeamId, agent.teamId))).orderBy(desc(apartmentClientLists.createdAt)).limit(200);
+      const handles = Array.from(new Set(rows.flatMap((row) => parseHandles(row.picks))));
+      const names = handles.length ? await db.select({ handle: apartmentCommunities.handle, name: apartmentCommunities.name }).from(apartmentCommunities).where(inArray(apartmentCommunities.handle, handles)) : [];
+      const nameOf = (handle: string) => names.find((entry) => entry.handle === handle)?.name ?? "Removed community";
+      const owners = teamLead ? new Map(await Promise.all(Array.from(new Set(rows.map((row) => row.locatorTeamId))).map(async (teamId) => [teamId, (await agentForTeamId(teamId))?.name ?? null] as const))) : null;
+      return rows.map((row) => ({
+        id: row.id, path: listPath(row.token), clientName: row.clientName, clientPhoneDigits: row.clientPhoneE164?.replace(/^\+1/, "") ?? null, note: row.note,
+        picks: parseHandles(row.picks).map((handle) => ({ handle, name: nameOf(handle) })), loved: parseHandles(row.loved).map((handle) => ({ handle, name: nameOf(handle) })),
+        opened: row.openCount, openedAt: row.openedAt?.toISOString() ?? null, lastLovedAt: row.lastLovedAt?.toISOString() ?? null, revoked: Boolean(row.revokedAt), createdAt: row.createdAt.toISOString(),
+        locatorName: owners ? owners.get(row.locatorTeamId) ?? null : null, mine: row.locatorTeamId === agent.teamId,
+      }));
+    }),
+
+    revokeList: publicProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select({ id: apartmentClientLists.id, locatorTeamId: apartmentClientLists.locatorTeamId }).from(apartmentClientLists).where(eq(apartmentClientLists.id, input.id)).limit(1);
+      if (!row || (!teamLead && row.locatorTeamId !== agent.teamId)) throw new TRPCError({ code: "NOT_FOUND", message: "That list is not one of yours." });
+      await db.update(apartmentClientLists).set({ revokedAt: new Date() }).where(eq(apartmentClientLists.id, row.id));
+      return { ok: true as const };
     }),
 
     /** Inquiries that came through this locator's link, forms and lists; a team lead sees all of them. */

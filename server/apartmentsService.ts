@@ -51,6 +51,39 @@ const CITY_MARKETS: Record<string, ApartmentMarket> = {
   houston: "houston", katy: "houston", "sugar land": "houston", "the woodlands": "houston", spring: "houston", pearland: "houston", cypress: "houston", humble: "houston", pasadena: "houston", "league city": "houston", conroe: "houston", "missouri city": "houston",
 };
 
+/** "San Antonio / New Braunfels", "DFW", "Dallas-Fort Worth", "Houston": the sheet's Metro column. */
+export function marketForMetro(value: string | null | undefined): ApartmentMarket | null {
+  const text = (value ?? "").toLowerCase();
+  if (!text.trim()) return null;
+  if (/san antonio/.test(text)) return "san-antonio";
+  if (/new braunfels/.test(text)) return "new-braunfels";
+  if (/austin/.test(text)) return "austin";
+  if (/dfw|dallas|fort worth|ft\.? worth/.test(text)) return "dfw";
+  if (/htx|houston/.test(text)) return "houston";
+  return null;
+}
+
+/** M/D/YYYY, M/D/YY or YYYY-MM-DD → YYYY-MM-DD; anything else is not a date. */
+export function parseSheetDate(value: string): string | null {
+  const text = value.trim();
+  const iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  const us = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+  const parts = iso ? [Number(iso[1]), Number(iso[2]), Number(iso[3])] : us ? [Number(us[3]) < 100 ? 2000 + Number(us[3]) : Number(us[3]), Number(us[1]), Number(us[2])] : null;
+  if (!parts) return null;
+  const [year, month, day] = parts;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (year < 2000 || year > 2100 || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+export function parsePaysLocators(value: string): BulkRow["paysLocators"] {
+  const text = value.trim().toLowerCase();
+  if (/^(y|yes|pays|true)$/.test(text)) return "yes";
+  if (/^(n|no|none|does not pay|doesn't pay|false)$/.test(text)) return "no";
+  if (/call ?back|pending|follow ?up|maybe/.test(text)) return "call_back";
+  return null;
+}
+
 export function marketForCity(city: string | null | undefined): ApartmentMarket | null {
   const key = (city ?? "").trim().toLowerCase().replace(/\s+/g, " ");
   return CITY_MARKETS[key] ?? null;
@@ -89,18 +122,31 @@ export type BulkRow = {
   lng: string | null;
   /** The pay cell had something in it that could not be read: never treated as "pays nothing". */
   payUnreadable: boolean;
+  /** The sheet's "Pays locators?" answer. */
+  paysLocators: "yes" | "no" | "call_back" | null;
+  /** YYYY-MM-DD from the sheet's "Date confirmed". */
+  confirmedOn: string | null;
+  confirmedBy: string | null;
+  /** The sheet's Complex ID. */
+  sourceKey: string | null;
   /** Things the person loading the list should look at; the row is still usable. */
   warnings: string[];
 };
 
 export type BulkParse = { rows: BulkRow[]; errors: { line: number; message: string }[]; columns: string[] };
 
-const HEADER_ALIASES: Record<string, keyof Omit<BulkRow, "line" | "warnings" | "market" | "payUnreadable"> | "market"> = {
+const HEADER_ALIASES: Record<string, keyof Omit<BulkRow, "line" | "warnings" | "market" | "payUnreadable"> | "market" | "contactMixed"> = {
   community: "name", "community name": "name", name: "name", complex: "name", property: "name", "property name": "name", apartment: "name", apartments: "name",
   address: "address", "street address": "address", street: "address",
   city: "city", zip: "zip", "zip code": "zip", zipcode: "zip",
-  market: "market", area: "market",
-  percent: "percent", "%": "percent", commission: "percent", "commission %": "percent", "commission percent": "percent", pay: "percent", "locator fee": "percent", fee: "percent",
+  market: "market", area: "market", metro: "market",
+  "pays locators": "paysLocators", "pays": "paysLocators", "pays locator": "paysLocators",
+  "date confirmed": "confirmedOn", "confirmed": "confirmedOn", "confirmed on": "confirmedOn", "last confirmed": "confirmedOn",
+  "confirmed by": "confirmedBy",
+  "complex id": "sourceKey", id: "sourceKey", "community id": "sourceKey",
+  "contact phone / email": "contactMixed", "contact phone or email": "contactMixed", "contact info": "contactMixed",
+  "bonus / special": "bonus",
+  percent: "percent", "%": "percent", commission: "percent", "commission %": "percent", "commission percent": "percent", "locator fee": "percent", fee: "percent",
   flat: "flat", "flat fee": "flat", "flat commission": "flat",
   bonus: "bonus", "agent bonus": "bonus", "locator bonus": "bonus",
   notes: "notes", note: "notes", comments: "notes", "how to get paid": "notes",
@@ -183,7 +229,12 @@ export type PayChange = { kind: "none" } | { kind: "set"; pay: PayOnFile } | { k
  * nothing, unless the load is the sheet (clearBlank) and the cell is truly empty: then the community no longer
  * pays. A cell that could not be read never clears anything.
  */
-export function payChange(onFile: PayOnFile | null, row: Pick<BulkRow, "percent" | "flat" | "bonus" | "payUnreadable">, options: { clearBlank?: boolean } = {}): PayChange {
+export function payChange(onFile: PayOnFile | null, row: Pick<BulkRow, "percent" | "flat" | "bonus" | "payUnreadable"> & { paysLocators?: BulkRow["paysLocators"] }, options: { clearBlank?: boolean } = {}): PayChange {
+  // "Pays locators? No" is the community's own answer: whatever was on file is gone, whatever else the row says.
+  if (row.paysLocators === "no") {
+    const had = onFile !== null && (onFile.percent !== null || onFile.flat !== null || onFile.bonus !== null);
+    return had ? { kind: "clear" } : { kind: "none" };
+  }
   const hasPay = row.percent !== null || row.flat !== null;
   if (hasPay) {
     const same = onFile !== null && onFile.percent === row.percent && onFile.flat === row.flat && (onFile.bonus ?? null) === (row.bonus ?? null);
@@ -200,7 +251,8 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
   const firstIndex = lines.findIndex((line) => line.trim().length > 0);
   if (firstIndex < 0) return { rows: [], errors: [{ line: 1, message: "Nothing to load. Paste the rows with their header row." }], columns: [] };
   const delimiter: "\t" | "," = lines[firstIndex].includes("\t") ? "\t" : ",";
-  const header = splitLine(lines[firstIndex], delimiter).map((cell) => cell.toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim());
+  // "Pays locators? (Yes/No/Call back)" and "Flat fee $" read as "pays locators" and "flat fee".
+  const header = splitLine(lines[firstIndex], delimiter).map((cell) => cell.toLowerCase().replace(/\(.*?\)/g, " ").replace(/[?$]/g, " ").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim());
   const fields = header.map((cell) => HEADER_ALIASES[cell] ?? null);
   const columns = fields.filter((field): field is NonNullable<typeof field> => field !== null);
   const errors: BulkParse["errors"] = [];
@@ -219,19 +271,29 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
     const pay = parsePay(get("percent"));
     if (pay.warning) warnings.push(pay.warning);
     const flatCell = get("flat") ? dollars(get("flat")) : null;
-    const bonusCell = get("bonus") ? dollars(get("bonus")) : null;
+    // "$200" or "200" is money; "1 month free look and lease" is a special in words, not a $1 bonus.
+    const bonusCell = get("bonus") && (/\$/.test(get("bonus")) || /^\s*[\d,]+(\.\d+)?\s*$/.test(get("bonus"))) ? dollars(get("bonus")) : null;
     if (get("flat") && flatCell === null) warnings.push(`Could not read "${get("flat")}" as a flat fee`);
-    if (get("bonus") && bonusCell === null) warnings.push(`Could not read "${get("bonus")}" as a bonus`);
     const city = get("city") || null;
     const marketCell = get("market").toLowerCase().replace(/\s+/g, "-");
-    const market = isMarket(marketCell) ? marketCell : marketForCity(marketCell.replace(/-/g, " ")) ?? marketForCity(city) ?? options.defaultMarket ?? null;
-    if (!city) warnings.push("No city: it can only be matched to a community by name");
+    const sourceKey = get("sourceKey").slice(0, 64) || null;
+    // The city's own market wins (a New Braunfels complex on the "San Antonio / New Braunfels" metro), then the metro.
+    const market = isMarket(marketCell) ? marketCell : marketForCity(city) ?? marketForCity(marketCell.replace(/-/g, " ")) ?? marketForMetro(get("market")) ?? options.defaultMarket ?? null;
+    if (!city && !sourceKey) warnings.push("No city: it can only be matched to a community by name");
+    const paysLocators = parsePaysLocators(get("paysLocators"));
+    if (get("paysLocators") && paysLocators === null) warnings.push(`Could not read "${get("paysLocators")}" as Yes, No or Call back`);
+    const confirmedOn = get("confirmedOn") ? parseSheetDate(get("confirmedOn")) : null;
+    if (get("confirmedOn") && confirmedOn === null) warnings.push(`Could not read "${get("confirmedOn")}" as a date`);
+    const mixed = get("contactMixed");
+    const mixedEmail = mixed.match(/[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+/)?.[0] ?? "";
+    const mixedPhone = mixed.replace(mixedEmail, "").replace(/[,;/|]+/g, " ").trim();
     if (!market) warnings.push("Market not recognised: pick one before loading");
     const percent = pay.percent;
     const flat = flatCell ?? pay.flat;
     const bonus = bonusCell ?? pay.bonus;
-    if (percent === null && flat === null) warnings.push("No pay on this row: it stays a draft and is not shown");
-    const email = get("contactEmail");
+    // A bonus cell with no dollar amount is a special in words ("1 month free look and lease"): kept in the notes.
+    const bonusWords = get("bonus") && bonusCell === null ? get("bonus") : "";
+    const email = get("contactEmail") || mixedEmail;
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) warnings.push(`"${email}" does not look like an email`);
     const website = get("websiteUrl");
     rows.push({
@@ -244,23 +306,27 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
       percent,
       flat,
       bonus,
-      notes: get("notes").slice(0, 2000) || null,
+      notes: [get("notes"), bonusWords ? `Bonus / special: ${bonusWords}` : ""].filter(Boolean).join("\n").slice(0, 2000) || null,
       contactName: get("contactName").slice(0, 190) || null,
       contactEmail: email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email.slice(0, 320) : null,
-      contactPhone: get("contactPhone").slice(0, 40) || null,
+      contactPhone: (get("contactPhone") || mixedPhone).slice(0, 40) || null,
       websiteUrl: website ? (/^https?:\/\//i.test(website) ? website : `https://${website}`).slice(0, 500) : null,
       phone: get("phone").slice(0, 40) || null,
       managementCompany: get("managementCompany").slice(0, 190) || null,
       lat: coordinate(get("lat"), 90),
       lng: coordinate(get("lng"), 180),
       payUnreadable: Boolean(pay.warning && pay.percent === null && pay.flat === null) || Boolean(get("flat") && flatCell === null),
+      paysLocators,
+      confirmedOn,
+      confirmedBy: get("confirmedBy").slice(0, 190) || null,
+      sourceKey,
       warnings,
     });
   }
   // The same community twice in one paste: the later row wins, and says so.
   const seen = new Map<string, BulkRow>();
   for (const row of rows) {
-    const key = matchKey(row.name, row.city ?? "");
+    const key = row.sourceKey ? `id:${row.sourceKey}` : matchKey(row.name, row.city ?? "");
     const earlier = seen.get(key);
     if (earlier) row.warnings.push(`Same community as line ${earlier.line}: this row replaces it`);
     seen.set(key, row);

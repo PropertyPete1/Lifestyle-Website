@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "9c1c3f9a-b10b-4b4e-8618-881dccd62f7e",
+  "id": "5837241e-0439-42bb-b47a-46c66fa05920",
   "prevId": "14c30b06-3ddc-444a-a410-29031c927a76",
   "tables": {
     "apartment_client_lists": {
@@ -564,6 +564,27 @@
           "autoincrement": false,
           "default": false
         },
+        "pays_locators": {
+          "name": "pays_locators",
+          "type": "enum('yes','no','call_back')",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "commission_confirmed_on": {
+          "name": "commission_confirmed_on",
+          "type": "varchar(10)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "source_key": {
+          "name": "source_key",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "source": {
           "name": "source",
           "type": "enum('manual','bulk','site')",
@@ -625,6 +646,13 @@
           "name": "idx_apartment_communities_city",
           "columns": [
             "city"
+          ],
+          "isUnique": false
+        },
+        "idx_apartment_communities_source_key": {
+          "name": "idx_apartment_communities_source_key",
+          "columns": [
+            "source_key"
           ],
           "isUnique": false
         }

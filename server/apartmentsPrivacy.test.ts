@@ -76,6 +76,9 @@ function fullRow(overrides: Partial<ApartmentCommunity> = {}): ApartmentCommunit
     commissionSetByName: SECRET.commissionSetByName,
     commissionSetAt: new Date("2026-12-21T18:00:00Z"),
     commissionConfirmed: true,
+    paysLocators: "yes",
+    commissionConfirmedOn: "2026-12-21",
+    sourceKey: "w494999487",
     source: "bulk",
     sourceUrl: SECRET.sourceUrl,
     lastSyncAt: new Date("2026-12-21T09:00:00Z"),
@@ -124,7 +127,7 @@ describe("what a renter receives", () => {
         expect(json).not.toContain(secret);
       }
       // The numbers themselves: 137 percent, 263 bonus, team id 4417, row id 9173.
-      for (const number of ["137", "263", "4417", "9173"]) expect(json).not.toContain(number);
+      for (const number of ["137", "263", "4417", "9173", "w494999487", "2026-12-21"]) expect(json).not.toContain(number);
       expect(json).not.toContain("net_effective");
     }
   });
@@ -163,7 +166,7 @@ describe("what a renter receives", () => {
 describe("what a locator receives", () => {
   it("adds pay, the leasing contact and the free movers flag", () => {
     const out = toLocatorApartment(fullRow());
-    expect(out.commission).toEqual({ percent: 137, flat: null, bonus: 263, basis: "net_effective", notes: SECRET.commissionNotes, confirmed: true, setByName: SECRET.commissionSetByName, setAt: "2026-12-21T18:00:00.000Z", freeMovers: true });
+    expect(out.commission).toEqual({ percent: 137, flat: null, bonus: 263, basis: "net_effective", notes: SECRET.commissionNotes, confirmed: true, setByName: SECRET.commissionSetByName, setAt: "2026-12-21T18:00:00.000Z", freeMovers: true, paysLocators: "yes", confirmedOn: "2026-12-21" });
     expect(out.leasingContact).toEqual({ name: SECRET.leasingContactName, email: SECRET.leasingContactEmail, phone: SECRET.leasingContactPhone });
     expect(out.named.name).toBe(SECRET.name);
     expect(out.secondChanceNotes).toBe(SECRET.secondChanceNotes);

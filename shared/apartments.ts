@@ -69,10 +69,12 @@ export const APARTMENT_LOCATOR_ONLY_COLUMNS = [
   "commissionSetByName",
   "commissionSetAt",
   "commissionConfirmed",
+  "paysLocators",
+  "commissionConfirmedOn",
 ] as const;
 
 /** Bookkeeping columns: never sent to a renter, sent to a locator only where named in LocatorApartment. */
-export const APARTMENT_INTERNAL_COLUMNS = ["id", "specialsUpdatedAt", "source", "sourceUrl", "lastSyncAt", "status", "createdAt", "updatedAt"] as const;
+export const APARTMENT_INTERNAL_COLUMNS = ["id", "specialsUpdatedAt", "source", "sourceUrl", "sourceKey", "lastSyncAt", "status", "createdAt", "updatedAt"] as const;
 
 /**
  * "hidden": the renter sees the area, prices, photos and features, not the
@@ -139,7 +141,19 @@ export type ApartmentCommission = {
   setAt: string | null;
   /** True when percent is 100 or more: the client qualifies for the two free hours of movers. */
   freeMovers: boolean;
+  /** What the community said when asked if it pays locators; null = not asked yet. */
+  paysLocators: ApartmentCommunity["paysLocators"];
+  /** YYYY-MM-DD the pay was last confirmed. */
+  confirmedOn: string | null;
 };
+
+/** Pay confirmed more than 30 days ago (or never dated) is worth a call before quoting it. */
+export const PAY_STALE_DAYS = 30;
+export function payIsStale(confirmedOn: string | null | undefined, now: Date = new Date()): boolean {
+  if (!confirmedOn || !/^\d{4}-\d{2}-\d{2}$/.test(confirmedOn)) return true;
+  const at = Date.parse(`${confirmedOn}T12:00:00Z`);
+  return !Number.isFinite(at) || now.getTime() - at > PAY_STALE_DAYS * 24 * 60 * 60 * 1000;
+}
 
 export type LocatorApartment = Omit<PublicApartment, "named"> & {
   named: NonNullable<PublicApartment["named"]>;
@@ -245,6 +259,8 @@ export function presentCommission(row: ApartmentCommunity): ApartmentCommission 
     setByName: row.commissionSetByName ?? null,
     setAt: row.commissionSetAt ? row.commissionSetAt.toISOString() : null,
     freeMovers: (row.commissionPercent ?? 0) >= FREE_MOVERS_MIN_PERCENT,
+    paysLocators: row.paysLocators ?? null,
+    confirmedOn: row.commissionConfirmedOn ?? null,
   };
 }
 

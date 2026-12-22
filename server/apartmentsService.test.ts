@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildInquiryNote, marketForCity, matchKey, newHandle, newToken, parseBulkCommissions, parsePay, payChange, payOnFile, shownToRenters, sortByPay, splitLine } from "./apartmentsService";
+import { buildInquiryNote, marketForCity, marketForMetro, matchKey, newHandle, newToken, parseBulkCommissions, parsePay, parsePaysLocators, parseSheetDate, payChange, payOnFile, shownToRenters, sortByPay, splitLine } from "./apartmentsService";
+import { payIsStale } from "../shared/apartments";
 import { planBulk } from "./apartmentsBulk";
 import { bearerToken, hashImportKey, newImportKey, readImportBody } from "./apartmentsRoutes";
 import { presentFubPerson, searchFubPeople } from "./fub";
@@ -95,7 +96,7 @@ describe("the bulk load", () => {
     expect(parsed.rows[0]).toMatchObject({ line: 2, name: "Oak Park", city: "San Antonio", market: "san-antonio", percent: 100, flat: null, bonus: 200, notes: "Guest card first", contactName: "Dana", contactEmail: "dana@example.com", warnings: [] });
     expect(parsed.rows[1]).toMatchObject({ line: 4, name: "Elm Row", market: "austin", percent: null, flat: 750 });
     expect(parsed.rows[2].market).toBeNull();
-    expect(parsed.rows[2].warnings).toEqual(["Market not recognised: pick one before loading", "No pay on this row: it stays a draft and is not shown"]);
+    expect(parsed.rows[2].warnings).toEqual(["Market not recognised: pick one before loading"]);
   });
 
   it("reads a CSV, uses the default market and tidies the website", () => {
@@ -283,5 +284,66 @@ describe("the commission sheet door", () => {
     expect(readImportBody("application/json", "{")).toEqual({ error: "invalid_json" });
     expect(readImportBody("application/json", "{}")).toEqual({ error: "csv_required" });
     expect(readImportBody("application/xml", "<a/>")).toEqual({ error: "content_type_must_be_text_csv_or_application_json" });
+  });
+});
+
+describe("the team's commission sheet, exactly as it is laid out", () => {
+  const HEADER = "Metro,Complex,Pays locators? (Yes/No/Call back),Commission %,Flat fee $,Bonus / special,Contact name,Contact phone / email,Date confirmed,Confirmed by,Notes,Address,City,ZIP,Office phone,Website,Map,Complex ID";
+  const sheet = (...rows: string[]) => [HEADER, ...rows].join("\n");
+
+  it("reads every column Trey fills in", () => {
+    const parsed = parseBulkCommissions(sheet(
+      'San Antonio / New Braunfels,Acadia,Yes,1,,$200,Dana Reyes,"210-555-0144, dana@acadia.example",12/21/2026,Trey Guess,Guest card first,13030 Park Crossing Drive,San Antonio,78217,210-555-0100,acadia.example,Open map,w494999487',
+      "San Antonio / New Braunfels,200 Patterson,Call back,,,,,,,,,,,,,,Open map,w172351050",
+      "San Antonio / New Braunfels,Ables Place,No,,,,,,12/20/2026,Trey Guess,,3618 Broadway,San Antonio,78209,,,Open map,n7067026118",
+      "Austin,Elm Row,Yes,,$750,1 month free look and lease,,512-555-0199,2026-12-19,Trey Guess,,1 Elm St,Austin,78701,,,Open map,w1",
+      "DFW,Pine Court,Yes,125%,,,,,,,,9 Pine Ct,Plano,75024,,,Open map,w2",
+      "San Antonio / New Braunfels,River Mill,Yes,75%,,,,,,,,1 Mill St,New Braunfels,78130,,,Open map,w3",
+    ));
+    expect(parsed.errors).toEqual([]);
+    const [acadia, patterson, ables, elm, pine, mill] = parsed.rows;
+    expect(acadia).toMatchObject({ name: "Acadia", market: "san-antonio", paysLocators: "yes", percent: 100, flat: null, bonus: 200, contactName: "Dana Reyes", contactEmail: "dana@acadia.example", contactPhone: "210-555-0144", confirmedOn: "2026-12-21", confirmedBy: "Trey Guess", notes: "Guest card first", address: "13030 Park Crossing Drive", city: "San Antonio", zip: "78217", phone: "210-555-0100", websiteUrl: "https://acadia.example", sourceKey: "w494999487" });
+    expect(patterson).toMatchObject({ name: "200 Patterson", market: "san-antonio", paysLocators: "call_back", percent: null, city: null, sourceKey: "w172351050", warnings: [] });
+    expect(ables).toMatchObject({ paysLocators: "no", confirmedOn: "2026-12-20", percent: null });
+    expect(elm).toMatchObject({ market: "austin", flat: 750, bonus: null, notes: "Bonus / special: 1 month free look and lease", contactPhone: "512-555-0199", contactEmail: null, confirmedOn: "2026-12-19", warnings: [] });
+    expect(pine).toMatchObject({ market: "dfw", percent: 125, confirmedOn: null });
+    expect(mill).toMatchObject({ market: "new-braunfels", percent: 75 });
+  });
+
+  it("matches on the Complex ID even after a rename, and brings in a new row with no city yet", () => {
+    const { rows } = parseBulkCommissions(sheet(
+      "San Antonio / New Braunfels,Acadia at Park Crossing,Yes,1,,,,,,,,,San Antonio,,,,Open map,w494999487",
+      "San Antonio / New Braunfels,200 Patterson,,,,,,,,,,,,,,,Open map,w172351050",
+      "San Antonio / New Braunfels,Trey's New Find,Yes,1,,,,,,,,,,,,,,",
+    ));
+    const plan = planBulk(rows, [{ handle: "aaaaaaaaaaaaaaaa", name: "Acadia", city: "San Antonio", sourceKey: "w494999487" }]);
+    expect(plan[0]).toMatchObject({ action: "update", matchedHandle: "aaaaaaaaaaaaaaaa", matchedName: "Acadia" });
+    expect(plan[1]).toMatchObject({ action: "create", city: null, market: "san-antonio" });
+    expect(plan[2]).toMatchObject({ action: "skip", reason: "New community: needs a city and a market" });
+  });
+
+  it("keeps two complexes with the same name apart by their IDs", () => {
+    const { rows } = parseBulkCommissions(sheet("Austin,The Oaks,,,,,,,,,,,,,,,Open map,w10", "Austin,The Oaks,,,,,,,,,,,,,,,Open map,w11"));
+    expect(rows).toHaveLength(2);
+  });
+
+  it("clears pay when the complex said No, whatever else the row says", () => {
+    expect(payChange({ percent: 100, flat: null, bonus: null }, { percent: 100, flat: null, bonus: null, payUnreadable: false, paysLocators: "no" })).toEqual({ kind: "clear" });
+    expect(payChange(null, { percent: 100, flat: null, bonus: null, payUnreadable: false, paysLocators: "no" })).toEqual({ kind: "none" });
+    expect(payChange({ percent: 100, flat: null, bonus: null }, { percent: null, flat: null, bonus: null, payUnreadable: false, paysLocators: "call_back" })).toEqual({ kind: "none" });
+  });
+
+  it("reads the answers and dates people actually type", () => {
+    expect(["Yes", "y", "NO", "Call back", "callback", "follow up", "", "sometimes"].map(parsePaysLocators)).toEqual(["yes", "yes", "no", "call_back", "call_back", "call_back", null, null]);
+    expect(["12/21/2026", "1/5/27", "2026-12-21", "13/40/2026", "Dec 21", ""].map(parseSheetDate)).toEqual(["2026-12-21", "2027-01-05", "2026-12-21", null, null, null]);
+    expect(["San Antonio / New Braunfels", "Austin", "DFW", "Dallas-Fort Worth", "Houston", "HTX", "El Paso", ""].map(marketForMetro)).toEqual(["san-antonio", "austin", "dfw", "dfw", "houston", "houston", null, null]);
+  });
+
+  it("flags pay confirmed more than 30 days ago, or never dated", () => {
+    const now = new Date("2026-12-21T18:00:00Z");
+    expect(payIsStale("2026-12-01", now)).toBe(false);
+    expect(payIsStale("2026-11-20", now)).toBe(true);
+    expect(payIsStale(null, now)).toBe(true);
+    expect(payIsStale("soon", now)).toBe(true);
   });
 });

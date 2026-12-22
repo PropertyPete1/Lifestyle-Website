@@ -783,6 +783,12 @@ export const apartmentCommunities = mysqlTable(
     commissionSetAt: timestamp("commission_set_at"),
     /** True once a team member confirmed the number with the community. */
     commissionConfirmed: boolean("commission_confirmed").default(false).notNull(),
+    /** What the community said when asked if it pays locators; null = not asked yet. */
+    paysLocators: mysqlEnum("pays_locators", ["yes", "no", "call_back"]),
+    /** YYYY-MM-DD the pay was last confirmed with the community. */
+    commissionConfirmedOn: varchar("commission_confirmed_on", { length: 10 }),
+    /** The row's id in the list it was loaded from (the commission sheet's Complex ID), so a renamed community still matches. */
+    sourceKey: varchar("source_key", { length: 64 }),
     /** Where the row came from and the page it is read from. */
     source: mysqlEnum("source", ["manual", "bulk", "site"]).default("manual").notNull(),
     sourceUrl: text("source_url"),
@@ -792,7 +798,7 @@ export const apartmentCommunities = mysqlTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },
-  (t) => [index("idx_apartment_communities_market").on(t.status, t.market), index("idx_apartment_communities_city").on(t.city)]
+  (t) => [index("idx_apartment_communities_market").on(t.status, t.market), index("idx_apartment_communities_city").on(t.city), index("idx_apartment_communities_source_key").on(t.sourceKey)]
 );
 export type ApartmentCommunity = typeof apartmentCommunities.$inferSelect;
 export type InsertApartmentCommunity = typeof apartmentCommunities.$inferInsert;

@@ -77,6 +77,9 @@ CREATE TABLE `apartment_communities` (
 	`commission_set_by_name` varchar(190),
 	`commission_set_at` timestamp,
 	`commission_confirmed` boolean NOT NULL DEFAULT false,
+	`pays_locators` enum('yes','no','call_back'),
+	`commission_confirmed_on` varchar(10),
+	`source_key` varchar(64),
 	`source` enum('manual','bulk','site') NOT NULL DEFAULT 'manual',
 	`source_url` text,
 	`last_sync_at` timestamp,
@@ -205,6 +208,7 @@ CREATE INDEX `idx_apartment_client_lists_locator` ON `apartment_client_lists` (`
 CREATE INDEX `idx_apartment_commission_history` ON `apartment_commission_history` (`community_id`,`created_at`);--> statement-breakpoint
 CREATE INDEX `idx_apartment_communities_market` ON `apartment_communities` (`status`,`market`);--> statement-breakpoint
 CREATE INDEX `idx_apartment_communities_city` ON `apartment_communities` (`city`);--> statement-breakpoint
+CREATE INDEX `idx_apartment_communities_source_key` ON `apartment_communities` (`source_key`);--> statement-breakpoint
 CREATE INDEX `idx_apartment_floorplans_community` ON `apartment_floorplans` (`community_id`,`beds`);--> statement-breakpoint
 CREATE INDEX `idx_apartment_inquiries_locator` ON `apartment_inquiries` (`locator_team_id`,`created_at`);--> statement-breakpoint
 CREATE INDEX `idx_apartment_inquiries_fub` ON `apartment_inquiries` (`fub_status`,`created_at`);--> statement-breakpoint

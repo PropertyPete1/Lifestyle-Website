@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { apartmentCommissionHistory, apartmentCommunities, type ApartmentCommunity } from "../drizzle/schema";
-import type { ApartmentMarket } from "../shared/apartments";
+import { APARTMENT_MARKET_LABELS, type ApartmentMarket } from "../shared/apartments";
 import { BULK_MAX_ROWS, matchKey, newHandle, parseBulkCommissions, payChange, type BulkRow } from "./apartmentsService";
 import type { getDb } from "./db";
 
@@ -9,7 +9,8 @@ type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 export type BulkPreviewRow = BulkRow & { action: "update" | "create" | "skip"; matchedHandle: string | null; matchedName: string | null; reason: string | null };
 
 /** Lines up loaded rows with the communities already on file: same name and city (or same name when it is the only one). */
-export function planBulk(rows: readonly BulkRow[], existing: readonly Pick<ApartmentCommunity, "handle" | "name" | "city">[]): BulkPreviewRow[] {
+export function planBulk(rows: readonly BulkRow[], existing: readonly (Pick<ApartmentCommunity, "handle" | "name" | "city"> & { sourceKey?: string | null })[]): BulkPreviewRow[] {
+  const bySource = new Map(existing.filter((row) => row.sourceKey).map((row) => [row.sourceKey!, row]));
   const byKey = new Map(existing.map((row) => [matchKey(row.name, row.city), row]));
   const byName = new Map<string, typeof existing[number][]>();
   for (const row of existing) {
@@ -18,10 +19,12 @@ export function planBulk(rows: readonly BulkRow[], existing: readonly Pick<Apart
   }
   return rows.map((row) => {
     const sameName = byName.get(matchKey(row.name, "")) ?? [];
-    const match = (row.city ? byKey.get(matchKey(row.name, row.city)) : undefined) ?? (!row.city && sameName.length === 1 ? sameName[0] : undefined);
+    // The list's own id first (a renamed community still matches); then name and city; then a name only one community has.
+    const match = (row.sourceKey ? bySource.get(row.sourceKey) : undefined) ?? (row.city ? byKey.get(matchKey(row.name, row.city)) : undefined) ?? (!row.city && !row.sourceKey && sameName.length === 1 ? sameName[0] : undefined);
     if (match) return { ...row, action: "update" as const, matchedHandle: match.handle, matchedName: match.name, reason: null };
-    if (!row.city && sameName.length > 1) return { ...row, action: "skip" as const, matchedHandle: null, matchedName: null, reason: `${sameName.length} communities share this name: add the city` };
-    if (!row.city || !row.market) return { ...row, action: "skip" as const, matchedHandle: null, matchedName: null, reason: "New community: needs a city and a market" };
+    if (!row.city && !row.sourceKey && sameName.length > 1) return { ...row, action: "skip" as const, matchedHandle: null, matchedName: null, reason: `${sameName.length} communities share this name: add the city` };
+    // A row with the list's id and a market comes in even with no city on file yet (it is a draft until it has an address).
+    if (!row.market || (!row.city && !row.sourceKey)) return { ...row, action: "skip" as const, matchedHandle: null, matchedName: null, reason: "New community: needs a city and a market" };
     return { ...row, action: "create" as const, matchedHandle: null, matchedName: null, reason: null };
   });
 }
@@ -75,7 +78,12 @@ export async function commitBulkCommissions(db: Db, input: BulkCommitInput): Pro
     ...(row.phone ? { phone: row.phone } : {}),
     ...(row.managementCompany ? { managementCompany: row.managementCompany } : {}),
     ...(row.lat && row.lng ? { lat: row.lat, lng: row.lng } : {}),
+    ...(row.sourceKey ? { sourceKey: row.sourceKey } : {}),
+    ...(input.via === "sheet" ? { paysLocators: row.paysLocators, commissionConfirmedOn: row.confirmedOn } : {}),
   });
+  // On the sheet, pay is confirmed when Trey dated it; "Confirmed by" names who.
+  const confirmedFor = (row: BulkRow) => (input.via === "sheet" ? Boolean(row.confirmedOn) : input.confirmed);
+  const setByFor = (row: BulkRow) => row.confirmedBy ?? input.setBy.name;
   const stamp = { commissionSetByTeamId: input.setBy.teamId, commissionSetByName: input.setBy.name, commissionSetAt: now };
   const history: (typeof apartmentCommissionHistory.$inferInsert)[] = [];
 
@@ -91,12 +99,12 @@ export async function commitBulkCommissions(db: Db, input: BulkCommitInput): Pro
         ...(row.zip && !match.zip ? { zip: row.zip } : {}),
       };
       if (change.kind === "set") {
-        Object.assign(set, { commissionPercent: change.pay.percent, commissionFlat: change.pay.flat, commissionBonus: change.pay.bonus, commissionBasis: basisFor(row), commissionConfirmed: input.confirmed, ...stamp });
-        history.push({ communityId: match.id, commissionPercent: change.pay.percent, commissionFlat: change.pay.flat, commissionBonus: change.pay.bonus, commissionBasis: basisFor(row), commissionNotes: row.notes, confirmed: input.confirmed, setByTeamId: input.setBy.teamId, setByName: input.setBy.name, via: input.via });
+        Object.assign(set, { commissionPercent: change.pay.percent, commissionFlat: change.pay.flat, commissionBonus: change.pay.bonus, commissionBasis: basisFor(row), commissionConfirmed: confirmedFor(row), ...stamp, commissionSetByName: setByFor(row) });
+        history.push({ communityId: match.id, commissionPercent: change.pay.percent, commissionFlat: change.pay.flat, commissionBonus: change.pay.bonus, commissionBasis: basisFor(row), commissionNotes: row.notes, confirmed: confirmedFor(row), setByTeamId: input.setBy.teamId, setByName: setByFor(row), via: input.via });
         result.payChanged += 1;
       } else if (change.kind === "clear") {
-        Object.assign(set, { commissionPercent: null, commissionFlat: null, commissionBonus: null, commissionBasis: "unknown" as const, commissionConfirmed: false, ...stamp });
-        history.push({ communityId: match.id, commissionPercent: null, commissionFlat: null, commissionBonus: null, commissionBasis: "unknown", commissionNotes: row.notes, confirmed: false, setByTeamId: input.setBy.teamId, setByName: input.setBy.name, via: input.via });
+        Object.assign(set, { commissionPercent: null, commissionFlat: null, commissionBonus: null, commissionBasis: "unknown" as const, commissionConfirmed: false, ...stamp, commissionSetByName: setByFor(row) });
+        history.push({ communityId: match.id, commissionPercent: null, commissionFlat: null, commissionBonus: null, commissionBasis: "unknown", commissionNotes: row.notes, confirmed: false, setByTeamId: input.setBy.teamId, setByName: setByFor(row), via: input.via });
         result.payCleared += 1;
       }
       if (Object.keys(set).length === 0) { result.unchanged += 1; continue; }
@@ -108,18 +116,19 @@ export async function commitBulkCommissions(db: Db, input: BulkCommitInput): Pro
     for (let at = 0; at < creates.length; at += CHUNK) {
       const chunk = creates.slice(at, at + CHUNK);
       const values = chunk.map((row) => {
-        const hasPay = row.percent !== null || row.flat !== null;
+        const hasPay = (row.percent !== null || row.flat !== null) && row.paysLocators !== "no";
         return {
-          handle: newHandle(), name: row.name, address: row.address ?? "", city: row.city!, zip: row.zip, market: row.market!,
+          // No city on the list yet: the market's name stands in ("San Antonio area") until the address is filled.
+          handle: newHandle(), name: row.name, address: row.address ?? "", city: row.city ?? `${APARTMENT_MARKET_LABELS[row.market!]} area`, zip: row.zip, market: row.market!,
           source: "bulk" as const, status: input.makeLive && Boolean(row.address) ? "live" as const : "draft" as const,
-          ...(hasPay ? { commissionPercent: row.percent, commissionFlat: row.flat, commissionBonus: row.bonus, commissionBasis: basisFor(row), commissionConfirmed: input.confirmed, ...stamp } : {}),
+          ...(hasPay ? { commissionPercent: row.percent, commissionFlat: row.flat, commissionBonus: row.bonus, commissionBasis: basisFor(row), commissionConfirmed: confirmedFor(row), ...stamp, commissionSetByName: setByFor(row) } : {}),
           ...details(row),
         };
       });
       const inserted = await tx.insert(apartmentCommunities).values(values).$returningId();
       chunk.forEach((row, index) => {
-        if (row.percent === null && row.flat === null) return;
-        history.push({ communityId: inserted[index].id, commissionPercent: row.percent, commissionFlat: row.flat, commissionBonus: row.bonus, commissionBasis: basisFor(row), commissionNotes: row.notes, confirmed: input.confirmed, setByTeamId: input.setBy.teamId, setByName: input.setBy.name, via: input.via });
+        if ((row.percent === null && row.flat === null) || row.paysLocators === "no") return;
+        history.push({ communityId: inserted[index].id, commissionPercent: row.percent, commissionFlat: row.flat, commissionBonus: row.bonus, commissionBasis: basisFor(row), commissionNotes: row.notes, confirmed: confirmedFor(row), setByTeamId: input.setBy.teamId, setByName: setByFor(row), via: input.via });
         result.payChanged += 1;
       });
       result.created += chunk.length;

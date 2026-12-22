@@ -25,6 +25,7 @@ import {
   type PublicPhoto,
   type RevealMode,
 } from "../shared/apartments";
+import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, validateAnswers, STARTER_FIELDS } from "../shared/apartmentsForms";
 import { LEASING_KINDS, LEASING_PAYLOAD_MAX, leasingSummary, nextInvoiceNumber, parseLeasingPayload, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { normalizeUsPhone, sanitizeSourceCode } from "../shared/deals";
 import { isAdminEmail } from "../shared/site";
@@ -234,6 +235,17 @@ export const apartmentsRouter = router({
     return toPublicApartment(row, reveal, { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) });
   }),
 
+  /** A locator's lead form, as the renter sees it: the questions and whose form it is. Nothing else about the locator. */
+  form: publicProcedure.input(z.object({ token: z.string().regex(/^[a-f0-9]{48}$/) })).query(async ({ input, ctx }) => {
+    dealsPublicHeaders(ctx.res);
+    const db = await requireDb();
+    const [form] = await db.select().from(apartmentLeadForms).where(eq(apartmentLeadForms.token, input.token)).limit(1);
+    const agent = form ? await agentForTeamId(form.ownerTeamId) : null;
+    if (!form || !form.active || !agent?.active) return { open: false as const };
+    await db.update(apartmentLeadForms).set({ openCount: sql`${apartmentLeadForms.openCount} + 1` }).where(eq(apartmentLeadForms.id, form.id));
+    return { open: true as const, title: form.title, intro: form.intro ?? null, fields: parseFields(form.fields), locatorFirstName: agent.firstName ?? agent.name, consentText: APARTMENTS_CONSENT_TEXT };
+  }),
+
   /** The heart on a sent list: the client marks the ones they like and their locator sees it. */
   love: publicProcedure.input(z.object({ list: z.string().regex(/^[a-f0-9]{48}$/), handle: handleInput, loved: z.boolean() })).mutation(async ({ input, ctx }) => {
     dealsPublicHeaders(ctx.res);
@@ -280,6 +292,20 @@ export const apartmentsRouter = router({
     const community = input.handle ? (await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1))[0] : undefined;
     if (input.handle && (!community || !shownToRenters(community))) throw new TRPCError({ code: "NOT_FOUND", message: "That apartment is no longer listed." });
     const who = await attribution(db, ctx.req, input);
+    // A lead form: the answers are checked against the form's own questions, and a paused form takes nothing.
+    let formTitle: string | null = null;
+    let formAnswers: Array<{ label: string; answer: string }> = [];
+    let answers: Record<string, string> = input.form ? {} : input.answers ?? {};
+    if (input.form) {
+      const [form] = who.leadFormId ? await db.select().from(apartmentLeadForms).where(eq(apartmentLeadForms.id, who.leadFormId)).limit(1) : [];
+      if (!form) throw new TRPCError({ code: "NOT_FOUND", message: "This form is closed. Ask your locator for a new link." });
+      const fields = parseFields(form.fields);
+      const checked = validateAnswers(fields, input.answers ?? {});
+      if (!checked.ok) throw new TRPCError({ code: "BAD_REQUEST", message: checked.error });
+      answers = checked.answers;
+      formTitle = form.title;
+      formAnswers = labeledAnswers(fields, answers);
+    }
     const [inserted] = await db.insert(apartmentInquiries).values({
       communityId: community?.id ?? null,
       locatorTeamId: who.agent?.teamId ?? null,
@@ -293,7 +319,7 @@ export const apartmentsRouter = router({
       beds: input.beds ?? null,
       areas: input.areas ?? null,
       message: input.message ?? null,
-      answers: JSON.stringify({ ...(input.answers ?? {}), needs: input.needs }),
+      answers: JSON.stringify({ ...answers, needs: input.needs }),
       consentText: APARTMENTS_CONSENT_TEXT,
       sourceCode: sanitizeSourceCode(input.src),
     }).$returningId();
@@ -316,6 +342,8 @@ export const apartmentsRouter = router({
         secondChance: input.needs.map((need) => SECOND_CHANCE_LABELS[need]),
         locatorName: who.agent?.name ?? null,
         via: who.via,
+        formTitle,
+        formAnswers,
       }),
       assignedUserId: who.agent?.fubUserId ?? null,
     }).catch((err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : "Unknown FUB error", personId: undefined }));
@@ -496,6 +524,58 @@ export const apartmentsRouter = router({
       }));
     }),
 
+    /** Lead forms: a locator's own questions and link. A locator sees their own forms; a team lead sees everyone's and can pause any. */
+    forms: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const base = db.select().from(apartmentLeadForms);
+      const rows = await (teamLead ? base : base.where(eq(apartmentLeadForms.ownerTeamId, agent.teamId))).orderBy(desc(apartmentLeadForms.createdAt)).limit(100);
+      const owners = teamLead ? new Map(await Promise.all(Array.from(new Set(rows.map((row) => row.ownerTeamId))).map(async (teamId) => [teamId, (await agentForTeamId(teamId))?.name ?? null] as const))) : null;
+      return {
+        starter: STARTER_FIELDS,
+        forms: rows.map((row) => ({
+          id: row.id, path: formPath(row.token), title: row.title, intro: row.intro, fields: parseFields(row.fields), active: row.active, opened: row.openCount, submitted: row.submitCount,
+          createdAt: row.createdAt.toISOString(), ownerName: owners ? owners.get(row.ownerTeamId) ?? null : null, mine: row.ownerTeamId === agent.teamId,
+        })),
+      };
+    }),
+
+    saveForm: publicProcedure.input(z.object({
+      id: z.number().int().positive().nullish(),
+      title: z.string().trim().min(2).max(190),
+      intro: z.string().trim().max(500).nullish(),
+      fields: z.array(z.unknown()).max(40),
+    })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const cleaned = cleanFields(input.fields);
+      if (!cleaned.ok) throw new TRPCError({ code: "BAD_REQUEST", message: cleaned.error });
+      const db = await requireDb();
+      const values = { title: input.title, intro: input.intro || null, fields: JSON.stringify(cleaned.fields) };
+      if (input.id) {
+        const [existing] = await db.select({ id: apartmentLeadForms.id, ownerTeamId: apartmentLeadForms.ownerTeamId, token: apartmentLeadForms.token }).from(apartmentLeadForms).where(eq(apartmentLeadForms.id, input.id)).limit(1);
+        if (!existing || existing.ownerTeamId !== agent.teamId) throw new TRPCError({ code: "NOT_FOUND", message: "That form was not found." });
+        await db.update(apartmentLeadForms).set(values).where(eq(apartmentLeadForms.id, input.id));
+        return { id: input.id, path: formPath(existing.token) };
+      }
+      const [{ count }] = await db.select({ count: sql<number>`count(*)` }).from(apartmentLeadForms).where(eq(apartmentLeadForms.ownerTeamId, agent.teamId));
+      if (Number(count) >= 25) throw new TRPCError({ code: "BAD_REQUEST", message: "You have 25 forms. Reuse or pause one first." });
+      const token = newToken();
+      const [inserted] = await db.insert(apartmentLeadForms).values({ ...values, token, ownerTeamId: agent.teamId }).$returningId();
+      return { id: inserted.id, path: formPath(token) };
+    }),
+
+    setFormActive: publicProcedure.input(z.object({ id: z.number().int().positive(), active: z.boolean() })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [existing] = await db.select({ id: apartmentLeadForms.id, ownerTeamId: apartmentLeadForms.ownerTeamId }).from(apartmentLeadForms).where(eq(apartmentLeadForms.id, input.id)).limit(1);
+      if (!existing || (existing.ownerTeamId !== agent.teamId && !teamLead)) throw new TRPCError({ code: "NOT_FOUND", message: "That form was not found." });
+      await db.update(apartmentLeadForms).set({ active: input.active }).where(eq(apartmentLeadForms.id, input.id));
+      return { ok: true as const, active: input.active };
+    }),
+
     /**
      * Leasing tools (guest card, lease confirmation, the two invoices). A
      * document is saved with every field as filled in, so it opens again as
@@ -592,7 +672,11 @@ export const apartmentsRouter = router({
       const rows = await (teamLead ? base : base.where(eq(apartmentInquiries.locatorTeamId, agent.teamId))).orderBy(desc(apartmentInquiries.createdAt)).limit(200);
       const communityIds = Array.from(new Set(rows.map((row) => row.communityId).filter((id): id is number => id !== null)));
       const names = communityIds.length ? await db.select({ id: apartmentCommunities.id, name: apartmentCommunities.name, handle: apartmentCommunities.handle }).from(apartmentCommunities).where(inArray(apartmentCommunities.id, communityIds)) : [];
+      const formIds = Array.from(new Set(rows.map((row) => row.leadFormId).filter((id): id is number => id !== null)));
+      const forms = formIds.length ? await db.select({ id: apartmentLeadForms.id, title: apartmentLeadForms.title, fields: apartmentLeadForms.fields }).from(apartmentLeadForms).where(inArray(apartmentLeadForms.id, formIds)) : [];
+      const formOf = (id: number | null) => forms.find((entry) => entry.id === id) ?? null;
       return rows.map((row) => ({
+        form: formOf(row.leadFormId) ? { title: formOf(row.leadFormId)!.title, answers: labeledAnswers(parseFields(formOf(row.leadFormId)!.fields), parseAnswers(row.answers)) } : null,
         id: row.id, name: row.name, phoneE164: row.phoneE164, email: row.email, moveInDate: row.moveInDate, budget: row.budget, beds: row.beds, areas: row.areas, message: row.message,
         community: names.find((entry) => entry.id === row.communityId) ? { name: names.find((entry) => entry.id === row.communityId)!.name, handle: names.find((entry) => entry.id === row.communityId)!.handle } : null,
         inFollowUpBoss: row.fubStatus === "synced", at: row.createdAt.toISOString(),

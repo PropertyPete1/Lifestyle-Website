@@ -25,7 +25,8 @@ function readParams() {
   const params = new URLSearchParams(window.location.search);
   const slug = params.get("a")?.trim().toLowerCase() ?? "";
   const token = (name: string) => { const value = params.get(name)?.trim() ?? ""; return /^[a-f0-9]{48}$/.test(value) ? value : undefined; };
-  return { a: /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) && slug.length <= 80 ? slug : undefined, list: token("list"), form: token("form"), src: params.get("src")?.slice(0, 120) ?? undefined };
+  // embed=1 is a locator's search inside their own website: our header is hidden, the brokerage notices stay.
+  return { a: /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) && slug.length <= 80 ? slug : undefined, list: token("list"), embed: params.get("embed") === "1", src: params.get("src")?.slice(0, 120) ?? undefined };
 }
 
 function ApartmentsHeader() {
@@ -137,7 +138,7 @@ function InquireSheet({ apartment, consentText, params, needs, onClose }: { apar
       submit.mutate({
         handle: apartment?.handle, name: form.name.trim(), phone: form.phone.trim(), email: form.email.trim() || undefined, moveInDate: form.moveInDate || undefined,
         budget: budget >= 200 && budget <= 20000 ? budget : undefined, beds: form.beds || undefined, areas: form.areas.trim() || undefined, message: form.message.trim() || undefined,
-        needs: NEED_KEYS.filter((key) => wants[key]), consent: true, website: form.website || undefined, a: params.a, form: params.form, list: params.list, src: params.src,
+        needs: NEED_KEYS.filter((key) => wants[key]), consent: true, website: form.website || undefined, a: params.a, list: params.list, src: params.src,
       });
     }}>
       <div><Label htmlFor="apt-name">{APARTMENTS_COPY.name}</Label><Input id="apt-name" required minLength={2} maxLength={190} autoComplete="name" value={form.name} onChange={set("name")} className="mt-1 min-h-12 text-base" /></div>
@@ -241,8 +242,8 @@ export default function Apartments() {
   const consentText = query.data?.consentText ?? "";
 
   return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-page="true">
-    <ApartmentsHeader />
-    <section className="mx-auto max-w-[1600px] px-4 pb-16 pt-8 sm:px-6">
+    {!params.embed && <ApartmentsHeader />}
+    <section className={`mx-auto max-w-[1600px] px-4 pb-16 sm:px-6 ${params.embed ? "pt-4" : "pt-8"}`} data-apartments-embed={params.embed ? "true" : undefined}>
       {locator && <p className="eyebrow text-gold" data-apartments-locator="true">{list ? APARTMENTS_COPY.listFrom(locator.firstName, list.clientName) : APARTMENTS_COPY.sharedBy(locator.name)}</p>}
       <h1 className="mt-1 max-w-3xl font-serif text-3xl font-semibold leading-tight text-foreground sm:text-5xl">{list ? APARTMENTS_COPY.listTitle : APARTMENTS_COPY.title}</h1>
       <p className="mt-3 max-w-2xl text-base text-muted-foreground">{list?.note || APARTMENTS_COPY.sub}</p>

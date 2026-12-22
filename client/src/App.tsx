@@ -28,6 +28,7 @@ import Terms from "./pages/Terms";
 import Deals from "./pages/Deals";
 import Apartments from "./pages/Apartments";
 import ApartmentsTeam from "./pages/ApartmentsTeam";
+import ApartmentsForm from "./pages/ApartmentsForm";
 import Admin from "./pages/Admin";
 import { usePageTracking } from "./hooks/usePageTracking";
 import { FEATURES } from "@shared/site";
@@ -95,6 +96,7 @@ function Router() {
       {/* Apartments (Dec 21, 2026): same light shell as Builder Deals. */}
       <Route path={"/apartments"} component={Apartments} />
       <Route path={"/apartments/team"} component={ApartmentsTeam} />
+      <Route path={"/apartments/f/:token"} component={ApartmentsForm} />
       <Route path={"/admin"} component={Admin} />
       <Route path={"/admin/:tab"} component={Admin} />
       <Route path={"/404"} component={NotFound} />

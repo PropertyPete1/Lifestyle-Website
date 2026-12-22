@@ -8,6 +8,8 @@ import { Label } from "@/components/ui/label";
 import { Sheet } from "@/components/apartments/Sheet";
 import { ClientPicker, type PickedClient } from "@/components/apartments/ClientPicker";
 import { LeasingTools, type LeasingStart } from "@/components/apartments/LeasingTools";
+import { LeadForms } from "@/components/apartments/LeadForms";
+import { embedSnippet } from "@shared/apartmentsForms";
 import { trpc } from "@/lib/trpc";
 import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, commissionLabel, estimateCommission, matchesFilters, payIsStale, type ApartmentFilters, type ApartmentMarket, type LocatorApartment } from "@shared/apartments";
 import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
@@ -18,7 +20,7 @@ import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondCh
  * is the same phone-and-code as Builder Deals' agent tools.
  */
 
-const TABS = ["Communities", "Tools", "Lists", "Leads", "Load pay"] as const;
+const TABS = ["Communities", "Tools", "Lists", "Leads", "Forms", "Load pay"] as const;
 type Tab = (typeof TABS)[number];
 const selectClass = "min-h-12 w-full rounded-xl border border-input bg-card px-3 text-base text-foreground";
 const money = (n: number) => `$${n.toLocaleString("en-US")}`;
@@ -87,6 +89,38 @@ function CommunityCard({ apartment, picked, onPick, onEditPay, onEdit, onGuestCa
     </div>
     <Button type="button" variant="outline" className="mt-2 min-h-11 w-full border-gold/70" onClick={onGuestCard} data-guest-card={apartment.handle}><UserCheck className="mr-2 h-4 w-4 text-gold" />Guest card</Button>
   </article>;
+}
+
+/**
+ * The same communities as a table for a wide screen (Dec 21, 2026): one row
+ * each with pay split into send, escort and bonus, so a locator at a desk can
+ * scan a market and tick the ones to send. A phone keeps the cards.
+ */
+function CommunityTable({ apartments, picked, onPick, onEditPay, onGuestCard }: { apartments: LocatorApartment[]; picked: string[]; onPick: (handle: string) => void; onEditPay: (handle: string) => void; onGuestCard: (handle: string) => void }) {
+  const cell = "px-3 py-2 align-top";
+  const pct = (value: number | null) => (value === null ? "" : `${value}%`);
+  return <div className="mt-4 overflow-x-auto rounded-2xl border border-border bg-card" data-locator-table={apartments.length}>
+    <table className="w-full min-w-[1100px] border-collapse text-sm">
+      <thead><tr className="border-b border-border text-left text-[11px] uppercase tracking-wide text-muted-foreground">
+        <th className={cell}><span className="sr-only">Pick</span></th><th className={cell}>Community</th><th className={cell}>Management</th><th className={cell}>Special</th><th className={cell}>Area</th><th className={cell}>Built</th><th className={cell}>Beds</th><th className={cell}>Rent</th>
+        <th className={`${cell} text-right`}>Send</th><th className={`${cell} text-right`}>Escort</th><th className={`${cell} text-right`}>Bonus</th><th className={cell}><span className="sr-only">Actions</span></th>
+      </tr></thead>
+      <tbody>{apartments.map((apartment) => { const pay = apartment.commission; const isPicked = picked.includes(apartment.handle); return <tr key={apartment.handle} className={`border-b border-border/60 last:border-0 ${isPicked ? "bg-gold/10" : ""}`} data-locator-row={apartment.handle}>
+        <td className={cell}><input type="checkbox" aria-label={`Pick ${apartment.named.name}`} className="h-5 w-5" checked={isPicked} onChange={() => onPick(apartment.handle)} /></td>
+        <td className={cell}><div className="font-medium text-foreground">{apartment.named.name}</div><div className="text-xs text-muted-foreground">{[apartment.named.address, apartment.city].filter(Boolean).join(", ")}</div>{pay.freeMovers && <div className="mt-0.5 text-[11px] font-semibold text-gold">Free movers or cleaning</div>}</td>
+        <td className={`${cell} text-muted-foreground`}>{apartment.named.managementCompany ?? ""}</td>
+        <td className={`${cell} max-w-[14rem] font-medium text-gold`}>{apartment.specials ?? ""}</td>
+        <td className={`${cell} text-muted-foreground`}>{apartment.areaLabel ?? ""}</td>
+        <td className={`${cell} text-muted-foreground`}>{apartment.yearBuilt ?? ""}</td>
+        <td className={`${cell} whitespace-nowrap text-muted-foreground`}>{bedsLabel(apartment)}</td>
+        <td className={`${cell} whitespace-nowrap text-muted-foreground`}>{rentLabel(apartment)}</td>
+        <td className={`${cell} text-right font-semibold text-foreground`}>{pay.flat !== null ? `${money(pay.flat)} flat` : pct(pay.percent)}</td>
+        <td className={`${cell} text-right text-foreground`}>{pay.flat !== null ? "" : pct(pay.escortPercent ?? pay.percent)}</td>
+        <td className={`${cell} text-right text-foreground`}>{pay.bonus !== null ? money(pay.bonus) : ""}</td>
+        <td className={`${cell} whitespace-nowrap text-right`}><button type="button" className="min-h-9 rounded-lg border border-border px-3 text-xs font-medium text-foreground" onClick={() => onEditPay(apartment.handle)}>Pay</button> <button type="button" className="min-h-9 rounded-lg border border-gold/70 px-3 text-xs font-medium text-foreground" onClick={() => onGuestCard(apartment.handle)}>Guest card</button></td>
+      </tr>; })}</tbody>
+    </table>
+  </div>;
 }
 
 function PaySheet({ apartment, onClose, onSaved }: { apartment: LocatorApartment; onClose: () => void; onSaved: () => void }) {
@@ -232,6 +266,10 @@ function Leads() {
     {lead.community && <p className="text-sm text-foreground">Asked about {lead.community.name}</p>}
     <p className="mt-1 text-sm text-muted-foreground">{[lead.moveInDate ? `Move-in ${lead.moveInDate}` : null, lead.budget ? `${money(lead.budget)}/mo` : null, lead.beds ? `${lead.beds} bed` : null, lead.areas].filter(Boolean).join(" · ") || "No details given"}</p>
     {lead.message && <p className="mt-1 text-sm text-foreground">“{lead.message}”</p>}
+    {lead.form && <dl className="mt-2 space-y-1 rounded-xl bg-secondary px-3 py-2 text-sm" data-lead-answers={lead.form.answers.length}>
+      <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Form: {lead.form.title}</dt>
+      {lead.form.answers.map((entry) => <dd key={entry.label} className="text-foreground"><span className="text-muted-foreground">{entry.label}</span> {entry.answer}</dd>)}
+    </dl>}
     <div className="mt-3 flex flex-wrap items-center gap-2">
       {lead.phoneE164 && <a href={`tel:${lead.phoneE164}`} className="inline-flex min-h-11 items-center rounded-xl bg-gold px-4 text-sm font-semibold text-primary-foreground">Call</a>}
       {lead.phoneE164 && <a href={`sms:${lead.phoneE164}`} className="inline-flex min-h-11 items-center rounded-xl border border-border px-4 text-sm font-medium text-foreground">Text</a>}
@@ -276,6 +314,7 @@ export default function ApartmentsTeam() {
   const [editing, setEditing] = useState<CommunityForm | null>(null);
   const [sending, setSending] = useState(false);
   const [toolStart, setToolStart] = useState<LeasingStart | null>(null);
+  const [view, setView] = useState<"cards" | "table">("cards");
   const [toolsOpened, setToolsOpened] = useState(false);
   const [shown, setShown] = useState(30);
   const catalog = trpc.apartments.locator.catalog.useQuery({ include, sort: "pay" }, { enabled: me.isSuccess, staleTime: 30_000 });
@@ -293,6 +332,9 @@ export default function ApartmentsTeam() {
   if (me.isError || !me.data) return <SignIn message={me.error?.data?.code === "FORBIDDEN" ? me.error.message : "Sign in with the mobile number on the team list to see what communities pay, send lists and get your own link."} />;
 
   const linkUrl = me.data.linkPath ? absolute(me.data.linkPath) : null;
+  const togglePick = (handle: string) => setPicked((current) => current.includes(handle) ? current.filter((item) => item !== handle) : current.length >= 30 ? (toast.error("A list holds 30 at most."), current) : [...current, handle]);
+  const openGuestCard = (handle: string) => { setToolStart({ kind: "guest_card", handle }); setToolsOpened(true); setTab("Tools"); };
+  const embedCode = me.data.linkPath ? embedSnippet(window.location.origin, me.data.linkPath.split("/").pop() ?? "") : null;
   const pickedApartments = picked.map((handle) => all.find((apartment) => apartment.handle === handle)).filter((apartment): apartment is LocatorApartment => Boolean(apartment));
   const payApartment = all.find((apartment) => apartment.handle === payFor) ?? null;
 
@@ -303,6 +345,7 @@ export default function ApartmentsTeam() {
         {linkUrl
           ? <button type="button" onClick={() => copy(linkUrl)} className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-full border border-gold/70 bg-card px-4 text-sm font-medium text-foreground" data-locator-link="true"><Copy className="h-4 w-4 shrink-0 text-gold" /><span className="truncate">{copied === linkUrl ? "Copied" : `Your link: ${linkUrl.replace(/^https?:\/\//, "")}`}</span></button>
           : <span className="text-xs text-muted-foreground">Your link shows here once your name is on the team list.</span>}
+        {embedCode && <button type="button" onClick={() => copy(embedCode)} className="inline-flex min-h-11 items-center gap-2 rounded-full border border-border bg-card px-4 text-sm text-foreground" data-embed-code="true"><Copy className="h-4 w-4 shrink-0 text-gold" />{copied === embedCode ? "Copied" : "Copy search for my website"}</button>}
       </div>
     </header>
 
@@ -321,15 +364,20 @@ export default function ApartmentsTeam() {
         <div className="mt-3 flex flex-wrap gap-2">{(Object.entries(APARTMENTS_COPY.needs) as [SecondChanceKey, string][]).map(([key, label]) => <button key={key} type="button" aria-pressed={Boolean(filters[key])} onClick={() => setFilters({ ...filters, [key]: !filters[key] })} className={`min-h-10 rounded-full border px-3 text-sm ${filters[key] ? "border-gold bg-gold text-primary-foreground" : "border-gold/60 bg-card text-foreground"}`}>{label}</button>)}</div>
         <div className="mt-4 flex items-center justify-between gap-3">
           <p className="text-sm font-medium text-foreground" data-locator-count="true">{catalog.isLoading ? "Loading…" : `${matches.length.toLocaleString("en-US")} communities, best pay first`}{catalog.data && include === "paying" && catalog.data.withoutPay > 0 ? ` · ${catalog.data.withoutPay.toLocaleString("en-US")} more with no pay on file` : ""}</p>
-          <Button type="button" variant="outline" className="min-h-11 shrink-0" onClick={() => setEditing(blankCommunity)}><Plus className="mr-1 h-4 w-4" />Add</Button>
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="hidden rounded-xl border border-border bg-card p-1 lg:flex" role="group" aria-label="View">{(["cards", "table"] as const).map((name) => <button key={name} type="button" aria-pressed={view === name} onClick={() => setView(name)} className={`min-h-9 rounded-lg px-3 text-sm font-medium capitalize ${view === name ? "bg-gold text-primary-foreground" : "text-foreground"}`} data-view={name}>{name}</button>)}</div>
+            <Button type="button" variant="outline" className="min-h-11" onClick={() => setEditing(blankCommunity)}><Plus className="mr-1 h-4 w-4" />Add</Button>
+          </div>
         </div>
         {!catalog.isLoading && matches.length === 0 && <p className="mt-4 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-locator-empty="true">{all.length === 0 && include === "paying" ? "No pay on file yet. Load it on the Load pay tab, or switch to All to see the drafts." : "Nothing matches. Clear a filter or the search."}</p>}
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{matches.slice(0, shown).map((apartment) => <CommunityCard key={apartment.handle} apartment={apartment} picked={picked.includes(apartment.handle)} onPick={() => setPicked((current) => current.includes(apartment.handle) ? current.filter((handle) => handle !== apartment.handle) : current.length >= 30 ? (toast.error("A list holds 30 at most."), current) : [...current, apartment.handle])} onEditPay={() => setPayFor(apartment.handle)} onEdit={() => setEditing(fromApartment(apartment))} onGuestCard={() => { setToolStart({ kind: "guest_card", handle: apartment.handle }); setToolsOpened(true); setTab("Tools"); }} />)}</div>
+        {view === "table" && <div className="hidden lg:block"><CommunityTable apartments={matches.slice(0, shown)} picked={picked} onPick={togglePick} onEditPay={setPayFor} onGuestCard={openGuestCard} /></div>}
+        <div className={`mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3 ${view === "table" ? "lg:hidden" : ""}`}>{matches.slice(0, shown).map((apartment) => <CommunityCard key={apartment.handle} apartment={apartment} picked={picked.includes(apartment.handle)} onPick={() => togglePick(apartment.handle)} onEditPay={() => setPayFor(apartment.handle)} onEdit={() => setEditing(fromApartment(apartment))} onGuestCard={() => openGuestCard(apartment.handle)} />)}</div>
         {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8" onClick={() => setShown((current) => current + 30)}>Show more ({(matches.length - shown).toLocaleString("en-US")} left)</Button></div>}
       </>}
       {toolsOpened && <div hidden={tab !== "Tools"}><LeasingTools me={{ name: me.data.name, email: me.data.email, phoneE164: me.data.phoneE164 }} communities={all} start={toolStart} onStarted={() => setToolStart(null)} /></div>}
       {tab === "Lists" && <Lists />}
       {tab === "Leads" && <Leads />}
+      {tab === "Forms" && <LeadForms />}
       {tab === "Load pay" && <LoadPay onLoaded={refresh} />}
     </section>
 

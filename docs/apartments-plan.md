@@ -263,6 +263,42 @@ opens the guest card with that community filled in.
   yes and a sending address); writing the guest card or invoice back to the
   client's Follow Up Boss record as a note.
 
+## Step 6 done (Dec 21 2026, night): lead forms, website search, table view
+
+- Lead form builder: "Forms" tab on `/apartments/team`. A locator sets a
+  title, one line under it, and up to 12 of their own questions (short
+  answer, pick one, yes or no, date, dollar amount; each can be "must
+  answer"). A new form starts with five common questions. Each form has its
+  own link, `/apartments/f/<token>`, with counts of opened and filled in, and
+  can be paused and turned back on. A team lead sees everyone's forms and
+  can pause any; only the owner edits.
+- The form page is built for a phone. Name, mobile, email (optional) and
+  the consent tick are always on it. A paused form, a deleted one or a bad
+  link shows "This form is closed" with a way on to the apartments.
+- A filled-in form lands in `apartment_inquiries` under the form's owner and
+  goes to Follow Up Boss assigned to them, tagged "Apartment Search". The
+  answers are checked against the form's own questions on the server
+  (unknown keys dropped, required ones enforced), shown on the Leads tab
+  under the form's title, and written into the Follow Up Boss note.
+- Search for the locator's own website: "Copy search for my website" beside
+  their link copies an iframe of `/apartments?a=<their name>&embed=1`. In
+  that mode our header is hidden. The footer stays on purpose: it carries
+  the IABS and Consumer Protection Notice links and the fair housing line.
+  Not checked: whether the live host lets the page be framed by another
+  site. Test after deploy with a real outside page.
+- Table view on wide screens (from the screenshot takeaways, our own
+  layout): Cards / Table switch on the Communities tab from laptop width up.
+  One row per community with management, special, area, built, beds, rent,
+  send, escort, bonus, a tick to pick (feeds the same "Send N to a client"
+  bar) and Pay / Guest card buttons. Phones keep the cards.
+- Not built: "start with a client or just looking". Picking communities
+  first and the client at send time already covers "just looking"; say if
+  the client should be picked first.
+- Small fixes found by a stricter width check in the walkthroughs: form
+  cards ran off a phone screen (fixed), the document header in the leasing
+  preview ran 12 px wide (fixed), problems in the form builder now show
+  above the Save button instead of a toast that sat on top of it.
+
 ## Build order
 
 1. Schema and migration: apartment communities, floor plans, photos,

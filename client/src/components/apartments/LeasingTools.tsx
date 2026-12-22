@@ -76,12 +76,12 @@ const shown = (value: string | null | undefined) => (value && value.trim() ? val
 
 function Letterhead({ title, children }: { title: string; children: React.ReactNode }) {
   return <div className="flex items-start justify-between gap-4 border-b-2 border-[#1a1a1a] pb-3">
-    <div>
+    <div className="min-w-0">
       <div className="font-serif text-[15px] font-bold tracking-[0.12em]">{LDR_LEASING.brand}</div>
       <div className="text-[10px] text-[#666]">{LDR_LEASING.poBox} • {LDR_LEASING.cityLine}</div>
       <div className="text-[10px] text-[#666]">{LDR_LEASING.phone} • {LDR_LEASING.email}</div>
     </div>
-    <div className="max-w-[58%] shrink-0 text-right"><div className="font-serif text-[17px] font-bold tracking-[0.06em]">{title}</div><div className="text-[10.5px] leading-relaxed text-[#444]">{children}</div></div>
+    <div className="min-w-0 max-w-[58%] text-right"><div className="font-serif text-[17px] font-bold tracking-[0.06em]">{title}</div><div className="text-[10.5px] leading-relaxed text-[#444]">{children}</div></div>
   </div>;
 }
 function Block({ title, name, rows }: { title: string; name: string; rows: Array<string | null | undefined> }) {

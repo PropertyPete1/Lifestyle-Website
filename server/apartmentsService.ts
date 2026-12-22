@@ -1,4 +1,5 @@
 import { randomBytes } from "crypto";
+import { answerLine } from "../shared/apartmentsForms";
 import type { ApartmentCommunity } from "../drizzle/schema";
 import { APARTMENT_MARKETS, type ApartmentMarket, type LocatorApartment } from "../shared/apartments";
 
@@ -387,6 +388,9 @@ export type InquiryForNote = {
   secondChance: string[];
   locatorName: string | null;
   via: "page" | "locator-link" | "lead-form" | "client-list";
+  /** A locator's lead form: its title and the renter's answers in the form's order. */
+  formTitle?: string | null;
+  formAnswers?: Array<{ label: string; answer: string }>;
 };
 
 /** The note on the Follow Up Boss contact: what the renter asked for, in the order a locator reads it. */
@@ -401,6 +405,8 @@ export function buildInquiryNote(input: InquiryForNote): string {
     input.areas ? `Areas: ${input.areas}` : null,
     input.secondChance.length ? `Needs: ${input.secondChance.join(", ")}` : null,
     input.message ? `Message: ${input.message}` : null,
+    input.formTitle ? `Form: ${input.formTitle}` : null,
+    ...(input.formAnswers ?? []).map(answerLine),
   ];
   return lines.filter(Boolean).join("\n");
 }

@@ -98,9 +98,32 @@ Deploying needs Peter's yes (Manus is used for deploy only).
   get the commissions from Trey spreadsheet." So: client incentives (free
   movers, free cleaning) only at complexes that pay. Build it after Trey's
   commissions are loaded. Already in code: freeMovers flag at 100% and up,
-  locator-only. OPEN: does free cleaning use the same 100% cutoff, and is an
+  locator-only. ANSWERED 7:20 PM ("Same things"): free cleaning uses the
+  same cutoff as free movers, 100% and up. Still OPEN: is an
   "incentive available" badge shown to renters (it tells them which
   complexes pay) or only said by the locator?
+
+- Dec 21 2026, 7:17 PM: the other chat emailed Trey. Checked at 7:21 PM:
+  from peter@lifestyledesignrealty.com to treyguessrealtor@gmail.com and
+  treyguess@guessrealtygroup.com, subject "Apartment commissions sheet for
+  you to fill in". Sheet "Apartment Commissions - LDR", Drive id
+  1EsBaM9Z3t6q_7uPv86Vi2JC7ak9sEiQAK-1EjWDcSCo, owner Peter, Trey editor on
+  his Gmail, private. Tab "Commissions", row 1 headers, about 4,905
+  complexes from OpenStreetMap (show "© OpenStreetMap contributors" where
+  the list is used; check the ODbL terms before launch). Columns: Metro,
+  Complex, Pays locators? (Yes/No/Call back), Commission %, Flat fee $,
+  Bonus / special, Contact name, Contact phone / email, Date confirmed,
+  Confirmed by, Notes, Address, City, ZIP, Office phone, Website, Map,
+  Complex ID. Commission % is a fraction there (1 = 100%).
+  TO DO in the parser: read these exact headers (Metro, Pays locators,
+  Flat fee $, Bonus / special, Contact phone / email, Date confirmed,
+  Confirmed by, Complex ID), match on Complex ID first, store "pays
+  locators" and "date confirmed", flag pay confirmed over 30 days ago.
+  Not in the sheet: second-chance columns (broken lease, eviction, low
+  credit, income-restricted). Told Peter.
+  The other chat also wrote a prompt for this build. Where it differs from
+  what Peter and Trey said later, the later word wins: it says show only
+  complexes marked Yes; Trey at 7:08 PM said show them all.
 
 ## Feature checklist (locator tools as a category)
 

@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "d3403244-b55d-4915-94f4-bc6894cdc8ae",
+  "id": "9b6096c3-239c-47ef-8ba3-ff8767f610c8",
   "prevId": "14c30b06-3ddc-444a-a410-29031c927a76",
   "tables": {
     "apartment_client_lists": {
@@ -179,6 +179,13 @@
         },
         "commission_percent": {
           "name": "commission_percent",
+          "type": "int",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "commission_escort_percent": {
+          "name": "commission_escort_percent",
           "type": "int",
           "primaryKey": false,
           "notNull": false,
@@ -485,6 +492,38 @@
           "autoincrement": false,
           "default": false
         },
+        "accepts_felony": {
+          "name": "accepts_felony",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "accepts_misdemeanor": {
+          "name": "accepts_misdemeanor",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "accepts_foreclosure": {
+          "name": "accepts_foreclosure",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "accepts_bankruptcy": {
+          "name": "accepts_bankruptcy",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
         "second_chance_notes": {
           "name": "second_chance_notes",
           "type": "text",
@@ -515,6 +554,13 @@
         },
         "commission_percent": {
           "name": "commission_percent",
+          "type": "int",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "commission_escort_percent": {
+          "name": "commission_escort_percent",
           "type": "int",
           "primaryKey": false,
           "notNull": false,

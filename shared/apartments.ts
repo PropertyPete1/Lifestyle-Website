@@ -49,6 +49,10 @@ export const APARTMENT_PUBLIC_COLUMNS = [
   "acceptsEviction",
   "acceptsLowCredit",
   "incomeRestricted",
+  "acceptsFelony",
+  "acceptsMisdemeanor",
+  "acceptsForeclosure",
+  "acceptsBankruptcy",
 ] as const;
 
 /** Columns a renter receives only once names are revealed to them (see RevealMode). */
@@ -61,6 +65,7 @@ export const APARTMENT_LOCATOR_ONLY_COLUMNS = [
   "leasingContactEmail",
   "leasingContactPhone",
   "commissionPercent",
+  "commissionEscortPercent",
   "commissionFlat",
   "commissionBonus",
   "commissionBasis",
@@ -120,7 +125,7 @@ export type PublicApartment = {
   amenities: string[];
   petPolicy: string | null;
   specials: string | null;
-  secondChance: { brokenLease: boolean; eviction: boolean; lowCredit: boolean; incomeRestricted: boolean };
+  secondChance: { brokenLease: boolean; eviction: boolean; felony: boolean; misdemeanor: boolean; foreclosure: boolean; bankruptcy: boolean; lowCredit: boolean; incomeRestricted: boolean };
   /** Map position: exact once named, rounded to about a kilometre while hidden. */
   lat: number | null;
   lng: number | null;
@@ -130,7 +135,10 @@ export type PublicApartment = {
 };
 
 export type ApartmentCommission = {
+  /** Percent of one month's rent when the locator sends the client. */
   percent: number | null;
+  /** Percent when the locator escorts the client; null = same as sending. */
+  escortPercent: number | null;
   flat: number | null;
   bonus: number | null;
   basis: ApartmentCommunity["commissionBasis"];
@@ -139,7 +147,7 @@ export type ApartmentCommission = {
   setByName: string | null;
   /** ISO time. */
   setAt: string | null;
-  /** True when percent is 100 or more: the client qualifies for the two free hours of movers. */
+  /** True when the send percent (escort percent if no send percent is on file) is 100 or more: the client qualifies for free movers or cleaning. */
   freeMovers: boolean;
   /** What the community said when asked if it pays locators; null = not asked yet. */
   paysLocators: ApartmentCommunity["paysLocators"];
@@ -233,6 +241,10 @@ export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, e
     secondChance: {
       brokenLease: row.acceptsBrokenLease,
       eviction: row.acceptsEviction,
+      felony: row.acceptsFelony,
+      misdemeanor: row.acceptsMisdemeanor,
+      foreclosure: row.acceptsForeclosure,
+      bankruptcy: row.acceptsBankruptcy,
       lowCredit: row.acceptsLowCredit,
       incomeRestricted: row.incomeRestricted,
     },
@@ -251,6 +263,7 @@ export const FREE_MOVERS_MIN_PERCENT = 100;
 export function presentCommission(row: ApartmentCommunity): ApartmentCommission {
   return {
     percent: row.commissionPercent ?? null,
+    escortPercent: row.commissionEscortPercent ?? null,
     flat: row.commissionFlat ?? null,
     bonus: row.commissionBonus ?? null,
     basis: row.commissionBasis,
@@ -258,7 +271,8 @@ export function presentCommission(row: ApartmentCommunity): ApartmentCommission 
     confirmed: row.commissionConfirmed,
     setByName: row.commissionSetByName ?? null,
     setAt: row.commissionSetAt ? row.commissionSetAt.toISOString() : null,
-    freeMovers: (row.commissionPercent ?? 0) >= FREE_MOVERS_MIN_PERCENT,
+    // Send percent decides when it is on file, so an incentive is never promised on escort-only pay by mistake.
+    freeMovers: (row.commissionPercent ?? row.commissionEscortPercent ?? 0) >= FREE_MOVERS_MIN_PERCENT,
     paysLocators: row.paysLocators ?? null,
     confirmedOn: row.commissionConfirmedOn ?? null,
   };
@@ -292,10 +306,13 @@ export function estimateCommission(commission: Pick<ApartmentCommission, "percen
   return Math.round((monthlyRent * commission.percent) / 100) + bonus;
 }
 
-/** "100%", "$500 flat", "100% + $200", or "Not on file". */
-export function commissionLabel(commission: Pick<ApartmentCommission, "percent" | "flat" | "bonus">): string {
+/** "100%", "100% send / 125% escort", "$500 flat", "100% + $200", or "Not on file". */
+export function commissionLabel(commission: Pick<ApartmentCommission, "percent" | "flat" | "bonus"> & { escortPercent?: number | null }): string {
   const money = (n: number) => `$${n.toLocaleString("en-US")}`;
-  const base = commission.flat !== null && commission.flat !== undefined ? `${money(commission.flat)} flat` : commission.percent !== null && commission.percent !== undefined ? `${commission.percent}%` : null;
+  const send = commission.percent ?? null;
+  const escort = commission.escortPercent ?? null;
+  const percents = escort !== null && escort !== send ? `${send !== null ? `${send}% send / ` : ""}${escort}% escort` : send !== null ? `${send}%` : null;
+  const base = commission.flat !== null && commission.flat !== undefined ? `${money(commission.flat)} flat` : percents;
   if (!base) return commission.bonus ? `${money(commission.bonus)} bonus` : "Not on file";
   return commission.bonus ? `${base} + ${money(commission.bonus)}` : base;
 }
@@ -308,6 +325,10 @@ export type ApartmentFilters = {
   maxRent?: number | null;
   brokenLease?: boolean;
   eviction?: boolean;
+  felony?: boolean;
+  misdemeanor?: boolean;
+  foreclosure?: boolean;
+  bankruptcy?: boolean;
   lowCredit?: boolean;
   incomeRestricted?: boolean;
 };
@@ -323,6 +344,10 @@ export function matchesFilters(apartment: Pick<PublicApartment, "market" | "city
   if (filters.maxRent && apartment.rentMin !== null && apartment.rentMin > filters.maxRent) return false;
   if (filters.brokenLease && !apartment.secondChance.brokenLease) return false;
   if (filters.eviction && !apartment.secondChance.eviction) return false;
+  if (filters.felony && !apartment.secondChance.felony) return false;
+  if (filters.misdemeanor && !apartment.secondChance.misdemeanor) return false;
+  if (filters.foreclosure && !apartment.secondChance.foreclosure) return false;
+  if (filters.bankruptcy && !apartment.secondChance.bankruptcy) return false;
   if (filters.lowCredit && !apartment.secondChance.lowCredit) return false;
   if (filters.incomeRestricted && !apartment.secondChance.incomeRestricted) return false;
   return true;

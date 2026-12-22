@@ -764,13 +764,19 @@ export const apartmentCommunities = mysqlTable(
     acceptsEviction: boolean("accepts_eviction").default(false).notNull(),
     acceptsLowCredit: boolean("accepts_low_credit").default(false).notNull(),
     incomeRestricted: boolean("income_restricted").default(false).notNull(),
+    acceptsFelony: boolean("accepts_felony").default(false).notNull(),
+    acceptsMisdemeanor: boolean("accepts_misdemeanor").default(false).notNull(),
+    acceptsForeclosure: boolean("accepts_foreclosure").default(false).notNull(),
+    acceptsBankruptcy: boolean("accepts_bankruptcy").default(false).notNull(),
     /** Locator-only from here down to commissionConfirmed. */
     secondChanceNotes: text("second_chance_notes"),
     leasingContactName: varchar("leasing_contact_name", { length: 190 }),
     leasingContactEmail: varchar("leasing_contact_email", { length: 320 }),
     leasingContactPhone: varchar("leasing_contact_phone", { length: 40 }),
-    /** Percent of one month's rent, 100 = one full month. */
+    /** Percent of one month's rent when the locator sends the client, 100 = one full month. */
     commissionPercent: int("commission_percent"),
+    /** Percent when the locator escorts the client in person; null = same as sending. */
+    commissionEscortPercent: int("commission_escort_percent"),
     /** Flat fee in dollars, for communities that pay a fixed amount instead. */
     commissionFlat: int("commission_flat"),
     /** Extra flat bonus in dollars on top of the percent or flat fee. */
@@ -854,6 +860,7 @@ export const apartmentCommissionHistory = mysqlTable(
     id: int("id").autoincrement().primaryKey(),
     communityId: int("community_id").notNull(),
     commissionPercent: int("commission_percent"),
+    commissionEscortPercent: int("commission_escort_percent"),
     commissionFlat: int("commission_flat"),
     commissionBonus: int("commission_bonus"),
     commissionBasis: mysqlEnum("commission_basis", ["market_rent", "net_effective", "flat", "unknown"]).default("unknown").notNull(),

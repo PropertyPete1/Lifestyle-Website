@@ -63,11 +63,16 @@ function fullRow(overrides: Partial<ApartmentCommunity> = {}): ApartmentCommunit
     acceptsEviction: false,
     acceptsLowCredit: true,
     incomeRestricted: false,
+    acceptsFelony: false,
+    acceptsMisdemeanor: true,
+    acceptsForeclosure: false,
+    acceptsBankruptcy: true,
     secondChanceNotes: SECRET.secondChanceNotes,
     leasingContactName: SECRET.leasingContactName,
     leasingContactEmail: SECRET.leasingContactEmail,
     leasingContactPhone: SECRET.leasingContactPhone,
     commissionPercent: 137,
+    commissionEscortPercent: 151,
     commissionFlat: null,
     commissionBonus: 263,
     commissionBasis: "net_effective",
@@ -153,7 +158,7 @@ describe("what a renter receives", () => {
   it("cleans the amenities list and carries the second-chance flags", () => {
     const out = toPublicApartment(fullRow(), "hidden");
     expect(out.amenities).toEqual(["Pool", "Gym"]);
-    expect(out.secondChance).toEqual({ brokenLease: true, eviction: false, lowCredit: true, incomeRestricted: false });
+    expect(out.secondChance).toEqual({ brokenLease: true, eviction: false, felony: false, misdemeanor: true, foreclosure: false, bankruptcy: true, lowCredit: true, incomeRestricted: false });
     expect(toPublicApartment(fullRow({ amenities: "not json" }), "hidden").amenities).toEqual([]);
   });
 
@@ -166,7 +171,7 @@ describe("what a renter receives", () => {
 describe("what a locator receives", () => {
   it("adds pay, the leasing contact and the free movers flag", () => {
     const out = toLocatorApartment(fullRow());
-    expect(out.commission).toEqual({ percent: 137, flat: null, bonus: 263, basis: "net_effective", notes: SECRET.commissionNotes, confirmed: true, setByName: SECRET.commissionSetByName, setAt: "2026-12-21T18:00:00.000Z", freeMovers: true, paysLocators: "yes", confirmedOn: "2026-12-21" });
+    expect(out.commission).toEqual({ percent: 137, escortPercent: 151, flat: null, bonus: 263, basis: "net_effective", notes: SECRET.commissionNotes, confirmed: true, setByName: SECRET.commissionSetByName, setAt: "2026-12-21T18:00:00.000Z", freeMovers: true, paysLocators: "yes", confirmedOn: "2026-12-21" });
     expect(out.leasingContact).toEqual({ name: SECRET.leasingContactName, email: SECRET.leasingContactEmail, phone: SECRET.leasingContactPhone });
     expect(out.named.name).toBe(SECRET.name);
     expect(out.secondChanceNotes).toBe(SECRET.secondChanceNotes);
@@ -175,7 +180,9 @@ describe("what a locator receives", () => {
   it("offers free movers at 100 percent and up, never below and never on a flat fee alone", () => {
     expect(presentCommission(fullRow({ commissionPercent: 100 })).freeMovers).toBe(true);
     expect(presentCommission(fullRow({ commissionPercent: 99 })).freeMovers).toBe(false);
-    expect(presentCommission(fullRow({ commissionPercent: null, commissionFlat: 2000 })).freeMovers).toBe(false);
+    expect(presentCommission(fullRow({ commissionPercent: null, commissionEscortPercent: null, commissionFlat: 2000 })).freeMovers).toBe(false);
+    expect(presentCommission(fullRow({ commissionPercent: 75, commissionEscortPercent: 125 })).freeMovers).toBe(false);
+    expect(presentCommission(fullRow({ commissionPercent: null, commissionEscortPercent: 100 })).freeMovers).toBe(true);
   });
 });
 
@@ -202,6 +209,9 @@ describe("commission maths", () => {
     expect(commissionLabel({ percent: null, flat: 1500, bonus: null })).toBe("$1,500 flat");
     expect(commissionLabel({ percent: null, flat: null, bonus: null })).toBe("Not on file");
     expect(commissionLabel({ percent: null, flat: null, bonus: 250 })).toBe("$250 bonus");
+    expect(commissionLabel({ percent: 100, escortPercent: 125, flat: null, bonus: null })).toBe("100% send / 125% escort");
+    expect(commissionLabel({ percent: 100, escortPercent: 100, flat: null, bonus: 200 })).toBe("100% + $200");
+    expect(commissionLabel({ percent: null, escortPercent: 50, flat: null, bonus: null })).toBe("50% escort");
   });
 });
 
@@ -219,6 +229,9 @@ describe("filters", () => {
   it("keeps only second-chance communities when the renter asks for them", () => {
     expect(matchesFilters(apartment, { brokenLease: true, lowCredit: true })).toBe(true);
     expect(matchesFilters(apartment, { eviction: true })).toBe(false);
+    expect(matchesFilters(apartment, { misdemeanor: true, bankruptcy: true })).toBe(true);
+    expect(matchesFilters(apartment, { felony: true })).toBe(false);
+    expect(matchesFilters(apartment, { foreclosure: true, misdemeanor: true })).toBe(false);
     expect(matchesFilters(apartment, { incomeRestricted: true })).toBe(false);
   });
 

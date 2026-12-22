@@ -9,7 +9,7 @@ import { Sheet } from "@/components/apartments/Sheet";
 import { ClientPicker, type PickedClient } from "@/components/apartments/ClientPicker";
 import { trpc } from "@/lib/trpc";
 import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, commissionLabel, estimateCommission, matchesFilters, payIsStale, type ApartmentFilters, type ApartmentMarket, type LocatorApartment } from "@shared/apartments";
-import { bedsLabel, rentLabel, secondChanceChips } from "@/lib/apartments";
+import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
 
 /**
  * The locator's side of Apartments (Dec 21, 2026): what every community pays,
@@ -43,14 +43,14 @@ function SignIn({ message }: { message: string }) {
 
 function PayBadge({ apartment }: { apartment: LocatorApartment }) {
   const pay = apartment.commission;
-  const has = pay.percent !== null || pay.flat !== null;
-  const estimate = estimateCommission(pay, apartment.rentMin);
+  const has = pay.percent !== null || pay.flat !== null || pay.escortPercent !== null;
+  const estimate = estimateCommission({ ...pay, percent: pay.percent ?? pay.escortPercent }, apartment.rentMin);
   if (pay.paysLocators === "no") return <p className="text-base font-semibold text-muted-foreground" data-pay="no">Does not pay locators</p>;
   if (!has) return <p className="inline-flex items-center gap-1.5 text-base font-semibold text-muted-foreground" data-pay="none"><TriangleAlert className="h-4 w-4" />{pay.paysLocators === "call_back" ? "Call back for pay" : "No pay on file"}</p>;
   const stale = payIsStale(pay.confirmedOn);
   return <div data-pay="on-file">
     <p className="text-2xl font-semibold text-gold">{commissionLabel(pay)}</p>
-    {estimate !== null && <p className="text-sm text-foreground">About {money(estimate)} at {apartment.rentMin ? money(apartment.rentMin) : "base"} rent</p>}
+    {estimate !== null && <p className="text-sm text-foreground">About {money(estimate)} {pay.percent === null && pay.escortPercent !== null ? "escorted " : ""}at {apartment.rentMin ? money(apartment.rentMin) : "base"} rent</p>}
     <p className={`mt-0.5 text-xs ${pay.confirmed && !stale ? "text-muted-foreground" : "text-foreground"}`}>
       {pay.confirmed ? `Confirmed${pay.confirmedOn ? ` ${pay.confirmedOn}` : ""}` : "Not confirmed"}{pay.setByName ? ` · ${pay.setByName}` : ""}{stale && pay.confirmed ? " · over 30 days, call first" : ""}
     </p>
@@ -89,7 +89,7 @@ function CommunityCard({ apartment, picked, onPick, onEditPay, onEdit }: { apart
 
 function PaySheet({ apartment, onClose, onSaved }: { apartment: LocatorApartment; onClose: () => void; onSaved: () => void }) {
   const pay = apartment.commission;
-  const [form, setForm] = useState({ percent: pay.percent?.toString() ?? "", flat: pay.flat?.toString() ?? "", bonus: pay.bonus?.toString() ?? "", basis: pay.basis, notes: pay.notes ?? "", confirmed: pay.confirmed });
+  const [form, setForm] = useState({ percent: pay.percent?.toString() ?? "", escort: pay.escortPercent?.toString() ?? "", flat: pay.flat?.toString() ?? "", bonus: pay.bonus?.toString() ?? "", basis: pay.basis, notes: pay.notes ?? "", confirmed: pay.confirmed });
   const history = trpc.apartments.locator.history.useQuery({ handle: apartment.handle }, { staleTime: 10_000 });
   const save = trpc.apartments.locator.setCommission.useMutation({ onSuccess: () => { toast.success("Pay saved"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "That didn't save.") });
   const number = (value: string) => { const n = Number(value.replace(/[^0-9]/g, "")); return value.trim() && n > 0 ? n : null; };
@@ -97,15 +97,17 @@ function PaySheet({ apartment, onClose, onSaved }: { apartment: LocatorApartment
     <form className="space-y-3" onSubmit={(event) => {
       event.preventDefault();
       const percent = number(form.percent);
-      if (percent !== null && percent > 300) { toast.error("Percent is of one month's rent: 100 means a full month."); return; }
-      save.mutate({ handle: apartment.handle, percent, flat: number(form.flat), bonus: number(form.bonus), basis: form.basis, notes: form.notes.trim() || null, confirmed: form.confirmed });
+      const escortPercent = number(form.escort);
+      if ((percent !== null && percent > 300) || (escortPercent !== null && escortPercent > 300)) { toast.error("Percent is of one month's rent: 100 means a full month."); return; }
+      save.mutate({ handle: apartment.handle, percent, escortPercent, flat: number(form.flat), bonus: number(form.bonus), basis: form.basis, notes: form.notes.trim() || null, confirmed: form.confirmed });
     }}>
-      <div className="grid grid-cols-3 gap-3">
-        <div><Label htmlFor="pay-percent">Percent</Label><Input id="pay-percent" inputMode="numeric" placeholder="100" value={form.percent} onChange={(event) => setForm({ ...form, percent: event.target.value })} className="mt-1 min-h-12 text-base" /></div>
+      <div className="grid grid-cols-2 gap-3">
+        <div><Label htmlFor="pay-percent">Send %</Label><Input id="pay-percent" inputMode="numeric" placeholder="100" value={form.percent} onChange={(event) => setForm({ ...form, percent: event.target.value })} className="mt-1 min-h-12 text-base" /></div>
+        <div><Label htmlFor="pay-escort">Escort %</Label><Input id="pay-escort" inputMode="numeric" placeholder="Same as send" value={form.escort} onChange={(event) => setForm({ ...form, escort: event.target.value })} className="mt-1 min-h-12 text-base" /></div>
         <div><Label htmlFor="pay-flat">Flat $</Label><Input id="pay-flat" inputMode="numeric" placeholder="" value={form.flat} onChange={(event) => setForm({ ...form, flat: event.target.value })} className="mt-1 min-h-12 text-base" /></div>
         <div><Label htmlFor="pay-bonus">Bonus $</Label><Input id="pay-bonus" inputMode="numeric" value={form.bonus} onChange={(event) => setForm({ ...form, bonus: event.target.value })} className="mt-1 min-h-12 text-base" /></div>
       </div>
-      <p className="text-xs text-muted-foreground">Percent is of one month's rent (100 = a full month). A flat fee replaces the percent.</p>
+      <p className="text-xs text-muted-foreground">Percent is of one month's rent (100 = a full month). Send is when you refer the client; escort is when you go with them. A flat fee replaces the percent.</p>
       <div><Label htmlFor="pay-basis">Paid on</Label><select id="pay-basis" className={`${selectClass} mt-1`} value={form.basis} onChange={(event) => setForm({ ...form, basis: event.target.value as typeof form.basis })}>
         <option value="unknown">Not sure</option><option value="market_rent">Market rent</option><option value="net_effective">Net effective rent</option><option value="flat">Flat fee</option>
       </select></div>
@@ -122,25 +124,25 @@ function PaySheet({ apartment, onClose, onSaved }: { apartment: LocatorApartment
   </Sheet>;
 }
 
-type CommunityForm = { handle?: string; name: string; managementCompany: string; address: string; city: string; zip: string; market: ApartmentMarket; areaLabel: string; websiteUrl: string; phone: string; specials: string; acceptsBrokenLease: boolean; acceptsEviction: boolean; acceptsLowCredit: boolean; incomeRestricted: boolean; secondChanceNotes: string; leasingContactName: string; leasingContactEmail: string; leasingContactPhone: string; status: "draft" | "live" | "paused" };
+type CommunityForm = { handle?: string; name: string; managementCompany: string; address: string; city: string; zip: string; market: ApartmentMarket; areaLabel: string; websiteUrl: string; phone: string; specials: string; acceptsBrokenLease: boolean; acceptsEviction: boolean; acceptsLowCredit: boolean; incomeRestricted: boolean; acceptsFelony: boolean; acceptsMisdemeanor: boolean; acceptsForeclosure: boolean; acceptsBankruptcy: boolean; secondChanceNotes: string; leasingContactName: string; leasingContactEmail: string; leasingContactPhone: string; status: "draft" | "live" | "paused" };
 
-const blankCommunity: CommunityForm = { name: "", managementCompany: "", address: "", city: "", zip: "", market: "san-antonio", areaLabel: "", websiteUrl: "", phone: "", specials: "", acceptsBrokenLease: false, acceptsEviction: false, acceptsLowCredit: false, incomeRestricted: false, secondChanceNotes: "", leasingContactName: "", leasingContactEmail: "", leasingContactPhone: "", status: "draft" };
+const blankCommunity: CommunityForm = { name: "", managementCompany: "", address: "", city: "", zip: "", market: "san-antonio", areaLabel: "", websiteUrl: "", phone: "", specials: "", acceptsBrokenLease: false, acceptsEviction: false, acceptsLowCredit: false, incomeRestricted: false, acceptsFelony: false, acceptsMisdemeanor: false, acceptsForeclosure: false, acceptsBankruptcy: false, secondChanceNotes: "", leasingContactName: "", leasingContactEmail: "", leasingContactPhone: "", status: "draft" };
 
 function fromApartment(apartment: LocatorApartment): CommunityForm {
-  return { handle: apartment.handle, name: apartment.named.name, managementCompany: apartment.named.managementCompany ?? "", address: apartment.named.address, city: apartment.city, zip: apartment.named.zip ?? "", market: (APARTMENT_MARKETS as readonly string[]).includes(apartment.market) ? apartment.market as ApartmentMarket : "san-antonio", areaLabel: apartment.areaLabel ?? "", websiteUrl: apartment.named.websiteUrl ?? "", phone: apartment.named.phone ?? "", specials: apartment.specials ?? "", acceptsBrokenLease: apartment.secondChance.brokenLease, acceptsEviction: apartment.secondChance.eviction, acceptsLowCredit: apartment.secondChance.lowCredit, incomeRestricted: apartment.secondChance.incomeRestricted, secondChanceNotes: apartment.secondChanceNotes ?? "", leasingContactName: apartment.leasingContact.name ?? "", leasingContactEmail: apartment.leasingContact.email ?? "", leasingContactPhone: apartment.leasingContact.phone ?? "", status: apartment.status };
+  return { handle: apartment.handle, name: apartment.named.name, managementCompany: apartment.named.managementCompany ?? "", address: apartment.named.address, city: apartment.city, zip: apartment.named.zip ?? "", market: (APARTMENT_MARKETS as readonly string[]).includes(apartment.market) ? apartment.market as ApartmentMarket : "san-antonio", areaLabel: apartment.areaLabel ?? "", websiteUrl: apartment.named.websiteUrl ?? "", phone: apartment.named.phone ?? "", specials: apartment.specials ?? "", acceptsBrokenLease: apartment.secondChance.brokenLease, acceptsEviction: apartment.secondChance.eviction, acceptsLowCredit: apartment.secondChance.lowCredit, incomeRestricted: apartment.secondChance.incomeRestricted, acceptsFelony: apartment.secondChance.felony, acceptsMisdemeanor: apartment.secondChance.misdemeanor, acceptsForeclosure: apartment.secondChance.foreclosure, acceptsBankruptcy: apartment.secondChance.bankruptcy, secondChanceNotes: apartment.secondChanceNotes ?? "", leasingContactName: apartment.leasingContact.name ?? "", leasingContactEmail: apartment.leasingContact.email ?? "", leasingContactPhone: apartment.leasingContact.phone ?? "", status: apartment.status };
 }
 
 function CommunitySheet({ initial, onClose, onSaved }: { initial: CommunityForm; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState(initial);
   const save = trpc.apartments.locator.saveCommunity.useMutation({ onSuccess: () => { toast.success("Saved"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "Check the address, city and website, then try again.") });
   const text = (key: keyof CommunityForm, label: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => <div><Label htmlFor={`community-${key}`}>{label}</Label><Input id={`community-${key}`} value={form[key] as string} onChange={(event) => setForm({ ...form, [key]: event.target.value })} className="mt-1 min-h-12 text-base" {...props} /></div>;
-  const flag = (key: "acceptsBrokenLease" | "acceptsEviction" | "acceptsLowCredit" | "incomeRestricted", label: string) => <label className="flex min-h-11 items-center gap-2 text-sm text-foreground"><input type="checkbox" checked={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.checked })} className="h-5 w-5 accent-[var(--gold)]" />{label}</label>;
+  const flag = (key: "acceptsBrokenLease" | "acceptsEviction" | "acceptsLowCredit" | "incomeRestricted" | "acceptsFelony" | "acceptsMisdemeanor" | "acceptsForeclosure" | "acceptsBankruptcy", label: string) => <label className="flex min-h-11 items-center gap-2 text-sm text-foreground"><input type="checkbox" checked={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.checked })} className="h-5 w-5 accent-[var(--gold)]" />{label}</label>;
   const orNull = (value: string) => value.trim() || null;
   return <Sheet title={initial.handle ? "Edit community" : "Add a community"} onClose={onClose} wide>
     <form className="space-y-3" onSubmit={(event) => {
       event.preventDefault();
       const website = form.websiteUrl.trim();
-      save.mutate({ handle: form.handle, name: form.name.trim(), managementCompany: orNull(form.managementCompany), address: form.address.trim(), city: form.city.trim(), zip: orNull(form.zip), market: form.market, areaLabel: orNull(form.areaLabel), websiteUrl: website ? (/^https?:\/\//i.test(website) ? website : `https://${website}`) : null, phone: orNull(form.phone), specials: orNull(form.specials), acceptsBrokenLease: form.acceptsBrokenLease, acceptsEviction: form.acceptsEviction, acceptsLowCredit: form.acceptsLowCredit, incomeRestricted: form.incomeRestricted, secondChanceNotes: orNull(form.secondChanceNotes), leasingContactName: orNull(form.leasingContactName), leasingContactEmail: orNull(form.leasingContactEmail), leasingContactPhone: orNull(form.leasingContactPhone), status: form.status });
+      save.mutate({ handle: form.handle, name: form.name.trim(), managementCompany: orNull(form.managementCompany), address: form.address.trim(), city: form.city.trim(), zip: orNull(form.zip), market: form.market, areaLabel: orNull(form.areaLabel), websiteUrl: website ? (/^https?:\/\//i.test(website) ? website : `https://${website}`) : null, phone: orNull(form.phone), specials: orNull(form.specials), acceptsBrokenLease: form.acceptsBrokenLease, acceptsEviction: form.acceptsEviction, acceptsLowCredit: form.acceptsLowCredit, incomeRestricted: form.incomeRestricted, acceptsFelony: form.acceptsFelony, acceptsMisdemeanor: form.acceptsMisdemeanor, acceptsForeclosure: form.acceptsForeclosure, acceptsBankruptcy: form.acceptsBankruptcy, secondChanceNotes: orNull(form.secondChanceNotes), leasingContactName: orNull(form.leasingContactName), leasingContactEmail: orNull(form.leasingContactEmail), leasingContactPhone: orNull(form.leasingContactPhone), status: form.status });
     }}>
       {text("name", "Community name", { required: true, minLength: 2 })}
       {text("address", "Street address", { required: true, minLength: 3 })}
@@ -153,7 +155,7 @@ function CommunitySheet({ initial, onClose, onSaved }: { initial: CommunityForm;
       <div className="grid grid-cols-2 gap-3">{text("phone", "Office phone", { type: "tel" })}{text("websiteUrl", "Website")}</div>
       {text("managementCompany", "Management company")}
       <fieldset className="rounded-xl border border-gold/50 p-3"><legend className="px-1 text-sm font-semibold text-foreground">Second chance</legend>
-        <div className="grid grid-cols-2 gap-x-3">{flag("acceptsBrokenLease", "Broken lease OK")}{flag("acceptsEviction", "Past eviction OK")}{flag("acceptsLowCredit", "Low credit OK")}{flag("incomeRestricted", "Income-restricted")}</div>
+        <div className="grid grid-cols-2 gap-x-3">{flag("acceptsBrokenLease", "Broken lease OK")}{flag("acceptsEviction", "Past eviction OK")}{flag("acceptsFelony", "Felony OK")}{flag("acceptsMisdemeanor", "Misdemeanor OK")}{flag("acceptsForeclosure", "Foreclosure OK")}{flag("acceptsBankruptcy", "Bankruptcy OK")}{flag("acceptsLowCredit", "Low credit OK")}{flag("incomeRestricted", "Income-restricted")}</div>
         <textarea rows={2} maxLength={2000} placeholder="What they told you (team only)" value={form.secondChanceNotes} onChange={(event) => setForm({ ...form, secondChanceNotes: event.target.value })} className="mt-2 w-full rounded-md border border-input bg-card px-3 py-2 text-base" />
       </fieldset>
       <fieldset className="rounded-xl border border-border p-3"><legend className="px-1 text-sm font-semibold text-foreground">Leasing contact (team only)</legend>
@@ -312,7 +314,7 @@ export default function ApartmentsTeam() {
           <select aria-label="Market" className={selectClass} value={filters.market ?? ""} onChange={(event) => setFilters({ ...filters, market: (event.target.value || null) as ApartmentMarket | null })}><option value="">All areas</option>{APARTMENT_MARKETS.map((market) => <option key={market} value={market}>{APARTMENT_MARKET_LABELS[market]}</option>)}</select>
           <select aria-label="Which communities" className={selectClass} value={include} onChange={(event) => setInclude(event.target.value as "paying" | "all")}><option value="paying">Pay on file</option><option value="all">All, with drafts</option></select>
         </div>
-        <div className="mt-3 flex flex-wrap gap-2">{([["brokenLease", "Broken lease"], ["eviction", "Past eviction"], ["lowCredit", "Low credit"], ["incomeRestricted", "Income-restricted"]] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={Boolean(filters[key])} onClick={() => setFilters({ ...filters, [key]: !filters[key] })} className={`min-h-10 rounded-full border px-3 text-sm ${filters[key] ? "border-gold bg-gold text-primary-foreground" : "border-gold/60 bg-card text-foreground"}`}>{label}</button>)}</div>
+        <div className="mt-3 flex flex-wrap gap-2">{(Object.entries(APARTMENTS_COPY.needs) as [SecondChanceKey, string][]).map(([key, label]) => <button key={key} type="button" aria-pressed={Boolean(filters[key])} onClick={() => setFilters({ ...filters, [key]: !filters[key] })} className={`min-h-10 rounded-full border px-3 text-sm ${filters[key] ? "border-gold bg-gold text-primary-foreground" : "border-gold/60 bg-card text-foreground"}`}>{label}</button>)}</div>
         <div className="mt-4 flex items-center justify-between gap-3">
           <p className="text-sm font-medium text-foreground" data-locator-count="true">{catalog.isLoading ? "Loading…" : `${matches.length.toLocaleString("en-US")} communities, best pay first`}{catalog.data && include === "paying" && catalog.data.withoutPay > 0 ? ` · ${catalog.data.withoutPay.toLocaleString("en-US")} more with no pay on file` : ""}</p>
           <Button type="button" variant="outline" className="min-h-11 shrink-0" onClick={() => setEditing(blankCommunity)}><Plus className="mr-1 h-4 w-4" />Add</Button>

@@ -164,6 +164,68 @@ From Peter's own description plus what locator software publicly advertises:
 - Second-chance filter. (step 3)
 - Free movers flag at 100% and up. (step 4)
 
+- Six second-chance options (eviction, broken lease, felony, misdemeanor,
+  foreclosure, bankruptcy) plus low credit and income-restricted. (done,
+  Dec 21 evening)
+- Two pay numbers per community: send and escort, plus bonus. (done,
+  Dec 21 evening)
+
+## Dec 21 2026, 7:27-7:40 PM: Peter's screenshots of Smart
+
+- 7:27 PM, Peter asked me to look at Smart "as reference... We're not going
+  to copy them". I did not go into Smart (their terms name automated
+  agents). I offered that he send his own screenshots, used only to
+  understand what goes where.
+- 7:36 PM, Peter sent 20 photos of Smart screens and asked: "if you can
+  update the Austin one with all the data and the spreadsheet with all this
+  data, let me know and I'll get San Antonio for you".
+- Answer given: yes to understanding the layout and building our own
+  version of it; no to loading the commissions, specials, names or any
+  other numbers from the photos into the sheet or the site. That is Smart's
+  data going into a tool built to replace them, the same as a pull. Told
+  him not to spend time on San Antonio for that.
+- 7:37 PM, Peter: "I just gave you the information from my stuff that I pay
+  for and you're refusing to help me out". Answer held. What he and Trey
+  type into their own sheet is their call; I do not do it for them from
+  Smart. Pointed him at Smart's own embeddable search (their marketing says
+  subscribers can embed a search on their own website for leads); if his
+  plan includes it, that is the allowed way to show Smart's list on our
+  renter page, and I can wire it in.
+- Nothing from the photos was entered anywhere. The sheet still shows all
+  4,905 complexes as "Not checked yet".
+
+What the photos changed in our build (our own layout and code):
+
+- Second chance is six separate options, not one: eviction, broken lease,
+  felony, foreclosure, misdemeanor, bankruptcy. We keep low credit and
+  income-restricted too. Renter panel, locator filter, community form,
+  inquiry note and sheet columns all carry the eight.
+- Pay has two percents: send (locator refers the client) and escort
+  (locator goes with them), plus a bonus. New column
+  `commission_escort_percent` on communities and history; "Escort %" column
+  in Trey's sheet right after "Commission %"; pay sheet has both boxes;
+  label reads "100% send / 125% escort".
+- Free movers or cleaning: decided by the send percent when it is on file,
+  by the escort percent only when there is no send percent. Default chosen
+  to be safe (never promise the incentive on escort-only pay by mistake).
+  Open question for Peter below.
+- Still to build from the photos: a dense table view for locators on a wide
+  screen (name, management, special, area, built, beds, rent, send, escort,
+  bonus) with select then Send; a fuller community page (policies, deposits,
+  fees, office hours, floor plans with units and move-in dates); search that
+  starts with "pick a client" or "just looking"; pets filters (count,
+  weight, breed limits); "available by" date; "only show communities that
+  pay" switch (we have paying / all already).
+
+Trey's sheet, as edited Dec 21 7:33-7:38 PM and read back at 7:39 PM:
+Metro, Complex, Pays locators?, Commission %, Escort %, Flat fee $, Bonus /
+special, Contact name, Contact phone / email, Date confirmed, Confirmed by,
+Notes, Broken lease OK?, Past eviction OK?, Low credit OK?,
+Income-restricted?, Felony OK?, Misdemeanor OK?, Foreclosure OK?, Bankruptcy
+OK?, Address, City, ZIP, Office phone, Website, Map, Complex ID. Filter
+covers all 27 columns; the eight Yes/No columns have dropdowns; progress
+counts unchanged (4,905 not checked).
+
 ## Build order
 
 1. Schema and migration: apartment communities, floor plans, photos,
@@ -188,3 +250,7 @@ From Peter's own description plus what locator software publicly advertises:
 - Does Trey keep his commission list anywhere (sheet, notes) to seed from?
 - Which markets first: San Antonio and Austin only?
 - Who besides Trey is a team lead?
+- Free movers or cleaning with two pay numbers: send percent decides (escort
+  only when no send percent is on file). Right, or should escort at 100%+
+  count too?
+- Does his Smart plan include their embeddable search for his own website?

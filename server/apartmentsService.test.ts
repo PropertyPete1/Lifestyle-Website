@@ -232,10 +232,10 @@ describe("what a load does to the pay on file", () => {
   const row = (percent: number | null, flat: number | null = null, bonus: number | null = null, payUnreadable = false) => ({ percent, flat, bonus, payUnreadable });
 
   it("sets pay that is new or different and leaves the same pay alone", () => {
-    expect(payChange(null, row(100))).toEqual({ kind: "set", pay: { percent: 100, flat: null, bonus: null } });
-    expect(payChange({ percent: 75, flat: null, bonus: null }, row(100))).toEqual({ kind: "set", pay: { percent: 100, flat: null, bonus: null } });
+    expect(payChange(null, row(100))).toEqual({ kind: "set", pay: { percent: 100, flat: null, bonus: null, escortPercent: null } });
+    expect(payChange({ percent: 75, flat: null, bonus: null }, row(100))).toEqual({ kind: "set", pay: { percent: 100, flat: null, bonus: null, escortPercent: null } });
     expect(payChange({ percent: 100, flat: null, bonus: null }, row(100))).toEqual({ kind: "none" });
-    expect(payChange({ percent: 100, flat: null, bonus: 200 }, row(100))).toEqual({ kind: "set", pay: { percent: 100, flat: null, bonus: null } });
+    expect(payChange({ percent: 100, flat: null, bonus: 200 }, row(100))).toEqual({ kind: "set", pay: { percent: 100, flat: null, bonus: null, escortPercent: null } });
   });
 
   it("never clears pay from the paste box", () => {
@@ -375,6 +375,25 @@ describe("client lists", () => {
     expect(listTextMessage({ clientName: " ", locatorFirstName: "Trey", url: "u", count: 1 })).toContain("Hi there, it's Trey with Lifestyle Design Realty. I picked an apartment for you.");
     expect(text).not.toMatch(/commission|%|\$/i);
     expect(listPath("abc")).toBe("/apartments?list=abc");
+  });
+});
+
+describe("the sheet as it is now: escort pay and eight second-chance columns", () => {
+  const header = "Metro,Complex,Pays locators?,Commission %,Escort %,Flat fee $,Bonus / special,Contact name,Contact phone / email,Date confirmed,Confirmed by,Notes,Broken lease OK?,Past eviction OK?,Low credit OK?,Income-restricted?,Felony OK?,Misdemeanor OK?,Foreclosure OK?,Bankruptcy OK?,Address,City,ZIP,Office phone,Website,Map,Complex ID";
+
+  it("reads send and escort pay and all eight Yes/No columns", () => {
+    const parsed = parseBulkCommissions([header, "Austin,Elm Row,Yes,100%,125%,,,,,,,,Yes,No,,Yes,No,Yes,,Yes,1 Elm St,Austin,78701,,,Open map,w1", "Austin,Oak,,,,,,,,,,,,,,,,,,,2 Oak St,Austin,78701,,,Open map,w2"].join("\n"));
+    expect(parsed.rows[0]).toMatchObject({ percent: 100, escortPercent: 125, acceptsBrokenLease: true, acceptsEviction: false, acceptsLowCredit: null, incomeRestricted: true, acceptsFelony: false, acceptsMisdemeanor: true, acceptsForeclosure: null, acceptsBankruptcy: true, address: "1 Elm St", city: "Austin", sourceKey: "w1" });
+    expect(parsed.rows[1]).toMatchObject({ percent: null, escortPercent: null, acceptsFelony: null, acceptsBankruptcy: null, sourceKey: "w2" });
+  });
+
+  it("treats a change in escort pay alone as a change, and escort-only pay as pay", () => {
+    const row = (percent: number | null, escortPercent: number | null) => ({ percent, escortPercent, flat: null, bonus: null, payUnreadable: false });
+    expect(payChange({ percent: 100, flat: null, bonus: null, escortPercent: null }, row(100, 125))).toEqual({ kind: "set", pay: { percent: 100, flat: null, bonus: null, escortPercent: 125 } });
+    expect(payChange({ percent: 100, flat: null, bonus: null, escortPercent: 125 }, row(100, 125))).toEqual({ kind: "none" });
+    expect(payChange(null, row(null, 50))).toEqual({ kind: "set", pay: { percent: null, flat: null, bonus: null, escortPercent: 50 } });
+    expect(payChange({ percent: null, flat: null, bonus: null, escortPercent: 50 }, row(null, null), { clearBlank: true })).toEqual({ kind: "clear" });
+    expect(payOnFile({ commissionPercent: null, commissionFlat: null, commissionEscortPercent: 50 })).toBe(true);
   });
 });
 

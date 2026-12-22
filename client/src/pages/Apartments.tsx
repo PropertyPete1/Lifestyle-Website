@@ -19,7 +19,7 @@ import { SITE } from "@shared/site";
  */
 
 type Needs = Record<SecondChanceKey, boolean>;
-const NO_NEEDS: Needs = { brokenLease: false, eviction: false, lowCredit: false, incomeRestricted: false };
+const NEED_KEYS = Object.keys(APARTMENTS_COPY.needs) as SecondChanceKey[];
 
 function readParams() {
   const params = new URLSearchParams(window.location.search);
@@ -137,7 +137,7 @@ function InquireSheet({ apartment, consentText, params, needs, onClose }: { apar
       submit.mutate({
         handle: apartment?.handle, name: form.name.trim(), phone: form.phone.trim(), email: form.email.trim() || undefined, moveInDate: form.moveInDate || undefined,
         budget: budget >= 200 && budget <= 20000 ? budget : undefined, beds: form.beds || undefined, areas: form.areas.trim() || undefined, message: form.message.trim() || undefined,
-        needs: (Object.keys(wants) as SecondChanceKey[]).filter((key) => wants[key]), consent: true, website: form.website || undefined, a: params.a, form: params.form, list: params.list, src: params.src,
+        needs: NEED_KEYS.filter((key) => wants[key]), consent: true, website: form.website || undefined, a: params.a, form: params.form, list: params.list, src: params.src,
       });
     }}>
       <div><Label htmlFor="apt-name">{APARTMENTS_COPY.name}</Label><Input id="apt-name" required minLength={2} maxLength={190} autoComplete="name" value={form.name} onChange={set("name")} className="mt-1 min-h-12 text-base" /></div>
@@ -152,7 +152,7 @@ function InquireSheet({ apartment, consentText, params, needs, onClose }: { apar
       </>}
       <fieldset className="rounded-xl border border-gold/50 p-3">
         <legend className="px-1 text-sm font-semibold text-foreground">{APARTMENTS_COPY.needsTitle}</legend>
-        <div className="grid grid-cols-2 gap-2">{(Object.keys(APARTMENTS_COPY.needs) as SecondChanceKey[]).map((key) => <label key={key} className="flex min-h-11 items-center gap-2 text-sm text-foreground"><input type="checkbox" checked={wants[key]} onChange={(event) => setWants((current) => ({ ...current, [key]: event.target.checked }))} className="h-5 w-5 accent-[var(--gold)]" />{APARTMENTS_COPY.needs[key]}</label>)}</div>
+        <div className="grid grid-cols-2 gap-x-2">{NEED_KEYS.map((key) => <label key={key} className="flex min-h-11 items-center gap-2 text-sm text-foreground"><input type="checkbox" checked={wants[key]} onChange={(event) => setWants((current) => ({ ...current, [key]: event.target.checked }))} className="h-5 w-5 accent-[var(--gold)]" />{APARTMENTS_COPY.needs[key]}</label>)}</div>
       </fieldset>
       <div><Label htmlFor="apt-message">{APARTMENTS_COPY.message}</Label><textarea id="apt-message" maxLength={2000} rows={3} value={form.message} onChange={set("message")} className="mt-1 w-full rounded-md border border-input bg-card px-3 py-2 text-base" /></div>
       {/* Left empty by people. */}
@@ -208,7 +208,7 @@ export default function Apartments() {
   const [locating, setLocating] = useState(false);
 
   const all = (query.data?.apartments ?? []) as PublicApartment[];
-  const needs: Needs = { brokenLease: Boolean(filters.brokenLease), eviction: Boolean(filters.eviction), lowCredit: Boolean(filters.lowCredit), incomeRestricted: Boolean(filters.incomeRestricted) };
+  const needs = Object.fromEntries(NEED_KEYS.map((key) => [key, Boolean(filters[key])])) as Needs;
   const matches = useMemo(() => {
     const kept = all.filter((apartment) => matchesFilters(apartment, filters));
     if (!here) return kept.map((apartment) => ({ apartment, miles: null as number | null }));
@@ -275,7 +275,7 @@ export default function Apartments() {
         <div className={`mt-4 rounded-2xl border-2 p-4 ${anyNeed ? "border-gold bg-gold/10" : "border-gold/60 bg-card"}`} data-apartments-second-chance="true">
           <p className="flex items-center gap-2 font-serif text-lg font-semibold text-foreground"><SlidersHorizontal className="h-4 w-4 text-gold" />{APARTMENTS_COPY.secondChanceTitle}</p>
           <p className="mt-1 text-sm text-muted-foreground">{APARTMENTS_COPY.secondChanceSub}</p>
-          <div className="mt-3 flex flex-wrap gap-2">{(Object.keys(APARTMENTS_COPY.needs) as SecondChanceKey[]).map((key) => <button key={key} type="button" aria-pressed={needs[key]} onClick={() => setNeed(key)} className={`min-h-11 rounded-full border px-4 text-sm font-medium ${needs[key] ? "border-gold bg-gold text-primary-foreground" : "border-gold/70 bg-background text-foreground"}`}>{APARTMENTS_COPY.needs[key]}</button>)}</div>
+          <div className="mt-3 flex flex-wrap gap-2">{NEED_KEYS.map((key) => <button key={key} type="button" aria-pressed={needs[key]} onClick={() => setNeed(key)} className={`min-h-11 rounded-full border px-4 text-sm font-medium ${needs[key] ? "border-gold bg-gold text-primary-foreground" : "border-gold/70 bg-background text-foreground"}`}>{APARTMENTS_COPY.needs[key]}</button>)}</div>
         </div>
       </>}
 

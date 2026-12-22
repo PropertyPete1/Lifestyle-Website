@@ -8,8 +8,8 @@ import { APARTMENT_MARKETS, type ApartmentMarket, type LocatorApartment } from "
  */
 
 /** Dec 21, 2026 (Peter: "The whole point of this is so you have every apartment complex that pays commission"). */
-export function payOnFile(row: Pick<ApartmentCommunity, "commissionPercent" | "commissionFlat">): boolean {
-  return (row.commissionPercent ?? 0) > 0 || (row.commissionFlat ?? 0) > 0;
+export function payOnFile(row: Pick<ApartmentCommunity, "commissionPercent" | "commissionFlat"> & { commissionEscortPercent?: number | null }): boolean {
+  return (row.commissionPercent ?? 0) > 0 || (row.commissionEscortPercent ?? 0) > 0 || (row.commissionFlat ?? 0) > 0;
 }
 
 /**
@@ -22,9 +22,9 @@ export function shownToRenters(row: Pick<ApartmentCommunity, "status">): boolean
   return row.status === "live";
 }
 
-/** Highest pay first: percent, then flat fee, then bonus; confirmed pay ahead of unconfirmed at the same number. */
+/** Highest pay first: the better of send and escort percent, then flat fee, then bonus; confirmed pay ahead of unconfirmed at the same number. */
 export function sortByPay<T extends Pick<LocatorApartment, "commission" | "title">>(apartments: readonly T[]): T[] {
-  const score = (a: T) => [a.commission.percent ?? 0, a.commission.flat ?? 0, a.commission.bonus ?? 0, a.commission.confirmed ? 1 : 0];
+  const score = (a: T) => [Math.max(a.commission.percent ?? 0, a.commission.escortPercent ?? 0), a.commission.flat ?? 0, a.commission.bonus ?? 0, a.commission.confirmed ? 1 : 0];
   return [...apartments].sort((a, b) => {
     const x = score(a);
     const y = score(b);
@@ -116,6 +116,8 @@ export type BulkRow = {
   zip: string | null;
   market: ApartmentMarket | null;
   percent: number | null;
+  /** Percent when the locator escorts; null = not given (same as sending). */
+  escortPercent: number | null;
   flat: number | null;
   bonus: number | null;
   notes: string | null;
@@ -142,6 +144,10 @@ export type BulkRow = {
   acceptsEviction: boolean | null;
   acceptsLowCredit: boolean | null;
   incomeRestricted: boolean | null;
+  acceptsFelony: boolean | null;
+  acceptsMisdemeanor: boolean | null;
+  acceptsForeclosure: boolean | null;
+  acceptsBankruptcy: boolean | null;
   /** Things the person loading the list should look at; the row is still usable. */
   warnings: string[];
 };
@@ -163,6 +169,12 @@ const HEADER_ALIASES: Record<string, keyof Omit<BulkRow, "line" | "warnings" | "
   "past eviction ok": "acceptsEviction", "eviction ok": "acceptsEviction", eviction: "acceptsEviction", evictions: "acceptsEviction",
   "low credit ok": "acceptsLowCredit", "low credit": "acceptsLowCredit", "bad credit": "acceptsLowCredit",
   "income restricted": "incomeRestricted", "low income": "incomeRestricted", "tax credit": "incomeRestricted",
+  "escort %": "escortPercent", escort: "escortPercent", "escort commission": "escortPercent", "escort percent": "escortPercent",
+  "send %": "percent", send: "percent", "send commission": "percent",
+  "felony ok": "acceptsFelony", felony: "acceptsFelony", felonies: "acceptsFelony",
+  "misdemeanor ok": "acceptsMisdemeanor", misdemeanor: "acceptsMisdemeanor", misdemeanors: "acceptsMisdemeanor",
+  "foreclosure ok": "acceptsForeclosure", foreclosure: "acceptsForeclosure",
+  "bankruptcy ok": "acceptsBankruptcy", bankruptcy: "acceptsBankruptcy",
   percent: "percent", "%": "percent", commission: "percent", "commission %": "percent", "commission percent": "percent", "locator fee": "percent", fee: "percent",
   flat: "flat", "flat fee": "flat", "flat commission": "flat",
   bonus: "bonus", "agent bonus": "bonus", "locator bonus": "bonus",
@@ -238,7 +250,7 @@ function coordinate(value: string, limit: number): string | null {
 /** A whole market's complexes fit in one load (the team's sheet lists every complex, paying or not). */
 export const BULK_MAX_ROWS = 10_000;
 
-export type PayOnFile = { percent: number | null; flat: number | null; bonus: number | null };
+export type PayOnFile = { percent: number | null; flat: number | null; bonus: number | null; escortPercent?: number | null };
 export type PayChange = { kind: "none" } | { kind: "set"; pay: PayOnFile } | { kind: "clear" };
 
 /**
@@ -246,18 +258,19 @@ export type PayChange = { kind: "none" } | { kind: "set"; pay: PayOnFile } | { k
  * nothing, unless the load is the sheet (clearBlank) and the cell is truly empty: then the community no longer
  * pays. A cell that could not be read never clears anything.
  */
-export function payChange(onFile: PayOnFile | null, row: Pick<BulkRow, "percent" | "flat" | "bonus" | "payUnreadable"> & { paysLocators?: BulkRow["paysLocators"] }, options: { clearBlank?: boolean } = {}): PayChange {
+export function payChange(onFile: PayOnFile | null, row: Pick<BulkRow, "percent" | "flat" | "bonus" | "payUnreadable"> & { paysLocators?: BulkRow["paysLocators"]; escortPercent?: number | null }, options: { clearBlank?: boolean } = {}): PayChange {
+  const rowEscort = row.escortPercent ?? null;
   // "Pays locators? No" is the community's own answer: whatever was on file is gone, whatever else the row says.
   if (row.paysLocators === "no") {
-    const had = onFile !== null && (onFile.percent !== null || onFile.flat !== null || onFile.bonus !== null);
+    const had = onFile !== null && (onFile.percent !== null || onFile.flat !== null || onFile.bonus !== null || (onFile.escortPercent ?? null) !== null);
     return had ? { kind: "clear" } : { kind: "none" };
   }
-  const hasPay = row.percent !== null || row.flat !== null;
+  const hasPay = row.percent !== null || row.flat !== null || rowEscort !== null;
   if (hasPay) {
-    const same = onFile !== null && onFile.percent === row.percent && onFile.flat === row.flat && (onFile.bonus ?? null) === (row.bonus ?? null);
-    return same ? { kind: "none" } : { kind: "set", pay: { percent: row.percent, flat: row.flat, bonus: row.bonus } };
+    const same = onFile !== null && onFile.percent === row.percent && onFile.flat === row.flat && (onFile.bonus ?? null) === (row.bonus ?? null) && (onFile.escortPercent ?? null) === rowEscort;
+    return same ? { kind: "none" } : { kind: "set", pay: { percent: row.percent, flat: row.flat, bonus: row.bonus, escortPercent: rowEscort } };
   }
-  const hadPay = onFile !== null && (onFile.percent !== null || onFile.flat !== null || onFile.bonus !== null);
+  const hadPay = onFile !== null && (onFile.percent !== null || onFile.flat !== null || onFile.bonus !== null || (onFile.escortPercent ?? null) !== null);
   if (options.clearBlank && hadPay && !row.payUnreadable && row.bonus === null) return { kind: "clear" };
   return { kind: "none" };
 }
@@ -287,6 +300,8 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
     const warnings: string[] = [];
     const pay = parsePay(get("percent"));
     if (pay.warning) warnings.push(pay.warning);
+    const escort = parsePay(get("escortPercent"));
+    if (get("escortPercent") && escort.percent === null) warnings.push(`Could not read "${get("escortPercent")}" as an escort percent`);
     const flatCell = get("flat") ? dollars(get("flat")) : null;
     // "$200" or "200" is money; "1 month free look and lease" is a special in words, not a $1 bonus.
     const bonusPlain = /^\s*\$?\s*[\d,]+(\.\d+)?\s*$/.test(get("bonus"));
@@ -323,6 +338,7 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
       zip: (get("zip").match(/\d{5}(?:-\d{4})?/)?.[0]) ?? null,
       market,
       percent,
+      escortPercent: escort.percent,
       flat,
       bonus,
       notes: [get("notes"), bonusWords ? `Bonus / special: ${bonusWords}` : ""].filter(Boolean).join("\n").slice(0, 2000) || null,
@@ -339,6 +355,10 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
       acceptsEviction: yesNo(get("acceptsEviction")),
       acceptsLowCredit: yesNo(get("acceptsLowCredit")),
       incomeRestricted: yesNo(get("incomeRestricted")),
+      acceptsFelony: yesNo(get("acceptsFelony")),
+      acceptsMisdemeanor: yesNo(get("acceptsMisdemeanor")),
+      acceptsForeclosure: yesNo(get("acceptsForeclosure")),
+      acceptsBankruptcy: yesNo(get("acceptsBankruptcy")),
       paysLocators,
       confirmedOn,
       confirmedBy: get("confirmedBy").slice(0, 190) || null,

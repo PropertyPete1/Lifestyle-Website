@@ -113,6 +113,10 @@ const filtersInput = z.object({
   maxRent: z.number().int().min(200).max(20000).nullish(),
   brokenLease: z.boolean().optional(),
   eviction: z.boolean().optional(),
+  felony: z.boolean().optional(),
+  misdemeanor: z.boolean().optional(),
+  foreclosure: z.boolean().optional(),
+  bankruptcy: z.boolean().optional(),
   lowCredit: z.boolean().optional(),
   incomeRestricted: z.boolean().optional(),
 });
@@ -144,11 +148,12 @@ async function attribution(db: Db, req: Parameters<typeof isLiveDealSession>[0],
   return { agent: null, via: "page" as const, leadFormId: null, clientListId: null, list: null };
 }
 
-const SECOND_CHANCE_LABELS = { brokenLease: "broken lease", eviction: "eviction", lowCredit: "low credit", incomeRestricted: "income-restricted housing" } as const;
+const SECOND_CHANCE_LABELS = { brokenLease: "broken lease", eviction: "eviction", felony: "felony", misdemeanor: "misdemeanor", foreclosure: "foreclosure", bankruptcy: "bankruptcy", lowCredit: "low credit", incomeRestricted: "income-restricted housing" } as const;
 
 const commissionInput = z.object({
   handle: handleInput,
   percent: z.number().int().min(1).max(300).nullable(),
+  escortPercent: z.number().int().min(1).max(300).nullable().default(null),
   flat: z.number().int().min(1).max(50000).nullable(),
   bonus: z.number().int().min(1).max(50000).nullable(),
   basis: z.enum(["market_rent", "net_effective", "flat", "unknown"]).default("unknown"),
@@ -172,6 +177,10 @@ const communityInput = z.object({
   acceptsEviction: z.boolean().default(false),
   acceptsLowCredit: z.boolean().default(false),
   incomeRestricted: z.boolean().default(false),
+  acceptsFelony: z.boolean().default(false),
+  acceptsMisdemeanor: z.boolean().default(false),
+  acceptsForeclosure: z.boolean().default(false),
+  acceptsBankruptcy: z.boolean().default(false),
   secondChanceNotes: z.string().trim().max(2000).nullish(),
   leasingContactName: z.string().trim().max(190).nullish(),
   leasingContactEmail: z.string().trim().email().max(320).nullish(),
@@ -251,7 +260,7 @@ export const apartmentsRouter = router({
     beds: z.string().trim().max(20).optional(),
     areas: z.string().trim().max(255).optional(),
     message: z.string().trim().max(2000).optional(),
-    needs: z.array(z.enum(["brokenLease", "eviction", "lowCredit", "incomeRestricted"])).max(4).default([]),
+    needs: z.array(z.enum(["brokenLease", "eviction", "felony", "misdemeanor", "foreclosure", "bankruptcy", "lowCredit", "incomeRestricted"])).max(8).default([]),
     answers: z.record(z.string().max(60), z.string().max(500)).optional(),
     consent: z.literal(true),
     /** Left empty by people; filled by bots. */
@@ -342,12 +351,13 @@ export const apartmentsRouter = router({
       await requireLocator(ctx.req);
       const db = await requireDb();
       const all = await db.select().from(apartmentCommunities).orderBy(asc(apartmentCommunities.name));
-      const rows = (input?.include ?? "paying") === "all" ? all : all.filter((row) => row.status !== "paused" && (row.commissionPercent !== null || row.commissionFlat !== null));
+      const hasPay = (row: ApartmentCommunity) => row.commissionPercent !== null || row.commissionEscortPercent !== null || row.commissionFlat !== null;
+      const rows = (input?.include ?? "paying") === "all" ? all : all.filter((row) => row.status !== "paused" && hasPay(row));
       const extras = await extrasFor(db, rows.map((row) => row.id));
       const apartments = rows
         .map((row) => toLocatorApartment(row, { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) }))
         .filter((apartment) => matchesFilters(apartment, input?.filters ?? {}));
-      return { apartments: (input?.sort ?? "pay") === "pay" ? sortByPay(apartments) : apartments, total: all.length, withoutPay: all.filter((row) => row.commissionPercent === null && row.commissionFlat === null).length };
+      return { apartments: (input?.sort ?? "pay") === "pay" ? sortByPay(apartments) : apartments, total: all.length, withoutPay: all.filter((row) => !hasPay(row)).length };
     }),
 
     /** One community's pay, changed by a locator. Every change is kept in the history with who made it. */
@@ -360,11 +370,11 @@ export const apartmentsRouter = router({
       const now = new Date();
       await db.transaction(async (tx) => {
         await tx.update(apartmentCommunities).set({
-          commissionPercent: input.percent, commissionFlat: input.flat, commissionBonus: input.bonus, commissionBasis: input.basis,
-          commissionNotes: input.notes, commissionConfirmed: input.confirmed, commissionSetByTeamId: agent.teamId, commissionSetByName: agent.name, commissionSetAt: now,
+          commissionPercent: input.percent, commissionEscortPercent: input.escortPercent, commissionFlat: input.flat, commissionBonus: input.bonus, commissionBasis: input.basis,
+          commissionNotes: input.notes, commissionConfirmed: input.confirmed, commissionConfirmedOn: input.confirmed ? now.toISOString().slice(0, 10) : null, commissionSetByTeamId: agent.teamId, commissionSetByName: agent.name, commissionSetAt: now,
         }).where(eq(apartmentCommunities.id, row.id));
         await tx.insert(apartmentCommissionHistory).values({
-          communityId: row.id, commissionPercent: input.percent, commissionFlat: input.flat, commissionBonus: input.bonus, commissionBasis: input.basis,
+          communityId: row.id, commissionPercent: input.percent, commissionEscortPercent: input.escortPercent, commissionFlat: input.flat, commissionBonus: input.bonus, commissionBasis: input.basis,
           commissionNotes: input.notes, confirmed: input.confirmed, setByTeamId: agent.teamId, setByName: agent.name, via: "edit",
         });
       });
@@ -379,7 +389,7 @@ export const apartmentsRouter = router({
       const [row] = await db.select({ id: apartmentCommunities.id }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
       if (!row) throw new TRPCError({ code: "NOT_FOUND" });
       const rows = await db.select().from(apartmentCommissionHistory).where(eq(apartmentCommissionHistory.communityId, row.id)).orderBy(desc(apartmentCommissionHistory.createdAt)).limit(50);
-      return rows.map((entry) => ({ percent: entry.commissionPercent, flat: entry.commissionFlat, bonus: entry.commissionBonus, basis: entry.commissionBasis, notes: entry.commissionNotes, confirmed: entry.confirmed, setByName: entry.setByName, via: entry.via, at: entry.createdAt.toISOString() }));
+      return rows.map((entry) => ({ percent: entry.commissionPercent, escortPercent: entry.commissionEscortPercent, flat: entry.commissionFlat, bonus: entry.commissionBonus, basis: entry.commissionBasis, notes: entry.commissionNotes, confirmed: entry.confirmed, setByName: entry.setByName, via: entry.via, at: entry.createdAt.toISOString() }));
     }),
 
     /** Step one of the bulk load: read the pasted sheet and show what would happen. Changes nothing. */
@@ -415,6 +425,7 @@ export const apartmentsRouter = router({
         name: input.name, managementCompany: input.managementCompany ?? null, address: input.address, city: input.city, zip: input.zip ?? null,
         market: isMarket(input.market) ? input.market : marketForCity(input.city) ?? input.market, areaLabel: input.areaLabel ?? null, websiteUrl: input.websiteUrl ?? null, phone: input.phone ?? null,
         specials: input.specials ?? null, acceptsBrokenLease: input.acceptsBrokenLease, acceptsEviction: input.acceptsEviction, acceptsLowCredit: input.acceptsLowCredit, incomeRestricted: input.incomeRestricted,
+        acceptsFelony: input.acceptsFelony, acceptsMisdemeanor: input.acceptsMisdemeanor, acceptsForeclosure: input.acceptsForeclosure, acceptsBankruptcy: input.acceptsBankruptcy,
         secondChanceNotes: input.secondChanceNotes ?? null, leasingContactName: input.leasingContactName ?? null, leasingContactEmail: input.leasingContactEmail?.toLowerCase() ?? null, leasingContactPhone: input.leasingContactPhone ?? null,
         status: input.status,
       };

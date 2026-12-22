@@ -39,6 +39,8 @@ export const APARTMENTS_COPY = {
   loadFailed: "Apartments didn't load. Refresh the page, or tell us what you need and we'll send options.",
   count: (n: number) => (n === 1 ? "1 apartment community" : `${n.toLocaleString("en-US")} apartment communities`),
   more: (n: number) => `Show more (${n.toLocaleString("en-US")} left)`,
+  love: "Love it",
+  loved: "Loved",
   details: "See details",
   ask: "Ask about this",
   askAbout: "Ask about",

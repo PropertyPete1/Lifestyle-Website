@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
-import { Building2, LocateFixed, MapPin, Menu, SlidersHorizontal, X } from "lucide-react";
+import { Building2, Heart, LocateFixed, MapPin, Menu, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MapView } from "@/components/Map";
+import { Sheet } from "@/components/apartments/Sheet";
 import { trpc } from "@/lib/trpc";
 import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, matchesFilters, type ApartmentFilters, type ApartmentMarket, type PublicApartment } from "@shared/apartments";
 import { APARTMENTS_COPY, bedsLabel, distanceMiles, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
@@ -58,12 +59,13 @@ function Photo({ apartment, className }: { apartment: PublicApartment; className
   return <img src={photo.url} alt={photo.caption ?? `${apartment.title} photo`} loading="lazy" decoding="async" onError={() => setFailed(true)} className={`${className} object-cover`} />;
 }
 
-function Card({ apartment, miles, onOpen, onAsk }: { apartment: PublicApartment; miles: number | null; onOpen: () => void; onAsk: () => void }) {
+function Card({ apartment, miles, onOpen, onAsk, loved, onLove }: { apartment: PublicApartment; miles: number | null; onOpen: () => void; onAsk: () => void; loved?: boolean; onLove?: (loved: boolean) => void }) {
   const chips = secondChanceChips(apartment.secondChance);
-  return <article className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-sm" data-apartment-card={apartment.handle}>
+  return <article className="relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-sm" data-apartment-card={apartment.handle}>
     <button type="button" onClick={onOpen} className="block text-left" aria-label={`${APARTMENTS_COPY.details}: ${apartment.title}`}>
       <Photo apartment={apartment} className="aspect-[4/3] w-full" />
     </button>
+    {onLove && <button type="button" aria-pressed={Boolean(loved)} onClick={() => onLove(!loved)} data-apartment-love={loved ? "on" : "off"} className={`absolute right-3 top-3 inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 text-sm font-semibold shadow ${loved ? "bg-gold text-primary-foreground" : "bg-card text-foreground"}`}><Heart className={`h-4 w-4 ${loved ? "fill-current" : ""}`} />{loved ? APARTMENTS_COPY.loved : APARTMENTS_COPY.love}</button>}
     <div className="flex min-w-0 flex-1 flex-col p-4">
       {apartment.specials && <p className="mb-2 inline-flex max-w-full self-start rounded-full bg-gold/10 px-3 py-1 text-xs font-semibold text-gold" data-apartment-special="true">{apartment.specials}</p>}
       <h3 className="break-words font-serif text-xl font-semibold leading-tight text-foreground">{apartment.title}</h3>
@@ -77,24 +79,6 @@ function Card({ apartment, miles, onOpen, onAsk }: { apartment: PublicApartment;
       </div>
     </div>
   </article>;
-}
-
-function Sheet({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
-  useEffect(() => {
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", close);
-    document.body.style.overflow = "hidden";
-    return () => { window.removeEventListener("keydown", close); document.body.style.overflow = ""; };
-  }, [onClose]);
-  return <div className="fixed inset-0 z-[95] flex items-end bg-black/70 sm:items-center sm:justify-center sm:p-4" onClick={onClose}>
-    <section role="dialog" aria-modal="true" aria-label={title} onClick={(event) => event.stopPropagation()} className={`deals-light flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-background sm:rounded-2xl ${wide ? "sm:max-w-3xl" : "sm:max-w-lg"}`}>
-      <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
-        <h2 className="min-w-0 break-words font-serif text-xl font-semibold text-foreground">{title}</h2>
-        <button type="button" onClick={onClose} aria-label={APARTMENTS_COPY.close} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary"><X className="h-5 w-5" /></button>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
-    </section>
-  </div>;
 }
 
 function DetailSheet({ handle, list, fallback, onClose, onAsk }: { handle: string; list?: string; fallback: PublicApartment; onClose: () => void; onAsk: () => void }) {
@@ -249,6 +233,10 @@ export default function Apartments() {
     );
   };
   const setNeed = (key: SecondChanceKey) => setFilters((current) => ({ ...current, [key]: !current[key] }));
+  const [loved, setLoved] = useState<string[] | null>(null);
+  const lovedNow = loved ?? list?.loved ?? [];
+  const love = trpc.apartments.love.useMutation({ onSuccess: (result) => setLoved(result.loved), onError: (error) => toast.error(error.message) });
+  const onLove = list && params.list ? (handle: string, value: boolean) => { setLoved(value ? [...lovedNow.filter((item) => item !== handle), handle] : lovedNow.filter((item) => item !== handle)); love.mutate({ list: params.list!, handle, loved: value }); } : null;
   const openApartment = byHandle(open);
   const consentText = query.data?.consentText ?? "";
 
@@ -312,7 +300,7 @@ export default function Apartments() {
 
       {view === "list" && matches.length > 0 && <>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" data-apartments-grid="true">
-          {matches.slice(0, shown).map(({ apartment, miles }) => <Card key={apartment.handle} apartment={apartment} miles={miles} onOpen={() => setOpen(apartment.handle)} onAsk={() => setAsking({ handle: apartment.handle })} />)}
+          {matches.slice(0, shown).map(({ apartment, miles }) => <Card key={apartment.handle} apartment={apartment} miles={miles} onOpen={() => setOpen(apartment.handle)} onAsk={() => setAsking({ handle: apartment.handle })} loved={lovedNow.includes(apartment.handle)} onLove={onLove ? (value) => onLove(apartment.handle, value) : undefined} />)}
         </div>
         {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8 text-base" onClick={() => setShown((current) => current + PAGE)}>{APARTMENTS_COPY.more(matches.length - shown)}</Button></div>}
       </>}

@@ -76,6 +76,14 @@ export function parseSheetDate(value: string): string | null {
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
+/** A Yes / No cell; anything else, including blank, is "not asked". */
+export function yesNo(value: string): boolean | null {
+  const text = value.trim().toLowerCase();
+  if (/^(y|yes|true|ok)$/.test(text)) return true;
+  if (/^(n|no|false)$/.test(text)) return false;
+  return null;
+}
+
 export function parsePaysLocators(value: string): BulkRow["paysLocators"] {
   const text = value.trim().toLowerCase();
   if (/^(y|yes|pays|true)$/.test(text)) return "yes";
@@ -129,6 +137,11 @@ export type BulkRow = {
   confirmedBy: string | null;
   /** The sheet's Complex ID. */
   sourceKey: string | null;
+  /** The sheet's four second-chance columns: true = Yes, false = No, null = not asked. */
+  acceptsBrokenLease: boolean | null;
+  acceptsEviction: boolean | null;
+  acceptsLowCredit: boolean | null;
+  incomeRestricted: boolean | null;
   /** Things the person loading the list should look at; the row is still usable. */
   warnings: string[];
 };
@@ -146,6 +159,10 @@ const HEADER_ALIASES: Record<string, keyof Omit<BulkRow, "line" | "warnings" | "
   "complex id": "sourceKey", id: "sourceKey", "community id": "sourceKey",
   "contact phone / email": "contactMixed", "contact phone or email": "contactMixed", "contact info": "contactMixed",
   "bonus / special": "bonus",
+  "broken lease ok": "acceptsBrokenLease", "broken lease": "acceptsBrokenLease", "broken leases": "acceptsBrokenLease",
+  "past eviction ok": "acceptsEviction", "eviction ok": "acceptsEviction", eviction: "acceptsEviction", evictions: "acceptsEviction",
+  "low credit ok": "acceptsLowCredit", "low credit": "acceptsLowCredit", "bad credit": "acceptsLowCredit",
+  "income restricted": "incomeRestricted", "low income": "incomeRestricted", "tax credit": "incomeRestricted",
   percent: "percent", "%": "percent", commission: "percent", "commission %": "percent", "commission percent": "percent", "locator fee": "percent", fee: "percent",
   flat: "flat", "flat fee": "flat", "flat commission": "flat",
   bonus: "bonus", "agent bonus": "bonus", "locator bonus": "bonus",
@@ -272,7 +289,8 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
     if (pay.warning) warnings.push(pay.warning);
     const flatCell = get("flat") ? dollars(get("flat")) : null;
     // "$200" or "200" is money; "1 month free look and lease" is a special in words, not a $1 bonus.
-    const bonusCell = get("bonus") && (/\$/.test(get("bonus")) || /^\s*[\d,]+(\.\d+)?\s*$/.test(get("bonus"))) ? dollars(get("bonus")) : null;
+    const bonusPlain = /^\s*\$?\s*[\d,]+(\.\d+)?\s*$/.test(get("bonus"));
+    const bonusCell = get("bonus") && (/\$/.test(get("bonus")) || bonusPlain) ? dollars(get("bonus")) : null;
     if (get("flat") && flatCell === null) warnings.push(`Could not read "${get("flat")}" as a flat fee`);
     const city = get("city") || null;
     const marketCell = get("market").toLowerCase().replace(/\s+/g, "-");
@@ -292,7 +310,8 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
     const flat = flatCell ?? pay.flat;
     const bonus = bonusCell ?? pay.bonus;
     // A bonus cell with no dollar amount is a special in words ("1 month free look and lease"): kept in the notes.
-    const bonusWords = get("bonus") && bonusCell === null ? get("bonus") : "";
+    // "$250 bonus on 12+ month leases" keeps its $250 and its condition: the whole cell goes in the notes too.
+    const bonusWords = get("bonus") && !bonusPlain ? get("bonus") : "";
     const email = get("contactEmail") || mixedEmail;
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) warnings.push(`"${email}" does not look like an email`);
     const website = get("websiteUrl");
@@ -316,6 +335,10 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
       lat: coordinate(get("lat"), 90),
       lng: coordinate(get("lng"), 180),
       payUnreadable: Boolean(pay.warning && pay.percent === null && pay.flat === null) || Boolean(get("flat") && flatCell === null),
+      acceptsBrokenLease: yesNo(get("acceptsBrokenLease")),
+      acceptsEviction: yesNo(get("acceptsEviction")),
+      acceptsLowCredit: yesNo(get("acceptsLowCredit")),
+      incomeRestricted: yesNo(get("incomeRestricted")),
       paysLocators,
       confirmedOn,
       confirmedBy: get("confirmedBy").slice(0, 190) || null,

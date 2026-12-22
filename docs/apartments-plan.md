@@ -125,6 +125,23 @@ Deploying needs Peter's yes (Manus is used for deploy only).
   what Peter and Trey said later, the later word wins: it says show only
   complexes marked Yes; Trey at 7:08 PM said show them all.
 
+- Dec 21 2026, 7:21 PM, Peter said "Sure" to adding second-chance columns
+  to Trey's sheet (the rest of that message was cut off: "Sure maximum is",
+  asked what it was). He connected the Google Sheets connector. Done 7:33 PM:
+  four yellow Yes/No columns after Notes on the Commissions tab (Broken
+  lease OK?, Past eviction OK?, Low credit OK?, Income-restricted?), a line
+  about them on the How to use tab, checked: filter, Map links, Complex IDs
+  and the progress counts all intact. The site's parser reads them. The Map
+  column's link holds each complex's coordinates (…query=lat,lng): the
+  daily sheet task should send them as lat / lng columns.
+- Dec 21 2026, 7:27 PM, Peter asked again for a look inside Smart "as
+  reference", not to copy. Answer: still not going in (their terms name
+  automated agents). Offered instead: he screenshots the two or three
+  screens he likes and sends them; used only to understand what goes in
+  each box and in what order, built in our look. His example, the move-in
+  special shown in a box on the card ("10 weeks free"), is already on every
+  card.
+
 ## Feature checklist (locator tools as a category)
 
 From Peter's own description plus what locator software publicly advertises:

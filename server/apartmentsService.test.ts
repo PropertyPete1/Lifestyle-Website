@@ -297,7 +297,7 @@ describe("the team's commission sheet, exactly as it is laid out", () => {
       "San Antonio / New Braunfels,200 Patterson,Call back,,,,,,,,,,,,,,Open map,w172351050",
       "San Antonio / New Braunfels,Ables Place,No,,,,,,12/20/2026,Trey Guess,,3618 Broadway,San Antonio,78209,,,Open map,n7067026118",
       "Austin,Elm Row,Yes,,$750,1 month free look and lease,,512-555-0199,2026-12-19,Trey Guess,,1 Elm St,Austin,78701,,,Open map,w1",
-      "DFW,Pine Court,Yes,125%,,,,,,,,9 Pine Ct,Plano,75024,,,Open map,w2",
+      "DFW,Pine Court,Yes,125%,,$250 bonus on 12+ month leases,,,,,,9 Pine Ct,Plano,75024,,,Open map,w2",
       "San Antonio / New Braunfels,River Mill,Yes,75%,,,,,,,,1 Mill St,New Braunfels,78130,,,Open map,w3",
     ));
     expect(parsed.errors).toEqual([]);
@@ -306,7 +306,7 @@ describe("the team's commission sheet, exactly as it is laid out", () => {
     expect(patterson).toMatchObject({ name: "200 Patterson", market: "san-antonio", paysLocators: "call_back", percent: null, city: null, sourceKey: "w172351050", warnings: [] });
     expect(ables).toMatchObject({ paysLocators: "no", confirmedOn: "2026-12-20", percent: null });
     expect(elm).toMatchObject({ market: "austin", flat: 750, bonus: null, notes: "Bonus / special: 1 month free look and lease", contactPhone: "512-555-0199", contactEmail: null, confirmedOn: "2026-12-19", warnings: [] });
-    expect(pine).toMatchObject({ market: "dfw", percent: 125, confirmedOn: null });
+    expect(pine).toMatchObject({ market: "dfw", percent: 125, bonus: 250, notes: "Bonus / special: $250 bonus on 12+ month leases", confirmedOn: null });
     expect(mill).toMatchObject({ market: "new-braunfels", percent: 75 });
   });
 
@@ -375,5 +375,14 @@ describe("client lists", () => {
     expect(listTextMessage({ clientName: " ", locatorFirstName: "Trey", url: "u", count: 1 })).toContain("Hi there, it's Trey with Lifestyle Design Realty. I picked an apartment for you.");
     expect(text).not.toMatch(/commission|%|\$/i);
     expect(listPath("abc")).toBe("/apartments?list=abc");
+  });
+});
+
+describe("the sheet's second-chance columns", () => {
+  it("reads Yes, No and blank from the four columns as the sheet names them", () => {
+    const header = "Metro,Complex,Pays locators?,Commission %,Flat fee $,Bonus / special,Contact name,Contact phone / email,Date confirmed,Confirmed by,Notes,Broken lease OK?,Past eviction OK?,Low credit OK?,Income-restricted?,Address,City,ZIP,Office phone,Website,Map,Complex ID";
+    const parsed = parseBulkCommissions([header, "Austin,Elm Row,Yes,1,,,,,,,,Yes,No,,Yes,1 Elm St,Austin,78701,,,Open map,w1", "Austin,Oak,,,,,,,,,,,,,,2 Oak St,Austin,78701,,,Open map,w2"].join("\n"));
+    expect(parsed.rows[0]).toMatchObject({ acceptsBrokenLease: true, acceptsEviction: false, acceptsLowCredit: null, incomeRestricted: true, address: "1 Elm St", city: "Austin", sourceKey: "w1", percent: 100 });
+    expect(parsed.rows[1]).toMatchObject({ acceptsBrokenLease: null, acceptsEviction: null, acceptsLowCredit: null, incomeRestricted: null, sourceKey: "w2" });
   });
 });

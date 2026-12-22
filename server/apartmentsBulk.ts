@@ -79,6 +79,10 @@ export async function commitBulkCommissions(db: Db, input: BulkCommitInput): Pro
     ...(row.managementCompany ? { managementCompany: row.managementCompany } : {}),
     ...(row.lat && row.lng ? { lat: row.lat, lng: row.lng } : {}),
     ...(row.sourceKey ? { sourceKey: row.sourceKey } : {}),
+    ...(row.acceptsBrokenLease !== null ? { acceptsBrokenLease: row.acceptsBrokenLease } : {}),
+    ...(row.acceptsEviction !== null ? { acceptsEviction: row.acceptsEviction } : {}),
+    ...(row.acceptsLowCredit !== null ? { acceptsLowCredit: row.acceptsLowCredit } : {}),
+    ...(row.incomeRestricted !== null ? { incomeRestricted: row.incomeRestricted } : {}),
     ...(input.via === "sheet" ? { paysLocators: row.paysLocators, commissionConfirmedOn: row.confirmedOn } : {}),
   });
   // On the sheet, pay is confirmed when Trey dated it; "Confirmed by" names who.

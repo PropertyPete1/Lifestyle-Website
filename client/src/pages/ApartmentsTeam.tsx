@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { Check, Copy, Heart, MessageSquare, Pencil, Plus, Truck, TriangleAlert, UserCheck } from "lucide-react";
@@ -168,6 +168,32 @@ function fromApartment(apartment: LocatorApartment): CommunityForm {
   return { handle: apartment.handle, name: apartment.named.name, managementCompany: apartment.named.managementCompany ?? "", address: apartment.named.address, city: apartment.city, zip: apartment.named.zip ?? "", market: (APARTMENT_MARKETS as readonly string[]).includes(apartment.market) ? apartment.market as ApartmentMarket : "san-antonio", areaLabel: apartment.areaLabel ?? "", websiteUrl: apartment.named.websiteUrl ?? "", phone: apartment.named.phone ?? "", specials: apartment.specials ?? "", acceptsBrokenLease: apartment.secondChance.brokenLease, acceptsEviction: apartment.secondChance.eviction, acceptsLowCredit: apartment.secondChance.lowCredit, incomeRestricted: apartment.secondChance.incomeRestricted, acceptsFelony: apartment.secondChance.felony, acceptsMisdemeanor: apartment.secondChance.misdemeanor, acceptsForeclosure: apartment.secondChance.foreclosure, acceptsBankruptcy: apartment.secondChance.bankruptcy, secondChanceNotes: apartment.secondChanceNotes ?? "", leasingContactName: apartment.leasingContact.name ?? "", leasingContactEmail: apartment.leasingContact.email ?? "", leasingContactPhone: apartment.leasingContact.phone ?? "", status: apartment.status };
 }
 
+/**
+ * "Refresh from website" on a saved community: reads the community's own public site for floor plans, photos and the
+ * current special. It runs in the background and this asks how it went every few seconds. Pay and contacts are never touched.
+ */
+function WebsiteRefresh({ handle, savedWebsite, onDone }: { handle: string; savedWebsite: string; onDone: () => void }) {
+  const [asked, setAsked] = useState(false);
+  const status = trpc.apartments.locator.refreshStatus.useQuery({ handle }, { refetchInterval: (query) => (asked && (query.state.data?.running ?? true) ? 3000 : false), staleTime: 0 });
+  const start = trpc.apartments.locator.refreshFromWebsite.useMutation({ onSuccess: () => { setAsked(true); void status.refetch(); }, onError: (error) => toast.error(error.message) });
+  const running = start.isPending || (asked && (status.data?.running ?? true));
+  const result = asked && !running ? status.data?.result ?? null : null;
+  const finished = Boolean(result?.ok);
+  useEffect(() => { if (finished) onDone(); /* the list behind the sheet picks up the new rent range and special */ // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finished]);
+  return <div className="rounded-xl border border-border p-3" data-website-refresh={running ? "running" : result ? (result.ok ? "done" : "failed") : "idle"}>
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0 text-sm"><p className="font-semibold text-foreground">Photos, floor plans and special</p><p className="text-xs text-muted-foreground">{status.data?.lastReadAt ? `Last read from their website ${shortDate(status.data.lastReadAt)}.` : "Not read from their website yet."}</p></div>
+      <Button type="button" variant="outline" className="min-h-11 shrink-0" disabled={running || !savedWebsite} onClick={() => { setAsked(false); start.mutate({ handle }); }}>{running ? "Reading…" : "Refresh from website"}</Button>
+    </div>
+    {!savedWebsite && <p className="mt-2 text-xs text-muted-foreground">Add the website and save first.</p>}
+    {running && <p className="mt-2 text-xs text-muted-foreground">Reading their site. This takes about a minute; you can close this and come back.</p>}
+    {result?.ok && <p className="mt-2 text-sm text-foreground" data-refresh-result="ok">Read {result.pages} page{result.pages === 1 ? "" : "s"}: {result.floorplans} floor plan{result.floorplans === 1 ? "" : "s"}, {result.photosAdded} new photo{result.photosAdded === 1 ? "" : "s"}{result.special ? (result.specialChanged ? `, special now "${result.special}"` : ", special unchanged") : ", no special stated"}.</p>}
+    {result && !result.ok && <p className="mt-2 text-sm text-destructive" data-refresh-result="failed">{result.message}</p>}
+    <p className="mt-2 text-[11px] text-muted-foreground">Only use this for communities we work with. Their photos are theirs; if an office asks us to take them down, pause the community and tell Peter.</p>
+  </div>;
+}
+
 function CommunitySheet({ initial, onClose, onSaved }: { initial: CommunityForm; onClose: () => void; onSaved: () => void }) {
   const [form, setForm] = useState(initial);
   const save = trpc.apartments.locator.saveCommunity.useMutation({ onSuccess: () => { toast.success("Saved"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "Check the address, city and website, then try again.") });
@@ -190,6 +216,7 @@ function CommunitySheet({ initial, onClose, onSaved }: { initial: CommunityForm;
       {text("specials", "Move-in special", { placeholder: "6 weeks free" })}
       <div className="grid grid-cols-2 gap-3">{text("phone", "Office phone", { type: "tel" })}{text("websiteUrl", "Website")}</div>
       {text("managementCompany", "Management company")}
+      {initial.handle && <WebsiteRefresh handle={initial.handle} savedWebsite={initial.websiteUrl} onDone={onSaved} />}
       <fieldset className="rounded-xl border border-gold/50 p-3"><legend className="px-1 text-sm font-semibold text-foreground">Second chance</legend>
         <div className="grid grid-cols-2 gap-x-3">{flag("acceptsBrokenLease", "Broken lease OK")}{flag("acceptsEviction", "Past eviction OK")}{flag("acceptsFelony", "Felony OK")}{flag("acceptsMisdemeanor", "Misdemeanor OK")}{flag("acceptsForeclosure", "Foreclosure OK")}{flag("acceptsBankruptcy", "Bankruptcy OK")}{flag("acceptsLowCredit", "Low credit OK")}{flag("incomeRestricted", "Income-restricted")}</div>
         <textarea rows={2} maxLength={2000} placeholder="What they told you (team only)" value={form.secondChanceNotes} onChange={(event) => setForm({ ...form, secondChanceNotes: event.target.value })} className="mt-2 w-full rounded-md border border-input bg-card px-3 py-2 text-base" />

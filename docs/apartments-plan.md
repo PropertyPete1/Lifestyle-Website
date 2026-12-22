@@ -299,6 +299,89 @@ opens the guest card with that community filled in.
   preview ran 12 px wide (fixed), problems in the form builder now show
   above the Save button instead of a toast that sat on top of it.
 
+## Step 7 done (Dec 21 2026, night): website reader, sync write-up, ratings and map-data checks
+
+### Reading a community's own website
+
+- "Refresh from website" on a saved community's edit sheet. It reads the
+  community's own public site (home page plus at most three more: floor
+  plans, gallery, specials), takes floor plans (name, beds, baths, size,
+  rent, move-in date when stated), the current special in the site's own
+  words, and photos. It runs in the background and the sheet shows what it
+  found. Pay, contacts and second-chance answers are never touched.
+- Manners: our bot is named in the user agent, robots.txt is read first and
+  obeyed (a site that says no gets nothing taken; a broken robots file is
+  treated as no), one site at a time with a pause between pages, a
+  community is not re-read within 6 hours, two visits at most run at once.
+- Safety: https only, no logins or odd ports, every host name is resolved
+  and refused if it points at a private or loopback address, redirects are
+  followed by hand and only inside the same site, pages capped at 2 MB and
+  photos at 12 MB.
+- Photos: copied into our own storage and only ever served from there. The
+  whole picture is kept, never cropped; at least 800 x 450; no strips or
+  slivers; logos, icons, maps, floor plan drawings, staff photos and
+  thumbnails are left out; exterior first, then amenities, then interiors;
+  16 per community.
+- Not built the Builder Deals way on purpose: Deals has a hand-written
+  adapter and an approved image host list per builder (about 30 builders).
+  That does not stretch to thousands of apartment sites, so this is one
+  general reader with the safety checks above. It reuses the storage path
+  and the photo route; it does not run Deals' logo-hiding step.
+- Admin batch (`apartments.admin.refreshWebsites`, 5 at a time, 25 at most):
+  only communities marked "Pays locators? Yes" that have a website. Kept to
+  communities we have a referral relationship with on purpose.
+- Tested on made-up pages only. The workspace cannot reach outside sites,
+  so it has never read a real community site. Expect some sites to give
+  little (sites built entirely in scripts show nothing to a plain reader).
+- A point for Peter, not a lawyer's view: a community's photos belong to
+  the community or its photographer. Locators showing a community's own
+  marketing photos to send it renters is normal practice, but it is their
+  material. The sheet tells locators to use this only for communities we
+  work with and to pause one if its office asks. Worth one line in the
+  referral paperwork or an OK from the big management companies.
+
+### Daily sheet sync
+
+Written up in `docs/apartments-sheet-sync.md`. Not created. Needs the deploy
+yes, an import key made in admin, and a time of day.
+
+### Trey's ask: rank by Google rating (checked Dec 21 2026, not built)
+
+- The rating comes from Google's Places API. Looking a place up by name to
+  get its id is free and the id may be kept. The rating itself is in the
+  "Place Details Enterprise" price group: 1,000 calls a month free, then
+  $20 per 1,000 at the first tier.
+- One pass over 4,905 complexes is about $78 ((4,905 - 1,000) x $0.02).
+- The blocker is the rules, not the price: Google's Places policy says its
+  content must not be pre-fetched, cached or stored, with the place id as
+  the exception. Sorting 4,905 complexes by rating means holding all 4,905
+  ratings, which is exactly what that forbids. Any rating shown also needs
+  Google's logo credit.
+- What is allowed: show the live Google rating on the one community a
+  renter has open, fetched at that moment (one call per view, inside the
+  free 1,000 a month to start).
+- Recommendation: do not rank the list by Google rating. Rank by something
+  we own (pay for locators already; for renters: has a special, newest
+  price check, or a simple locator score Trey's team fills in) and, if Peter
+  wants it, show the live Google rating on the open community. Needs a
+  Google Maps key with billing and Peter's yes; nothing was built that calls
+  a paid API.
+
+### OpenStreetMap data (the 4,905 complexes)
+
+- The names, addresses and map points in Trey's sheet came from
+  OpenStreetMap, which is under the Open Database License (ODbL).
+- Credit: required wherever the public sees the data. Added to the renter
+  page footer: "Apartment locations © OpenStreetMap contributors, available
+  under the Open Database License", linked to their copyright page. It also
+  shows in the embedded search because the footer stays there.
+- Share-alike: applies to the OpenStreetMap part if we publish it changed
+  (corrected names, addresses, points). If someone asks, that part has to be
+  offered under the same license. Our own columns (pay, contacts, specials,
+  second-chance answers) are our data kept beside it and are not published;
+  pay never leaves the team. Low risk, but it is a real condition. Not a
+  lawyer's view.
+
 ## Build order
 
 1. Schema and migration: apartment communities, floor plans, photos,
@@ -327,3 +410,8 @@ opens the guest card with that community filled in.
   only when no send percent is on file). Right, or should escort at 100%+
   count too?
 - Does his Smart plan include their embeddable search for his own website?
+- Deploy the apartments branch (through Manus)? Nothing is live until then.
+- Daily sheet sync: yes, and what time? (docs/apartments-sheet-sync.md)
+- Google rating: skip ranking by it (their rules forbid storing ratings) and
+  show it live on the open community instead?
+- Photos from community websites: only for communities we work with. OK?

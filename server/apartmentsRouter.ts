@@ -33,6 +33,7 @@ import { ENV } from "./_core/env";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { commitBulkCommissions, planBulk } from "./apartmentsBulk";
 import { newImportKey } from "./apartmentsRoutes";
+import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { agentForLead, agentForTeamId, type DealsAgent } from "./dealsClientLinks";
@@ -471,6 +472,31 @@ export const apartmentsRouter = router({
       return toLocatorApartment(fresh);
     }),
 
+    /**
+     * "Refresh from website": reads the community's own public site for its floor plans, photos and current special.
+     * It runs in the background (it takes a minute); refreshStatus says how it went. Pay and contacts are never touched.
+     */
+    refreshFromWebsite: publicProcedure.input(z.object({ handle: handleInput })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select({ id: apartmentCommunities.id, websiteUrl: apartmentCommunities.websiteUrl }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+      if (!row.websiteUrl) throw new TRPCError({ code: "BAD_REQUEST", message: "Add the community's website and save first." });
+      const started = startRefresh(row.id);
+      if (!started.started && started.reason === "busy") throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Two other communities are being read right now. Try again in a minute." });
+      return { started: true as const };
+    }),
+
+    refreshStatus: publicProcedure.input(z.object({ handle: handleInput })).query(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select({ id: apartmentCommunities.id, lastSyncAt: apartmentCommunities.lastSyncAt }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+      return { ...refreshState(row.id), lastReadAt: row.lastSyncAt?.toISOString() ?? null };
+    }),
+
     /** The client type-ahead in the leasing tools. A locator finds their own Follow Up Boss contacts; a team lead finds anyone's. */
     searchClients: publicProcedure.input(z.object({ query: z.string().trim().max(80) })).query(async ({ input, ctx }) => {
       dealsPublicHeaders(ctx.res);
@@ -685,6 +711,9 @@ export const apartmentsRouter = router({
   }),
 
   admin: router({
+    /** Reads the websites of communities that pay locators, least recently read first. Small batches: it is one site at a time. */
+    refreshWebsites: adminProcedure.input(z.object({ limit: z.number().int().min(1).max(25).default(5) })).mutation(async ({ input }) => refreshPayingCommunities(input.limit)),
+
     settings: adminProcedure.query(async () => {
       const db = await requireDb();
       const leads = await db.select().from(apartmentTeamLeads).orderBy(asc(apartmentTeamLeads.name));

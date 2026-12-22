@@ -50,6 +50,7 @@ function ApartmentsFooter() {
   return <footer className="border-t border-border/60 px-5 py-10 text-center text-[11px] leading-relaxed text-muted-foreground">
     <p>{APARTMENTS_COPY.footer}</p>
     <p className="mt-2"><a className="underline" href={SITE.iabsUrl} target="_blank" rel="noreferrer">Information About Brokerage Services</a> · <a className="underline" href={SITE.cpnUrl} target="_blank" rel="noreferrer">Consumer Protection Notice</a></p>
+    <p className="mt-2" data-osm-credit="true">Apartment locations © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>, available under the Open Database License.</p>
   </footer>;
 }
 

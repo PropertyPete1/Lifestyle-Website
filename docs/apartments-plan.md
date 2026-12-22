@@ -91,6 +91,17 @@ Deploying needs Peter's yes (Manus is used for deploy only).
   Check the current price and rules before adding rating columns; until then
   renters' default order is photos first, then name.
 
+- Dec 21 2026, 7:13 PM, Peter: "the ones that are paying are the only ones
+  where the client can get her incentives, which is free movers or free
+  cleaning, but we just remember this for once we get everything built
+  because you're really not gonna figure out who's paying or not until you
+  get the commissions from Trey spreadsheet." So: client incentives (free
+  movers, free cleaning) only at complexes that pay. Build it after Trey's
+  commissions are loaded. Already in code: freeMovers flag at 100% and up,
+  locator-only. OPEN: does free cleaning use the same 100% cutoff, and is an
+  "incentive available" badge shown to renters (it tells them which
+  complexes pay) or only said by the locator?
+
 ## Feature checklist (locator tools as a category)
 
 From Peter's own description plus what locator software publicly advertises:

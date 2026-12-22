@@ -29,7 +29,7 @@ CREATE TABLE `apartment_commission_history` (
 	`confirmed` boolean NOT NULL DEFAULT false,
 	`set_by_team_id` int,
 	`set_by_name` varchar(190),
-	`via` enum('edit','bulk') NOT NULL DEFAULT 'edit',
+	`via` enum('edit','bulk','sheet') NOT NULL DEFAULT 'edit',
 	`created_at` timestamp NOT NULL DEFAULT (now()),
 	CONSTRAINT `apartment_commission_history_id` PRIMARY KEY(`id`)
 );
@@ -102,6 +102,17 @@ CREATE TABLE `apartment_floorplans` (
 	`created_at` timestamp NOT NULL DEFAULT (now()),
 	`updated_at` timestamp NOT NULL DEFAULT (now()) ON UPDATE CURRENT_TIMESTAMP,
 	CONSTRAINT `apartment_floorplans_id` PRIMARY KEY(`id`)
+);
+--> statement-breakpoint
+CREATE TABLE `apartment_import_keys` (
+	`id` int AUTO_INCREMENT NOT NULL,
+	`label` varchar(120) NOT NULL,
+	`key_hash` varchar(64) NOT NULL,
+	`last_used_at` timestamp,
+	`revoked_at` timestamp,
+	`created_at` timestamp NOT NULL DEFAULT (now()),
+	CONSTRAINT `apartment_import_keys_id` PRIMARY KEY(`id`),
+	CONSTRAINT `apartment_import_keys_key_hash_unique` UNIQUE(`key_hash`)
 );
 --> statement-breakpoint
 CREATE TABLE `apartment_inquiries` (

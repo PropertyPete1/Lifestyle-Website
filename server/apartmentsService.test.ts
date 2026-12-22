@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildInquiryNote, marketForCity, matchKey, newHandle, newToken, parseBulkCommissions, parsePay, payOnFile, shownToRenters, sortByPay, splitLine } from "./apartmentsService";
-import { planBulk } from "./apartmentsRouter";
+import { buildInquiryNote, marketForCity, matchKey, newHandle, newToken, parseBulkCommissions, parsePay, payChange, payOnFile, shownToRenters, sortByPay, splitLine } from "./apartmentsService";
+import { planBulk } from "./apartmentsBulk";
+import { bearerToken, hashImportKey, newImportKey, readImportBody } from "./apartmentsRoutes";
 import { presentFubPerson, searchFubPeople } from "./fub";
 
 describe("which communities are shown", () => {
@@ -223,5 +224,64 @@ describe("the client search in Follow Up Boss", () => {
   it("builds a name from first and last when there is no full name", () => {
     expect(presentFubPerson({ id: 1, firstName: "A", lastName: "B" })).toEqual({ id: "1", name: "A B", email: null, phone: null });
     expect(presentFubPerson({ id: 1 })).toBeNull();
+  });
+});
+
+describe("what a load does to the pay on file", () => {
+  const row = (percent: number | null, flat: number | null = null, bonus: number | null = null, payUnreadable = false) => ({ percent, flat, bonus, payUnreadable });
+
+  it("sets pay that is new or different and leaves the same pay alone", () => {
+    expect(payChange(null, row(100))).toEqual({ kind: "set", pay: { percent: 100, flat: null, bonus: null } });
+    expect(payChange({ percent: 75, flat: null, bonus: null }, row(100))).toEqual({ kind: "set", pay: { percent: 100, flat: null, bonus: null } });
+    expect(payChange({ percent: 100, flat: null, bonus: null }, row(100))).toEqual({ kind: "none" });
+    expect(payChange({ percent: 100, flat: null, bonus: 200 }, row(100))).toEqual({ kind: "set", pay: { percent: 100, flat: null, bonus: null } });
+  });
+
+  it("never clears pay from the paste box", () => {
+    expect(payChange({ percent: 100, flat: null, bonus: null }, row(null))).toEqual({ kind: "none" });
+  });
+
+  it("clears pay when the sheet's cell was emptied, not when it could not be read", () => {
+    expect(payChange({ percent: 100, flat: null, bonus: null }, row(null), { clearBlank: true })).toEqual({ kind: "clear" });
+    expect(payChange({ percent: 100, flat: null, bonus: null }, row(null, null, null, true), { clearBlank: true })).toEqual({ kind: "none" });
+    expect(payChange({ percent: null, flat: null, bonus: null }, row(null), { clearBlank: true })).toEqual({ kind: "none" });
+    expect(payChange(null, row(null), { clearBlank: true })).toEqual({ kind: "none" });
+  });
+
+  it("marks a cell it could not read", () => {
+    const parsed = parseBulkCommissions("community,city,percent,phone,lat,lng,management\nOak,Austin,ask the manager,512-555-0100,30.27,-97.74,Acme Living\nElm,Austin,,,,,");
+    expect(parsed.rows[0]).toMatchObject({ payUnreadable: true, phone: "512-555-0100", lat: "30.27", lng: "-97.74", managementCompany: "Acme Living", contactPhone: null });
+    expect(parsed.rows[1]).toMatchObject({ payUnreadable: false, lat: null, lng: null });
+  });
+});
+
+describe("the commission sheet door", () => {
+  it("makes keys whose hash is all that needs storing", () => {
+    const { key, keyHash } = newImportKey();
+    expect(key).toMatch(/^ldr_apt_[a-f0-9]{64}$/);
+    expect(keyHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(hashImportKey(key)).toBe(keyHash);
+    expect(keyHash).not.toContain(key.slice(8, 24));
+  });
+
+  it("reads the key from the Authorization header only", () => {
+    const { key } = newImportKey();
+    expect(bearerToken({ headers: { authorization: `Bearer ${key}` } })).toBe(key);
+    expect(bearerToken({ headers: { authorization: key } })).toBeNull();
+    expect(bearerToken({ headers: { authorization: "Bearer short" } })).toBeNull();
+    expect(bearerToken({ headers: {} })).toBeNull();
+  });
+
+  it("takes the sheet as CSV text or wrapped in JSON", () => {
+    expect(readImportBody("text/csv; charset=utf-8", "community,city\nOak,Austin")).toEqual({ csv: "community,city\nOak,Austin", defaultMarket: null, confirmed: true, makeLive: false, setByName: "Commission sheet" });
+    expect(readImportBody("application/json", JSON.stringify({ csv: "community\nOak", defaultMarket: "austin", makeLive: true, confirmed: false, setByName: " Trey Guess (sheet) " }))).toEqual({ csv: "community\nOak", defaultMarket: "austin", confirmed: false, makeLive: true, setByName: "Trey Guess (sheet)" });
+    expect(readImportBody("application/json", JSON.stringify({ csv: "community\nOak", defaultMarket: "mars" }))).toMatchObject({ defaultMarket: null });
+  });
+
+  it("refuses what it cannot use", () => {
+    expect(readImportBody("text/csv", "   ")).toEqual({ error: "empty_body" });
+    expect(readImportBody("application/json", "{")).toEqual({ error: "invalid_json" });
+    expect(readImportBody("application/json", "{}")).toEqual({ error: "csv_required" });
+    expect(readImportBody("application/xml", "<a/>")).toEqual({ error: "content_type_must_be_text_csv_or_application_json" });
   });
 });

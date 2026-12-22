@@ -855,8 +855,8 @@ export const apartmentCommissionHistory = mysqlTable(
     confirmed: boolean("confirmed").default(false).notNull(),
     setByTeamId: int("set_by_team_id"),
     setByName: varchar("set_by_name", { length: 190 }),
-    /** edit = one community changed in the app, bulk = the paste / sheet upload. */
-    via: mysqlEnum("via", ["edit", "bulk"]).default("edit").notNull(),
+    /** edit = one community changed in the app, bulk = the paste box, sheet = the daily read of the team's commission sheet. */
+    via: mysqlEnum("via", ["edit", "bulk", "sheet"]).default("edit").notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (t) => [index("idx_apartment_commission_history").on(t.communityId, t.createdAt)]
@@ -981,3 +981,17 @@ export const apartmentTeamLeads = mysqlTable(
   },
   (t) => [index("idx_apartment_team_leads_fub").on(t.fubUserId), index("idx_apartment_team_leads_email").on(t.email)]
 );
+
+/**
+ * Keys for the commission import door (POST /api/apartments/commissions): the
+ * daily task that reads the team's commission sheet posts it with one. Only
+ * the SHA-256 of a key is stored; the key itself is shown to the admin once.
+ */
+export const apartmentImportKeys = mysqlTable("apartment_import_keys", {
+  id: int("id").autoincrement().primaryKey(),
+  label: varchar("label", { length: 120 }).notNull(),
+  keyHash: varchar("key_hash", { length: 64 }).notNull().unique(),
+  lastUsedAt: timestamp("last_used_at"),
+  revokedAt: timestamp("revoked_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});

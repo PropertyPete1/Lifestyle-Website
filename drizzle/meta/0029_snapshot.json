@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "e96d1746-7091-483a-84ab-2a48da2bfa7d",
+  "id": "9c1c3f9a-b10b-4b4e-8618-881dccd62f7e",
   "prevId": "14c30b06-3ddc-444a-a410-29031c927a76",
   "tables": {
     "apartment_client_lists": {
@@ -223,7 +223,7 @@
         },
         "via": {
           "name": "via",
-          "type": "enum('edit','bulk')",
+          "type": "enum('edit','bulk','sheet')",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false,
@@ -766,6 +766,73 @@
         }
       },
       "uniqueConstraints": {},
+      "checkConstraint": {}
+    },
+    "apartment_import_keys": {
+      "name": "apartment_import_keys",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "int",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "label": {
+          "name": "label",
+          "type": "varchar(120)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key_hash": {
+          "name": "key_hash",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "last_used_at": {
+          "name": "last_used_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(now())"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "apartment_import_keys_id": {
+          "name": "apartment_import_keys_id",
+          "columns": [
+            "id"
+          ]
+        }
+      },
+      "uniqueConstraints": {
+        "apartment_import_keys_key_hash_unique": {
+          "name": "apartment_import_keys_key_hash_unique",
+          "columns": [
+            "key_hash"
+          ]
+        }
+      },
       "checkConstraint": {}
     },
     "apartment_inquiries": {

@@ -14,6 +14,7 @@ import { ensureDealsCron, ensureStatsSyncCron } from "../registerCron";
 import { registerDealsRoutes } from "../dealsRoutes";
 import { scheduledDealsHandler } from "../scheduledDealsHandler";
 import { SUPPLIED_IMPORT_PATH, suppliedImportBodyLimit, suppliedImportHandler } from "../dealsSuppliedImport";
+import { registerApartmentsBodyLimit, registerApartmentsRoutes } from "../apartmentsRoutes";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 import { noteInteractiveRequest } from "../interactiveLoad";
@@ -51,6 +52,8 @@ async function startServer() {
   const server = createServer(app);
   // The supplied-import route reads its own body (2 MB cap) before the app-wide parser below can.
   app.use(SUPPLIED_IMPORT_PATH, suppliedImportBodyLimit());
+  // Same for the apartments commission sheet door.
+  registerApartmentsBodyLimit(app);
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
@@ -63,6 +66,8 @@ async function startServer() {
   app.post("/api/scheduled/refreshDeals", scheduledDealsHandler);
   // The owner's browser agent posts what it saw on a builder's pages (docs/builder-deals-supplied-import.md).
   app.post(SUPPLIED_IMPORT_PATH, suppliedImportHandler);
+  // Apartments: the commission sheet door and community photos.
+  registerApartmentsRoutes(app);
   // A person is waiting on every API call: the photo backlog holds its next photo meanwhile (see interactiveLoad).
   app.use("/api/trpc", (_req, _res, next) => { noteInteractiveRequest(); next(); });
   // tRPC API

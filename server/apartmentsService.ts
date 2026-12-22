@@ -82,13 +82,20 @@ export type BulkRow = {
   contactEmail: string | null;
   contactPhone: string | null;
   websiteUrl: string | null;
+  /** The community's own office line, not the leasing contact's. */
+  phone: string | null;
+  managementCompany: string | null;
+  lat: string | null;
+  lng: string | null;
+  /** The pay cell had something in it that could not be read: never treated as "pays nothing". */
+  payUnreadable: boolean;
   /** Things the person loading the list should look at; the row is still usable. */
   warnings: string[];
 };
 
 export type BulkParse = { rows: BulkRow[]; errors: { line: number; message: string }[]; columns: string[] };
 
-const HEADER_ALIASES: Record<string, keyof Omit<BulkRow, "line" | "warnings" | "market"> | "market"> = {
+const HEADER_ALIASES: Record<string, keyof Omit<BulkRow, "line" | "warnings" | "market" | "payUnreadable"> | "market"> = {
   community: "name", "community name": "name", name: "name", complex: "name", property: "name", "property name": "name", apartment: "name", apartments: "name",
   address: "address", "street address": "address", street: "address",
   city: "city", zip: "zip", "zip code": "zip", zipcode: "zip",
@@ -98,8 +105,11 @@ const HEADER_ALIASES: Record<string, keyof Omit<BulkRow, "line" | "warnings" | "
   bonus: "bonus", "agent bonus": "bonus", "locator bonus": "bonus",
   notes: "notes", note: "notes", comments: "notes", "how to get paid": "notes",
   contact: "contactName", "contact name": "contactName", "leasing contact": "contactName", "leasing contact name": "contactName", manager: "contactName",
-  email: "contactEmail", "contact email": "contactEmail", "leasing email": "contactEmail",
-  phone: "contactPhone", "contact phone": "contactPhone", "leasing phone": "contactPhone",
+  email: "contactEmail", "contact email": "contactEmail", "leasing email": "contactEmail", "leasing contact email": "contactEmail",
+  "contact phone": "contactPhone", "leasing phone": "contactPhone", "leasing contact phone": "contactPhone",
+  phone: "phone", "office phone": "phone", "community phone": "phone",
+  management: "managementCompany", "management company": "managementCompany", "managed by": "managementCompany",
+  lat: "lat", latitude: "lat", lng: "lng", lon: "lng", long: "lng", longitude: "lng",
   website: "websiteUrl", url: "websiteUrl", site: "websiteUrl", link: "websiteUrl",
 };
 
@@ -156,7 +166,33 @@ export function parsePay(value: string): { percent: number | null; flat: number 
   return { ...empty, warning: `Could not read "${text}" as pay` };
 }
 
-export const BULK_MAX_ROWS = 2000;
+function coordinate(value: string, limit: number): string | null {
+  if (!value.trim()) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && Math.abs(n) <= limit && n !== 0 ? String(n) : null;
+}
+
+/** A whole market's complexes fit in one load (the team's sheet lists every complex, paying or not). */
+export const BULK_MAX_ROWS = 10_000;
+
+export type PayOnFile = { percent: number | null; flat: number | null; bonus: number | null };
+export type PayChange = { kind: "none" } | { kind: "set"; pay: PayOnFile } | { kind: "clear" };
+
+/**
+ * What a row does to the pay already on file. A row with pay sets it when it differs. A row with no pay changes
+ * nothing, unless the load is the sheet (clearBlank) and the cell is truly empty: then the community no longer
+ * pays. A cell that could not be read never clears anything.
+ */
+export function payChange(onFile: PayOnFile | null, row: Pick<BulkRow, "percent" | "flat" | "bonus" | "payUnreadable">, options: { clearBlank?: boolean } = {}): PayChange {
+  const hasPay = row.percent !== null || row.flat !== null;
+  if (hasPay) {
+    const same = onFile !== null && onFile.percent === row.percent && onFile.flat === row.flat && (onFile.bonus ?? null) === (row.bonus ?? null);
+    return same ? { kind: "none" } : { kind: "set", pay: { percent: row.percent, flat: row.flat, bonus: row.bonus } };
+  }
+  const hadPay = onFile !== null && (onFile.percent !== null || onFile.flat !== null || onFile.bonus !== null);
+  if (options.clearBlank && hadPay && !row.payUnreadable && row.bonus === null) return { kind: "clear" };
+  return { kind: "none" };
+}
 
 /** The paste box and the sheet upload both end up here: a header row, then one community per line. */
 export function parseBulkCommissions(text: string, options: { defaultMarket?: ApartmentMarket | null } = {}): BulkParse {
@@ -213,6 +249,11 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
       contactEmail: email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email.slice(0, 320) : null,
       contactPhone: get("contactPhone").slice(0, 40) || null,
       websiteUrl: website ? (/^https?:\/\//i.test(website) ? website : `https://${website}`).slice(0, 500) : null,
+      phone: get("phone").slice(0, 40) || null,
+      managementCompany: get("managementCompany").slice(0, 190) || null,
+      lat: coordinate(get("lat"), 90),
+      lng: coordinate(get("lng"), 180),
+      payUnreadable: Boolean(pay.warning && pay.percent === null && pay.flat === null) || Boolean(get("flat") && flatCell === null),
       warnings,
     });
   }

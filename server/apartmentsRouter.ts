@@ -6,6 +6,7 @@ import {
   apartmentCommissionHistory,
   apartmentCommunities,
   apartmentFloorplans,
+  apartmentImportKeys,
   apartmentInquiries,
   apartmentLeadForms,
   apartmentPhotos,
@@ -27,7 +28,9 @@ import { normalizeUsPhone, sanitizeSourceCode } from "../shared/deals";
 import { isAdminEmail } from "../shared/site";
 import { ENV } from "./_core/env";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
-import { BULK_MAX_ROWS, buildInquiryNote, isMarket, marketForCity, matchKey, newHandle, parseBulkCommissions, shownToRenters, sortByPay, type BulkRow } from "./apartmentsService";
+import { commitBulkCommissions, planBulk } from "./apartmentsBulk";
+import { newImportKey } from "./apartmentsRoutes";
+import { BULK_MAX_ROWS, buildInquiryNote, isMarket, marketForCity, newHandle, parseBulkCommissions, shownToRenters, sortByPay } from "./apartmentsService";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { agentForLead, agentForTeamId, type DealsAgent } from "./dealsClientLinks";
 import { dealsPublicHeaders, isLiveDealSession } from "./dealsService";
@@ -175,26 +178,6 @@ const communityInput = z.object({
   leasingContactPhone: z.string().trim().max(40).nullish(),
   status: z.enum(["draft", "live", "paused"]).default("draft"),
 });
-
-export type BulkPreviewRow = BulkRow & { action: "update" | "create" | "skip"; matchedHandle: string | null; matchedName: string | null; reason: string | null };
-
-/** Lines up pasted rows with the communities already on file: same name and city (or same name when it is the only one). */
-export function planBulk(rows: readonly BulkRow[], existing: readonly Pick<ApartmentCommunity, "handle" | "name" | "city">[]): BulkPreviewRow[] {
-  const byKey = new Map(existing.map((row) => [matchKey(row.name, row.city), row]));
-  const byName = new Map<string, typeof existing[number][]>();
-  for (const row of existing) {
-    const key = matchKey(row.name, "");
-    byName.set(key, [...(byName.get(key) ?? []), row]);
-  }
-  return rows.map((row) => {
-    const sameName = byName.get(matchKey(row.name, "")) ?? [];
-    const match = (row.city ? byKey.get(matchKey(row.name, row.city)) : undefined) ?? (!row.city && sameName.length === 1 ? sameName[0] : undefined);
-    if (match) return { ...row, action: "update" as const, matchedHandle: match.handle, matchedName: match.name, reason: null };
-    if (!row.city && sameName.length > 1) return { ...row, action: "skip" as const, matchedHandle: null, matchedName: null, reason: `${sameName.length} communities share this name: add the city` };
-    if (!row.city || !row.market) return { ...row, action: "skip" as const, matchedHandle: null, matchedName: null, reason: "New community: needs a city and a market" };
-    return { ...row, action: "create" as const, matchedHandle: null, matchedName: null, reason: null };
-  });
-}
 
 export const apartmentsRouter = router({
   /** The renter's list: every live community, paying or not (Trey, Dec 21 2026). Names hidden unless the site setting says otherwise or the renter came through a locator's sent list. */
@@ -382,7 +365,7 @@ export const apartmentsRouter = router({
     }),
 
     /** Step one of the bulk load: read the pasted sheet and show what would happen. Changes nothing. */
-    bulkPreview: publicProcedure.input(z.object({ text: z.string().min(1).max(600_000), defaultMarket: z.enum(APARTMENT_MARKETS).nullish() })).mutation(async ({ input, ctx }) => {
+    bulkPreview: publicProcedure.input(z.object({ text: z.string().min(1).max(2_000_000), defaultMarket: z.enum(APARTMENT_MARKETS).nullish() })).mutation(async ({ input, ctx }) => {
       dealsPublicHeaders(ctx.res);
       await requireLocator(ctx.req);
       const db = await requireDb();
@@ -392,57 +375,17 @@ export const apartmentsRouter = router({
       return { rows, errors: parsed.errors, columns: parsed.columns, counts: { update: rows.filter((row) => row.action === "update").length, create: rows.filter((row) => row.action === "create").length, skip: rows.filter((row) => row.action === "skip").length } };
     }),
 
-    /** Step two: the same text again, loaded. New communities come in as drafts until someone turns them live. */
-    bulkCommit: publicProcedure.input(z.object({ text: z.string().min(1).max(600_000), defaultMarket: z.enum(APARTMENT_MARKETS).nullish(), confirmed: z.boolean().default(true), makeLive: z.boolean().default(false) })).mutation(async ({ input, ctx }) => {
+    /** Step two: the same text again, loaded. New communities come in as drafts unless makeLive is set. */
+    bulkCommit: publicProcedure.input(z.object({ text: z.string().min(1).max(2_000_000), defaultMarket: z.enum(APARTMENT_MARKETS).nullish(), confirmed: z.boolean().default(true), makeLive: z.boolean().default(false) })).mutation(async ({ input, ctx }) => {
       dealsPublicHeaders(ctx.res);
       const { agent } = await requireLocator(ctx.req);
       const db = await requireDb();
-      const parsed = parseBulkCommissions(input.text, { defaultMarket: input.defaultMarket ?? null });
-      if (parsed.rows.length > BULK_MAX_ROWS) throw new TRPCError({ code: "BAD_REQUEST", message: `Load at most ${BULK_MAX_ROWS} rows at a time.` });
-      const existing = await db.select().from(apartmentCommunities);
-      const plan = planBulk(parsed.rows, existing);
-      const now = new Date();
-      let updated = 0;
-      let created = 0;
-      await db.transaction(async (tx) => {
-        for (const row of plan) {
-          if (row.action === "skip") continue;
-          const hasPay = row.percent !== null || row.flat !== null;
-          const pay = hasPay ? {
-            commissionPercent: row.percent, commissionFlat: row.flat, commissionBonus: row.bonus,
-            commissionBasis: (row.flat !== null && row.percent === null ? "flat" : "unknown") as ApartmentCommunity["commissionBasis"],
-            commissionConfirmed: input.confirmed, commissionSetByTeamId: agent.teamId, commissionSetByName: agent.name, commissionSetAt: now,
-          } : {};
-          const contact = {
-            ...(row.notes ? { commissionNotes: row.notes } : {}),
-            ...(row.contactName ? { leasingContactName: row.contactName } : {}),
-            ...(row.contactEmail ? { leasingContactEmail: row.contactEmail } : {}),
-            ...(row.contactPhone ? { leasingContactPhone: row.contactPhone } : {}),
-            ...(row.websiteUrl ? { websiteUrl: row.websiteUrl } : {}),
-          };
-          let communityId: number;
-          if (row.action === "update") {
-            const match = existing.find((entry) => entry.handle === row.matchedHandle)!;
-            communityId = match.id;
-            await tx.update(apartmentCommunities).set({ ...pay, ...contact, ...(row.address && !match.address ? { address: row.address } : {}), ...(row.zip && !match.zip ? { zip: row.zip } : {}) }).where(eq(apartmentCommunities.id, match.id));
-            updated += 1;
-          } else {
-            const [inserted] = await tx.insert(apartmentCommunities).values({
-              handle: newHandle(), name: row.name, address: row.address ?? "", city: row.city!, zip: row.zip, market: row.market!,
-              source: "bulk", status: input.makeLive && Boolean(row.address) ? "live" : "draft", ...pay, ...contact,
-            }).$returningId();
-            communityId = inserted.id;
-            created += 1;
-          }
-          if (hasPay) {
-            await tx.insert(apartmentCommissionHistory).values({
-              communityId, commissionPercent: row.percent, commissionFlat: row.flat, commissionBonus: row.bonus,
-              commissionBasis: row.flat !== null && row.percent === null ? "flat" : "unknown", commissionNotes: row.notes, confirmed: input.confirmed, setByTeamId: agent.teamId, setByName: agent.name, via: "bulk",
-            });
-          }
-        }
-      });
-      return { updated, created, skipped: plan.filter((row) => row.action === "skip").map((row) => ({ line: row.line, name: row.name, reason: row.reason })), errors: parsed.errors };
+      try {
+        return await commitBulkCommissions(db, { text: input.text, defaultMarket: input.defaultMarket ?? null, confirmed: input.confirmed, makeLive: input.makeLive, setBy: { teamId: agent.teamId, name: agent.name }, via: "bulk" });
+      } catch (error) {
+        if (error instanceof Error && error.message === "too_many_rows") throw new TRPCError({ code: "BAD_REQUEST", message: `Load at most ${BULK_MAX_ROWS.toLocaleString("en-US")} rows at a time.` });
+        throw error;
+      }
     }),
 
     /** Add a community by hand, or correct one. Pay is changed with setCommission, never here. */
@@ -501,6 +444,23 @@ export const apartmentsRouter = router({
       const db = await requireDb();
       const leads = await db.select().from(apartmentTeamLeads).orderBy(asc(apartmentTeamLeads.name));
       return { reveal: await revealMode(), teamLeads: leads.map((lead) => ({ id: lead.id, name: lead.name, email: lead.email, phoneE164: lead.phoneE164, fubUserId: lead.fubUserId, active: lead.active })) };
+    }),
+    /** A key for the daily sheet task. The key is returned once and never stored; only its SHA-256 is. */
+    createImportKey: adminProcedure.input(z.object({ label: z.string().trim().min(2).max(120) })).mutation(async ({ input }) => {
+      const db = await requireDb();
+      const { key, keyHash } = newImportKey();
+      await db.insert(apartmentImportKeys).values({ label: input.label, keyHash });
+      return { key, label: input.label };
+    }),
+    importKeys: adminProcedure.query(async () => {
+      const db = await requireDb();
+      const rows = await db.select().from(apartmentImportKeys).orderBy(desc(apartmentImportKeys.createdAt));
+      return rows.map((row) => ({ id: row.id, label: row.label, lastUsedAt: row.lastUsedAt?.toISOString() ?? null, revokedAt: row.revokedAt?.toISOString() ?? null, createdAt: row.createdAt.toISOString() }));
+    }),
+    revokeImportKey: adminProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input }) => {
+      const db = await requireDb();
+      await db.update(apartmentImportKeys).set({ revokedAt: new Date() }).where(eq(apartmentImportKeys.id, input.id));
+      return { ok: true as const };
     }),
     setReveal: adminProcedure.input(z.object({ reveal: z.enum(["hidden", "named"]) })).mutation(async ({ input }) => {
       await setSiteSetting(APARTMENTS_REVEAL_SETTING, input.reveal);

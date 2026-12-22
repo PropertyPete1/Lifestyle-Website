@@ -1,12 +1,13 @@
 import { useMemo, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
-import { Check, Copy, Heart, MessageSquare, Pencil, Plus, Truck, TriangleAlert } from "lucide-react";
+import { Check, Copy, Heart, MessageSquare, Pencil, Plus, Truck, TriangleAlert, UserCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet } from "@/components/apartments/Sheet";
 import { ClientPicker, type PickedClient } from "@/components/apartments/ClientPicker";
+import { LeasingTools, type LeasingStart } from "@/components/apartments/LeasingTools";
 import { trpc } from "@/lib/trpc";
 import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, commissionLabel, estimateCommission, matchesFilters, payIsStale, type ApartmentFilters, type ApartmentMarket, type LocatorApartment } from "@shared/apartments";
 import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
@@ -17,7 +18,7 @@ import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondCh
  * is the same phone-and-code as Builder Deals' agent tools.
  */
 
-const TABS = ["Communities", "Lists", "Leads", "Load pay"] as const;
+const TABS = ["Communities", "Tools", "Lists", "Leads", "Load pay"] as const;
 type Tab = (typeof TABS)[number];
 const selectClass = "min-h-12 w-full rounded-xl border border-input bg-card px-3 text-base text-foreground";
 const money = (n: number) => `$${n.toLocaleString("en-US")}`;
@@ -57,7 +58,7 @@ function PayBadge({ apartment }: { apartment: LocatorApartment }) {
   </div>;
 }
 
-function CommunityCard({ apartment, picked, onPick, onEditPay, onEdit }: { apartment: LocatorApartment; picked: boolean; onPick: () => void; onEditPay: () => void; onEdit: () => void }) {
+function CommunityCard({ apartment, picked, onPick, onEditPay, onEdit, onGuestCard }: { apartment: LocatorApartment; picked: boolean; onPick: () => void; onEditPay: () => void; onEdit: () => void; onGuestCard: () => void }) {
   const chips = secondChanceChips(apartment.secondChance);
   const contact = apartment.leasingContact;
   return <article className={`rounded-2xl border bg-card p-4 ${picked ? "border-gold ring-1 ring-gold" : "border-border"}`} data-locator-card={apartment.handle}>
@@ -84,6 +85,7 @@ function CommunityCard({ apartment, picked, onPick, onEditPay, onEdit }: { apart
       <Button type="button" variant="outline" className="min-h-11" onClick={onEditPay}>Pay</Button>
       <Button type="button" variant="outline" className="min-h-11" onClick={onEdit}><Pencil className="mr-1 h-4 w-4" />Edit</Button>
     </div>
+    <Button type="button" variant="outline" className="mt-2 min-h-11 w-full border-gold/70" onClick={onGuestCard} data-guest-card={apartment.handle}><UserCheck className="mr-2 h-4 w-4 text-gold" />Guest card</Button>
   </article>;
 }
 
@@ -273,6 +275,8 @@ export default function ApartmentsTeam() {
   const [payFor, setPayFor] = useState<string | null>(null);
   const [editing, setEditing] = useState<CommunityForm | null>(null);
   const [sending, setSending] = useState(false);
+  const [toolStart, setToolStart] = useState<LeasingStart | null>(null);
+  const [toolsOpened, setToolsOpened] = useState(false);
   const [shown, setShown] = useState(30);
   const catalog = trpc.apartments.locator.catalog.useQuery({ include, sort: "pay" }, { enabled: me.isSuccess, staleTime: 30_000 });
   const utils = trpc.useUtils();
@@ -305,7 +309,7 @@ export default function ApartmentsTeam() {
     <section className="mx-auto max-w-[1600px] px-4 pt-5 sm:px-6">
       <p className="text-sm text-muted-foreground">Hi {me.data.firstName}. {me.data.teamLead ? "Team lead: you see everyone's lists and leads." : "Put your link on your socials. Whoever inquires through it is your lead."}</p>
       <div className="mt-4 flex gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1" role="tablist">
-        {TABS.map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => setTab(name)} className={`min-h-11 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium ${tab === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name}</button>)}
+        {TABS.map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => { setTab(name); if (name === "Tools") setToolsOpened(true); }} className={`min-h-11 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium ${tab === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name}</button>)}
       </div>
 
       {tab === "Communities" && <>
@@ -320,9 +324,10 @@ export default function ApartmentsTeam() {
           <Button type="button" variant="outline" className="min-h-11 shrink-0" onClick={() => setEditing(blankCommunity)}><Plus className="mr-1 h-4 w-4" />Add</Button>
         </div>
         {!catalog.isLoading && matches.length === 0 && <p className="mt-4 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-locator-empty="true">{all.length === 0 && include === "paying" ? "No pay on file yet. Load it on the Load pay tab, or switch to All to see the drafts." : "Nothing matches. Clear a filter or the search."}</p>}
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{matches.slice(0, shown).map((apartment) => <CommunityCard key={apartment.handle} apartment={apartment} picked={picked.includes(apartment.handle)} onPick={() => setPicked((current) => current.includes(apartment.handle) ? current.filter((handle) => handle !== apartment.handle) : current.length >= 30 ? (toast.error("A list holds 30 at most."), current) : [...current, apartment.handle])} onEditPay={() => setPayFor(apartment.handle)} onEdit={() => setEditing(fromApartment(apartment))} />)}</div>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{matches.slice(0, shown).map((apartment) => <CommunityCard key={apartment.handle} apartment={apartment} picked={picked.includes(apartment.handle)} onPick={() => setPicked((current) => current.includes(apartment.handle) ? current.filter((handle) => handle !== apartment.handle) : current.length >= 30 ? (toast.error("A list holds 30 at most."), current) : [...current, apartment.handle])} onEditPay={() => setPayFor(apartment.handle)} onEdit={() => setEditing(fromApartment(apartment))} onGuestCard={() => { setToolStart({ kind: "guest_card", handle: apartment.handle }); setToolsOpened(true); setTab("Tools"); }} />)}</div>
         {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8" onClick={() => setShown((current) => current + 30)}>Show more ({(matches.length - shown).toLocaleString("en-US")} left)</Button></div>}
       </>}
+      {toolsOpened && <div hidden={tab !== "Tools"}><LeasingTools me={{ name: me.data.name, email: me.data.email, phoneE164: me.data.phoneE164 }} communities={all} start={toolStart} onStarted={() => setToolStart(null)} /></div>}
       {tab === "Lists" && <Lists />}
       {tab === "Leads" && <Leads />}
       {tab === "Load pay" && <LoadPay onLoaded={refresh} />}

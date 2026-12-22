@@ -9,6 +9,7 @@ import {
   apartmentImportKeys,
   apartmentInquiries,
   apartmentLeadForms,
+  apartmentLeasingDocs,
   apartmentPhotos,
   apartmentTeamLeads,
   type ApartmentCommunity,
@@ -24,6 +25,7 @@ import {
   type PublicPhoto,
   type RevealMode,
 } from "../shared/apartments";
+import { LEASING_KINDS, LEASING_PAYLOAD_MAX, leasingSummary, nextInvoiceNumber, parseLeasingPayload, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { normalizeUsPhone, sanitizeSourceCode } from "../shared/deals";
 import { isAdminEmail } from "../shared/site";
 import { ENV } from "./_core/env";
@@ -492,6 +494,83 @@ export const apartmentsRouter = router({
         opened: row.openCount, openedAt: row.openedAt?.toISOString() ?? null, lastLovedAt: row.lastLovedAt?.toISOString() ?? null, revoked: Boolean(row.revokedAt), createdAt: row.createdAt.toISOString(),
         locatorName: owners ? owners.get(row.locatorTeamId) ?? null : null, mine: row.locatorTeamId === agent.teamId,
       }));
+    }),
+
+    /**
+     * Leasing tools (guest card, lease confirmation, the two invoices). A
+     * document is saved with every field as filled in, so it opens again as
+     * it was. A locator sees their own; a team lead sees everyone's.
+     */
+    nextInvoiceNumber: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const used = await db.select({ number: apartmentLeasingDocs.invoiceNumber }).from(apartmentLeasingDocs).where(and(eq(apartmentLeasingDocs.locatorTeamId, agent.teamId), eq(apartmentLeasingDocs.kind, "apartment_invoice")));
+      return { number: nextInvoiceNumber(agent.name, used.map((row) => row.number)) };
+    }),
+
+    saveDoc: publicProcedure.input(z.object({
+      id: z.number().int().positive().nullish(),
+      kind: z.enum(LEASING_KINDS),
+      communityHandle: z.string().regex(/^[a-f0-9]{16}$/).nullish(),
+      payload: z.record(z.string(), z.unknown()),
+      sentTo: z.string().trim().max(320).nullish(),
+      markSent: z.boolean().default(false),
+    })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const raw = JSON.stringify(input.payload);
+      if (raw.length > LEASING_PAYLOAD_MAX) throw new TRPCError({ code: "BAD_REQUEST", message: "That document is too long to save. Shorten the notes." });
+      const payload = parseLeasingPayload(raw);
+      if (!payload) throw new TRPCError({ code: "BAD_REQUEST", message: "That document could not be read." });
+      const db = await requireDb();
+      const [community] = input.communityHandle ? await db.select({ id: apartmentCommunities.id }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.communityHandle)).limit(1) : [];
+      const isListing = input.kind === "listing_invoice";
+      const invoiceNumber = (input.kind === "apartment_invoice" ? payload.invoice?.number : isListing ? payload.listing?.number : null)?.trim().slice(0, 40) || null;
+      const values = {
+        kind: input.kind,
+        communityId: community?.id ?? null,
+        clientName: (isListing ? payload.listing?.ownerName : payload.client.name)?.trim().slice(0, 190) || null,
+        clientEmail: (isListing ? payload.listing?.ownerEmail : payload.client.email)?.trim().toLowerCase().slice(0, 320) || null,
+        clientPhone: isListing ? null : payload.client.phone?.trim().slice(0, 40) || null,
+        fubPersonId: isListing ? null : payload.client.id?.slice(0, 80) || null,
+        invoiceNumber,
+        payload: raw,
+        ...(input.markSent ? { sentTo: input.sentTo || null, sentAt: new Date() } : {}),
+      };
+      if (input.id) {
+        const [existing] = await db.select({ id: apartmentLeasingDocs.id, locatorTeamId: apartmentLeasingDocs.locatorTeamId, kind: apartmentLeasingDocs.kind }).from(apartmentLeasingDocs).where(eq(apartmentLeasingDocs.id, input.id)).limit(1);
+        if (!existing || existing.locatorTeamId !== agent.teamId || existing.kind !== input.kind) throw new TRPCError({ code: "NOT_FOUND", message: "That document was not found." });
+        await db.update(apartmentLeasingDocs).set(values).where(eq(apartmentLeasingDocs.id, input.id));
+        return { id: input.id };
+      }
+      if (input.kind === "apartment_invoice" && invoiceNumber) {
+        const [taken] = await db.select({ id: apartmentLeasingDocs.id }).from(apartmentLeasingDocs).where(and(eq(apartmentLeasingDocs.kind, "apartment_invoice"), eq(apartmentLeasingDocs.invoiceNumber, invoiceNumber))).limit(1);
+        if (taken) throw new TRPCError({ code: "CONFLICT", message: `Invoice ${invoiceNumber} is already used. Pick the next number.` });
+      }
+      const [inserted] = await db.insert(apartmentLeasingDocs).values({ ...values, locatorTeamId: agent.teamId }).$returningId();
+      return { id: inserted.id };
+    }),
+
+    docs: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const base = db.select().from(apartmentLeasingDocs);
+      const rows = await (teamLead ? base : base.where(eq(apartmentLeasingDocs.locatorTeamId, agent.teamId))).orderBy(desc(apartmentLeasingDocs.createdAt)).limit(200);
+      const owners = teamLead ? new Map(await Promise.all(Array.from(new Set(rows.map((row) => row.locatorTeamId))).map(async (teamId) => [teamId, (await agentForTeamId(teamId))?.name ?? null] as const))) : null;
+      const communityIds = Array.from(new Set(rows.map((row) => row.communityId).filter((id): id is number => id !== null)));
+      const handles = communityIds.length ? await db.select({ id: apartmentCommunities.id, handle: apartmentCommunities.handle }).from(apartmentCommunities).where(inArray(apartmentCommunities.id, communityIds)) : [];
+      return rows.flatMap((row) => {
+        const payload = parseLeasingPayload(row.payload);
+        if (!payload) return [];
+        return [{
+          id: row.id, kind: row.kind, summary: leasingSummary(row.kind, payload), payload: payload as LeasingPayload,
+          communityHandle: handles.find((entry) => entry.id === row.communityId)?.handle ?? null,
+          sentTo: row.sentTo, sentAt: row.sentAt?.toISOString() ?? null, createdAt: row.createdAt.toISOString(),
+          locatorName: owners ? owners.get(row.locatorTeamId) ?? null : null, mine: row.locatorTeamId === agent.teamId,
+        }];
+      });
     }),
 
     revokeList: publicProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {

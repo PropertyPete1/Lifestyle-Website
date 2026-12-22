@@ -226,6 +226,43 @@ OK?, Address, City, ZIP, Office phone, Website, Map, Complex ID. Filter
 covers all 27 columns; the eight Yes/No columns have dropdowns; progress
 counts unchanged (4,905 not checked).
 
+## Step 5 done (Dec 21 2026, evening): leasing tools
+
+Steven's LDR Leasing Tools are now the "Tools" tab on `/apartments/team`,
+built for a phone, plus a "Guest card" button on every community card that
+opens the guest card with that community filled in.
+
+- Four tools, same fields and same wording as Steven's file: Guest Card,
+  Lease Confirmation, Apartment Invoice, Lease Listing Invoice. The wording
+  lives in `shared/apartmentsLeasing.ts` (`LDR_LEASING`), one place to edit.
+- The locator's name, email and mobile fill in from their team sign-in.
+  The client comes from Follow Up Boss by typing two letters (same picker as
+  the lists). Picking a community fills its name, leasing contact and email,
+  management company, address, and the commission percent and basis from the
+  pay on file (escort percent with one tick when it differs).
+- Lease confirmation: blank fields print as fill-in lines for the leasing
+  office, as in Steven's. "Calc" works out the dollars from the percent; a
+  mismatch between percent and dollars is flagged. "Invoice it" carries
+  everything into the apartment invoice.
+- Apartment invoice: number is generated per locator (LDR-TG-0001, counting
+  up from that locator's last one; a number already used is refused).
+  Steven's three stops are kept: Steven notified when it is the first
+  invoice to a community, lease confirmation in the FUB deal room, and the
+  accuracy tick. Email stays locked until they are done.
+- Lease listing invoice: QuickBooks layout as in Steven's; its number is
+  typed in (it follows QuickBooks, not our counter).
+- Sending: "Email" opens the phone's mail app with the leasing office's
+  address, a subject and the document typed into the body. "Save PDF" prints
+  just the document (Steven's tool also prints to PDF to email). "Copy text"
+  for anything else. No email is sent from our server: that needs Peter's
+  say first.
+- Every document saves when it is emailed, printed or copied
+  (`apartment_leasing_docs`), and reopens from the "Saved" list. A locator
+  sees their own; a team lead sees everyone's.
+- Not done: sending from the server with the PDF attached (needs Peter's
+  yes and a sending address); writing the guest card or invoice back to the
+  client's Follow Up Boss record as a note.
+
 ## Build order
 
 1. Schema and migration: apartment communities, floor plans, photos,

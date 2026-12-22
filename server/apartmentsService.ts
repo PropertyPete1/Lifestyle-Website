@@ -1,0 +1,251 @@
+import { randomBytes } from "crypto";
+import type { ApartmentCommunity } from "../drizzle/schema";
+import { APARTMENT_MARKETS, type ApartmentMarket, type LocatorApartment } from "../shared/apartments";
+
+/**
+ * Apartments: the rules that do not need a database, kept apart so they are
+ * tested on their own (server/apartmentsService.test.ts).
+ */
+
+/** Dec 21, 2026 (Peter: "The whole point of this is so you have every apartment complex that pays commission"). */
+export function payOnFile(row: Pick<ApartmentCommunity, "commissionPercent" | "commissionFlat">): boolean {
+  return (row.commissionPercent ?? 0) > 0 || (row.commissionFlat ?? 0) > 0;
+}
+
+/** A renter sees a community only when it is live and its pay is on file. */
+export function shownToRenters(row: Pick<ApartmentCommunity, "status" | "commissionPercent" | "commissionFlat">): boolean {
+  return row.status === "live" && payOnFile(row);
+}
+
+/** Highest pay first: percent, then flat fee, then bonus; confirmed pay ahead of unconfirmed at the same number. */
+export function sortByPay<T extends Pick<LocatorApartment, "commission" | "title">>(apartments: readonly T[]): T[] {
+  const score = (a: T) => [a.commission.percent ?? 0, a.commission.flat ?? 0, a.commission.bonus ?? 0, a.commission.confirmed ? 1 : 0];
+  return [...apartments].sort((a, b) => {
+    const x = score(a);
+    const y = score(b);
+    for (let i = 0; i < x.length; i += 1) if (x[i] !== y[i]) return y[i] - x[i];
+    return a.title.localeCompare(b.title);
+  });
+}
+
+export function newHandle(): string {
+  return randomBytes(8).toString("hex");
+}
+
+export function newToken(): string {
+  return randomBytes(24).toString("hex");
+}
+
+const CITY_MARKETS: Record<string, ApartmentMarket> = {
+  "san antonio": "san-antonio", schertz: "san-antonio", cibolo: "san-antonio", converse: "san-antonio", "live oak": "san-antonio", "universal city": "san-antonio",
+  selma: "san-antonio", helotes: "san-antonio", "leon valley": "san-antonio", boerne: "san-antonio", "alamo heights": "san-antonio", "castle hills": "san-antonio", seguin: "san-antonio",
+  "new braunfels": "new-braunfels",
+  austin: "austin", "round rock": "austin", "cedar park": "austin", pflugerville: "austin", leander: "austin", georgetown: "austin", kyle: "austin", buda: "austin",
+  "san marcos": "austin", hutto: "austin", manor: "austin", lakeway: "austin", "bee cave": "austin",
+  dallas: "dfw", "fort worth": "dfw", plano: "dfw", frisco: "dfw", irving: "dfw", arlington: "dfw", mckinney: "dfw", denton: "dfw", garland: "dfw", richardson: "dfw", lewisville: "dfw", carrollton: "dfw", addison: "dfw", allen: "dfw", "grand prairie": "dfw", mesquite: "dfw",
+  houston: "houston", katy: "houston", "sugar land": "houston", "the woodlands": "houston", spring: "houston", pearland: "houston", cypress: "houston", humble: "houston", pasadena: "houston", "league city": "houston", conroe: "houston", "missouri city": "houston",
+};
+
+export function marketForCity(city: string | null | undefined): ApartmentMarket | null {
+  const key = (city ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  return CITY_MARKETS[key] ?? null;
+}
+
+export function isMarket(value: unknown): value is ApartmentMarket {
+  return typeof value === "string" && (APARTMENT_MARKETS as readonly string[]).includes(value);
+}
+
+/** "The Standard at Stone Oak, San Antonio" and "standard at stone oak | san antonio" are the same community. */
+export function matchKey(name: string, city: string): string {
+  const clean = (value: string) => value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
+  const words = clean(name).split(" ").filter((word) => word && !["the", "apartments", "apartment", "homes", "apts"].includes(word));
+  return `${words.join(" ")}|${clean(city)}`;
+}
+
+export type BulkRow = {
+  line: number;
+  name: string;
+  address: string | null;
+  city: string | null;
+  zip: string | null;
+  market: ApartmentMarket | null;
+  percent: number | null;
+  flat: number | null;
+  bonus: number | null;
+  notes: string | null;
+  contactName: string | null;
+  contactEmail: string | null;
+  contactPhone: string | null;
+  websiteUrl: string | null;
+  /** Things the person loading the list should look at; the row is still usable. */
+  warnings: string[];
+};
+
+export type BulkParse = { rows: BulkRow[]; errors: { line: number; message: string }[]; columns: string[] };
+
+const HEADER_ALIASES: Record<string, keyof Omit<BulkRow, "line" | "warnings" | "market"> | "market"> = {
+  community: "name", "community name": "name", name: "name", complex: "name", property: "name", "property name": "name", apartment: "name", apartments: "name",
+  address: "address", "street address": "address", street: "address",
+  city: "city", zip: "zip", "zip code": "zip", zipcode: "zip",
+  market: "market", area: "market",
+  percent: "percent", "%": "percent", commission: "percent", "commission %": "percent", "commission percent": "percent", pay: "percent", "locator fee": "percent", fee: "percent",
+  flat: "flat", "flat fee": "flat", "flat commission": "flat",
+  bonus: "bonus", "agent bonus": "bonus", "locator bonus": "bonus",
+  notes: "notes", note: "notes", comments: "notes", "how to get paid": "notes",
+  contact: "contactName", "contact name": "contactName", "leasing contact": "contactName", "leasing contact name": "contactName", manager: "contactName",
+  email: "contactEmail", "contact email": "contactEmail", "leasing email": "contactEmail",
+  phone: "contactPhone", "contact phone": "contactPhone", "leasing phone": "contactPhone",
+  website: "websiteUrl", url: "websiteUrl", site: "websiteUrl", link: "websiteUrl",
+};
+
+/** One line of a pasted sheet (tabs) or a CSV file (commas, quotes). */
+export function splitLine(line: string, delimiter: "\t" | ","): string[] {
+  if (delimiter === "\t") return line.split("\t").map((cell) => cell.trim());
+  const cells: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') { cell += '"'; i += 1; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") { cells.push(cell.trim()); cell = ""; }
+    else cell += ch;
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
+function dollars(value: string): number | null {
+  const match = value.replace(/,/g, "").match(/\$?\s*(\d+(?:\.\d+)?)/);
+  if (!match) return null;
+  const n = Math.round(Number(match[1]));
+  return Number.isFinite(n) && n > 0 && n <= 50_000 ? n : null;
+}
+
+/**
+ * How locators write pay: "100%", "100", "125 %", "1.25" (a multiple of a
+ * month), "$500", "$500 flat", "100% + $200", "75% and 200 bonus".
+ */
+export function parsePay(value: string): { percent: number | null; flat: number | null; bonus: number | null; warning: string | null } {
+  const text = value.trim();
+  const empty = { percent: null, flat: null, bonus: null, warning: null };
+  if (!text || /^(n\/?a|none|no|tbd|\?|-|unknown|call)$/i.test(text)) return empty;
+  const [mainPart, ...rest] = text.split(/\s*(?:\+|\band\b|\bplus\b)\s*/i);
+  const bonus = rest.length ? dollars(rest.join(" ")) : null;
+  const main = mainPart.trim();
+  if (/\$/.test(main) || /\bflat\b/i.test(main)) {
+    const flat = dollars(main);
+    return flat === null ? { ...empty, warning: `Could not read "${text}" as pay` } : { percent: null, flat, bonus, warning: null };
+  }
+  const number = main.replace(/,/g, "").match(/(\d+(?:\.\d+)?)/);
+  if (!number) return { ...empty, warning: `Could not read "${text}" as pay` };
+  const raw = Number(number[1]);
+  if (/%/.test(main)) return raw > 0 && raw <= 300 ? { percent: Math.round(raw), flat: null, bonus, warning: null } : { ...empty, warning: `"${text}" is not a percent between 1 and 300` };
+  // A bare number: up to 3 is a multiple of one month (1 = 100%, 1.25 = 125%); 10 to 300 is a percent.
+  if (raw > 0 && raw <= 3) return { percent: Math.round(raw * 100), flat: null, bonus, warning: `Read "${text}" as ${Math.round(raw * 100)}%` };
+  if (raw >= 10 && raw <= 300) return { percent: Math.round(raw), flat: null, bonus, warning: null };
+  if (raw > 300 && raw <= 50_000) return { percent: null, flat: Math.round(raw), bonus, warning: `Read "${text}" as a $${Math.round(raw)} flat fee` };
+  return { ...empty, warning: `Could not read "${text}" as pay` };
+}
+
+export const BULK_MAX_ROWS = 2000;
+
+/** The paste box and the sheet upload both end up here: a header row, then one community per line. */
+export function parseBulkCommissions(text: string, options: { defaultMarket?: ApartmentMarket | null } = {}): BulkParse {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const firstIndex = lines.findIndex((line) => line.trim().length > 0);
+  if (firstIndex < 0) return { rows: [], errors: [{ line: 1, message: "Nothing to load. Paste the rows with their header row." }], columns: [] };
+  const delimiter: "\t" | "," = lines[firstIndex].includes("\t") ? "\t" : ",";
+  const header = splitLine(lines[firstIndex], delimiter).map((cell) => cell.toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim());
+  const fields = header.map((cell) => HEADER_ALIASES[cell] ?? null);
+  const columns = fields.filter((field): field is NonNullable<typeof field> => field !== null);
+  const errors: BulkParse["errors"] = [];
+  if (!columns.includes("name")) {
+    return { rows: [], errors: [{ line: firstIndex + 1, message: 'The first row needs a "Community" column (also read: Name, Complex, Property).' }], columns };
+  }
+  const rows: BulkRow[] = [];
+  for (let i = firstIndex + 1; i < lines.length; i += 1) {
+    if (!lines[i].trim()) continue;
+    if (rows.length >= BULK_MAX_ROWS) { errors.push({ line: i + 1, message: `Only the first ${BULK_MAX_ROWS} rows are loaded at a time.` }); break; }
+    const cells = splitLine(lines[i], delimiter);
+    const get = (field: string) => { const at = fields.indexOf(field as never); return at >= 0 ? (cells[at] ?? "").trim() : ""; };
+    const name = get("name");
+    if (!name) { errors.push({ line: i + 1, message: "No community name on this row." }); continue; }
+    const warnings: string[] = [];
+    const pay = parsePay(get("percent"));
+    if (pay.warning) warnings.push(pay.warning);
+    const flatCell = get("flat") ? dollars(get("flat")) : null;
+    const bonusCell = get("bonus") ? dollars(get("bonus")) : null;
+    if (get("flat") && flatCell === null) warnings.push(`Could not read "${get("flat")}" as a flat fee`);
+    if (get("bonus") && bonusCell === null) warnings.push(`Could not read "${get("bonus")}" as a bonus`);
+    const city = get("city") || null;
+    const marketCell = get("market").toLowerCase().replace(/\s+/g, "-");
+    const market = isMarket(marketCell) ? marketCell : marketForCity(marketCell.replace(/-/g, " ")) ?? marketForCity(city) ?? options.defaultMarket ?? null;
+    if (!city) warnings.push("No city: it can only be matched to a community by name");
+    if (!market) warnings.push("Market not recognised: pick one before loading");
+    const percent = pay.percent;
+    const flat = flatCell ?? pay.flat;
+    const bonus = bonusCell ?? pay.bonus;
+    if (percent === null && flat === null) warnings.push("No pay on this row: it stays a draft and is not shown");
+    const email = get("contactEmail");
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) warnings.push(`"${email}" does not look like an email`);
+    const website = get("websiteUrl");
+    rows.push({
+      line: i + 1,
+      name: name.slice(0, 190),
+      address: get("address").slice(0, 255) || null,
+      city: city ? city.slice(0, 120) : null,
+      zip: (get("zip").match(/\d{5}(?:-\d{4})?/)?.[0]) ?? null,
+      market,
+      percent,
+      flat,
+      bonus,
+      notes: get("notes").slice(0, 2000) || null,
+      contactName: get("contactName").slice(0, 190) || null,
+      contactEmail: email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email.slice(0, 320) : null,
+      contactPhone: get("contactPhone").slice(0, 40) || null,
+      websiteUrl: website ? (/^https?:\/\//i.test(website) ? website : `https://${website}`).slice(0, 500) : null,
+      warnings,
+    });
+  }
+  // The same community twice in one paste: the later row wins, and says so.
+  const seen = new Map<string, BulkRow>();
+  for (const row of rows) {
+    const key = matchKey(row.name, row.city ?? "");
+    const earlier = seen.get(key);
+    if (earlier) row.warnings.push(`Same community as line ${earlier.line}: this row replaces it`);
+    seen.set(key, row);
+  }
+  return { rows: Array.from(seen.values()).sort((a, b) => a.line - b.line), errors, columns };
+}
+
+export type InquiryForNote = {
+  communityName: string | null;
+  moveInDate: string | null;
+  budget: number | null;
+  beds: string | null;
+  areas: string | null;
+  message: string | null;
+  secondChance: string[];
+  locatorName: string | null;
+  via: "page" | "locator-link" | "lead-form" | "client-list";
+};
+
+/** The note on the Follow Up Boss contact: what the renter asked for, in the order a locator reads it. */
+export function buildInquiryNote(input: InquiryForNote): string {
+  const via = { page: "Apartments page", "locator-link": "Locator's apartment link", "lead-form": "Locator's lead form", "client-list": "List sent by locator" }[input.via];
+  const lines = [
+    `Apartment inquiry (${via}${input.locatorName ? `: ${input.locatorName}` : ""})`,
+    input.communityName ? `Asked about: ${input.communityName}` : null,
+    input.moveInDate ? `Move-in: ${input.moveInDate}` : null,
+    input.budget ? `Budget: $${input.budget.toLocaleString("en-US")}/mo` : null,
+    input.beds ? `Bedrooms: ${input.beds}` : null,
+    input.areas ? `Areas: ${input.areas}` : null,
+    input.secondChance.length ? `Needs: ${input.secondChance.join(", ")}` : null,
+    input.message ? `Message: ${input.message}` : null,
+  ];
+  return lines.filter(Boolean).join("\n");
+}

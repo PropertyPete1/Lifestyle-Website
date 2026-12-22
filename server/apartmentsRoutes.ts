@@ -150,7 +150,25 @@ export function registerApartmentsBodyLimit(app: Express) {
   app.use(COMMISSIONS_IMPORT_PATH, commissionsImportBodyLimit());
 }
 
+/**
+ * A locator's own apartment link for their socials: /apartments/u/<name>. It opens the apartment search with their
+ * name on it and this browser remembers them (30 days), so whoever inquires is their lead. A name that is not on
+ * the team opens the plain page.
+ */
+async function locatorLinkHandler(req: Request, res: Response) {
+  try {
+    const { agentForPageSlug, rememberAgentPage, validAgentPageSlug } = await import("./dealsAgentPages");
+    const slug = validAgentPageSlug(req.params.slug);
+    if (!slug || !(await agentForPageSlug(slug))) return res.redirect(302, "/apartments");
+    rememberAgentPage(res, slug);
+    return res.redirect(302, `/apartments?a=${encodeURIComponent(slug)}`);
+  } catch {
+    return res.redirect(302, "/apartments");
+  }
+}
+
 export function registerApartmentsRoutes(app: Express) {
+  app.get("/apartments/u/:slug", locatorLinkHandler);
   app.post(COMMISSIONS_IMPORT_PATH, commissionsImportHandler);
   app.get("/api/apartments/photo/:id", photoHandler);
 }

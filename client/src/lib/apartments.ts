@@ -1,0 +1,108 @@
+import type { PublicApartment } from "@shared/apartments";
+
+/** Words on the apartments page, in one place so the page and its tests agree. */
+
+export type SecondChanceKey = keyof PublicApartment["secondChance"];
+
+export const APARTMENTS_COPY = {
+  menu: "Menu",
+  mainSite: "Lifestyle Design Realty home",
+  newHomes: "New-build home deals",
+  locatorSignIn: "Locator sign in",
+  title: "Find your next apartment",
+  sub: "Free help from a local apartment locator. Pick what matters, ask about a place, and we do the calling for you.",
+  listTitle: "Your apartment list",
+  sharedBy: (name: string) => `Shared by ${name}`,
+  listFrom: (firstName: string, clientName: string) => `${firstName} picked these for ${clientName}`,
+  market: "Where",
+  allMarkets: "All areas",
+  bedrooms: "Bedrooms",
+  maxRent: "Max rent",
+  any: "Any",
+  nearMe: "Near me",
+  nearMeOn: "Nearest first",
+  locating: "Finding you…",
+  noLocation: "We couldn't get your location. Pick an area instead.",
+  secondChanceTitle: "Need a second chance?",
+  secondChanceSub: "Broken lease, a past eviction, low credit or a tight budget: there are places for you. Tap what applies and we show those.",
+  needs: {
+    brokenLease: "Broken lease",
+    eviction: "Past eviction",
+    lowCredit: "Low credit",
+    incomeRestricted: "Income-restricted",
+  } satisfies Record<SecondChanceKey, string>,
+  needsTitle: "Anything we should work around?",
+  view: "View",
+  list: "List",
+  map: "Map",
+  loading: "Loading apartments…",
+  loadFailed: "Apartments didn't load. Refresh the page, or tell us what you need and we'll send options.",
+  count: (n: number) => (n === 1 ? "1 apartment community" : `${n.toLocaleString("en-US")} apartment communities`),
+  more: (n: number) => `Show more (${n.toLocaleString("en-US")} left)`,
+  details: "See details",
+  ask: "Ask about this",
+  askAbout: "Ask about",
+  generalTitle: "Tell us what you need",
+  generalCta: "Get apartment options",
+  emptyTitle: "Apartments are loading in now",
+  emptySub: "Tell us your move date, budget and area. A locator will send you places that fit, at no cost to you.",
+  noMatchTitle: "Nothing matches those filters yet",
+  noMatchSub: "Loosen a filter, or tell us what you need and a locator will find it for you.",
+  anyTitle: "Don't see the one you want?",
+  anySub: "We can help with any apartment community in the area, not only the ones on this page. Tell us what you're after.",
+  photosSoon: "Photos coming soon",
+  floorPlans: "Floor plans",
+  amenities: "Amenities",
+  pets: "Pets",
+  nameAfterAsk: "Ask about this one and your locator sends the name, address and current availability.",
+  mapUnavailable: "The map isn't available right now. The list above has every match.",
+  mapPartial: (placed: number, total: number) => `${placed.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} shown on the map. The list has them all.`,
+  close: "Close",
+  name: "Your name",
+  phone: "Mobile number",
+  moveIn: "Move-in date",
+  budget: "Monthly budget",
+  areas: "Areas you like",
+  areasHint: "Stone Oak, near downtown…",
+  message: "Anything else?",
+  send: "Send",
+  sending: "Sending…",
+  sendFailed: "That didn't send. Check your number and try again.",
+  sentTitle: "Got it",
+  sent: "A locator will text or call you shortly with options.",
+  sentWith: (firstName: string) => `${firstName} will text or call you shortly with options.`,
+  keepLooking: "Keep looking",
+  footer: "Rents, specials and availability change often and are set by each community. Apartment locating is free to renters. Lifestyle Design Realty is an equal housing opportunity brokerage.",
+} as const;
+
+const money = (n: number) => `$${n.toLocaleString("en-US")}`;
+
+export function rentLabel(apartment: Pick<PublicApartment, "rentMin" | "rentMax">): string {
+  const { rentMin, rentMax } = apartment;
+  if (rentMin !== null && rentMax !== null && rentMax > rentMin) return `${money(rentMin)} to ${money(rentMax)}/mo`;
+  if (rentMin !== null) return `From ${money(rentMin)}/mo`;
+  if (rentMax !== null) return `Up to ${money(rentMax)}/mo`;
+  return "Ask for current rent";
+}
+
+export function bedsLabel(apartment: Pick<PublicApartment, "bedsMin" | "bedsMax">): string {
+  const name = (n: number) => (n === 0 ? "Studio" : `${n} bed`);
+  const { bedsMin, bedsMax } = apartment;
+  if (bedsMin !== null && bedsMax !== null && bedsMax > bedsMin) return `${name(bedsMin)} to ${name(bedsMax)}`;
+  if (bedsMin !== null) return name(bedsMin);
+  if (bedsMax !== null) return `Up to ${name(bedsMax)}`;
+  return "Ask for floor plans";
+}
+
+export function secondChanceChips(flags: PublicApartment["secondChance"]): string[] {
+  return (Object.keys(APARTMENTS_COPY.needs) as SecondChanceKey[]).filter((key) => flags[key]).map((key) => `${APARTMENTS_COPY.needs[key]} OK`.replace("Income-restricted OK", "Income-restricted"));
+}
+
+/** Straight-line miles between two points. */
+export function distanceMiles(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const rad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 3958.8 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
+}

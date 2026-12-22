@@ -1,0 +1,929 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>LDR Leasing Tools</title>
+<style>
+:root{
+  --black:#0f0f0f;--gold:#c9a84c;--gold-soft:rgba(201,168,76,0.14);
+  --paper:#fdfcfa;--page-bg:#f2f0ec;--line:#e2ddd2;--text:#1c1c1c;
+  --muted:#767065;--red:#b42828;--red-soft:rgba(180,40,40,0.09);
+  --blue:#1a5fa8;--serif:Georgia,'Times New Roman',serif;
+  --sans:-apple-system,'Helvetica Neue',Arial,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{background:var(--page-bg);font-family:var(--sans);color:var(--text);}
+
+.topbar{background:var(--black);padding:18px 24px 12px;text-align:center;}
+.topbar::after{content:"";display:block;width:48px;height:2px;background:var(--gold);margin:9px auto 0;}
+.wordmark{font-family:var(--serif);color:var(--gold);letter-spacing:3px;font-size:19px;font-weight:400;}
+.subtitle{color:rgba(255,255,255,0.4);font-size:9.5px;letter-spacing:1.5px;text-transform:uppercase;margin-top:3px;}
+
+.tab-bar{display:flex;background:var(--black);border-bottom:2px solid var(--gold);padding:0 16px;overflow-x:auto;}
+.tab-btn{padding:11px 22px;font-family:var(--serif);font-size:12.5px;letter-spacing:0.4px;color:rgba(255,255,255,0.45);background:none;border:none;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-2px;transition:color 0.15s;white-space:nowrap;flex-shrink:0;}
+.tab-btn:hover{color:rgba(255,255,255,0.75);}
+.tab-btn.active{color:var(--gold);border-bottom:2px solid var(--gold);}
+
+.tab-panel{display:none;}
+.tab-panel.active{display:block;}
+.layout{display:flex;gap:22px;max-width:1300px;margin:0 auto;padding:20px 18px 60px;align-items:flex-start;}
+@media(max-width:960px){.layout{flex-direction:column;}}
+
+.form-panel{flex:0 0 390px;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:16px 16px 20px;position:sticky;top:12px;}
+@media(max-width:960px){.form-panel{position:static;flex:1 1 auto;width:100%;}}
+.panel-title{font-family:var(--serif);font-size:13.5px;color:var(--black);border-bottom:2px solid var(--gold);padding-bottom:6px;margin-bottom:12px;}
+.panel-desc{font-size:10.5px;color:var(--muted);line-height:1.6;margin-bottom:12px;}
+
+fieldset{border:none;padding:0;margin:0 0 13px;}
+legend{font-family:var(--serif);font-size:11.5px;letter-spacing:0.3px;color:var(--black);border-bottom:1px solid var(--gold);padding-bottom:4px;margin-bottom:8px;width:100%;}
+.field{margin-bottom:7px;}
+.field label{display:block;font-size:10px;color:var(--muted);margin-bottom:2px;}
+.field input[type=text],.field input[type=email],.field input[type=tel],
+.field input[type=number],.field input[type=date],.field select,.field textarea{
+  width:100%;padding:6px 8px;font-size:12px;border:1px solid var(--line);
+  border-radius:4px;font-family:var(--sans);color:var(--text);background:#fff;}
+.field textarea{resize:vertical;min-height:44px;}
+.row2{display:flex;gap:8px;}.row2 .field{flex:1;}
+.inline-calc{display:flex;gap:7px;align-items:flex-end;}
+.inline-calc .field{flex:1;margin-bottom:0;}
+.calc-btn{padding:5px 8px;font-size:10.5px;background:var(--black);color:var(--gold);border:none;border-radius:4px;cursor:pointer;height:29px;white-space:nowrap;}
+
+.check-row{display:flex;align-items:flex-start;gap:7px;font-size:11px;line-height:1.5;margin-bottom:6px;}
+.check-row input[type=checkbox]{width:auto;margin-top:2px;flex-shrink:0;}
+.flag-gold{background:var(--gold-soft);border:1px solid rgba(201,168,76,0.4);color:#3a3018;border-radius:4px;padding:9px 11px;font-size:11px;line-height:1.6;margin-top:5px;}
+.flag-red{background:var(--red-soft);border:1px solid rgba(180,40,40,0.22);color:var(--red);border-radius:4px;padding:7px 11px;font-size:10.5px;line-height:1.5;margin-top:4px;}
+.flag-gold strong,.flag-red strong{display:block;font-size:10px;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:3px;}
+.hidden{display:none!important;}
+
+.cert-box{background:#f5f5f0;border:1px solid var(--line);border-radius:4px;padding:9px 11px;margin-bottom:11px;}
+.cert-title{font-size:9.5px;text-transform:uppercase;letter-spacing:0.5px;color:var(--muted);margin-bottom:6px;}
+.btn-email{width:100%;padding:10px;background:var(--black);color:var(--gold);border:none;border-radius:4px;font-size:12.5px;letter-spacing:0.4px;cursor:pointer;margin-top:2px;}
+.btn-email:hover{background:#111;}
+.btn-ghost{background:none;color:var(--muted);border:1px solid var(--line);border-radius:4px;font-size:11px;cursor:pointer;width:100%;margin-top:6px;padding:7px;}
+
+.preview-panel{flex:1 1 auto;min-width:0;display:flex;justify-content:center;}
+
+/* ── SHARED DOC STYLES (tabs 1-3) ── */
+.doc-sheet{width:100%;max-width:650px;background:#fff;border:1px solid var(--line);box-shadow:0 4px 18px rgba(0,0,0,0.07);padding:0 0 24px;}
+.doc-hdr{background:var(--black);padding:20px 30px 16px;display:flex;justify-content:space-between;align-items:flex-start;}
+.brand{font-family:var(--serif);color:var(--gold);font-size:16px;letter-spacing:2px;}
+.brand-sub{color:rgba(255,255,255,0.38);font-size:8.5px;letter-spacing:0.9px;text-transform:uppercase;margin-top:2px;}
+.doc-title-r{text-align:right;}
+.doc-title-r .dt{color:#fff;font-family:var(--serif);font-size:16px;letter-spacing:2.5px;}
+.doc-title-r .dm{color:rgba(255,255,255,0.5);font-size:9.5px;margin-top:3px;line-height:1.7;}
+.dm .val{color:#fff;}
+.doc-body{padding:20px 30px 0;}
+
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--line);}
+.info-blk h4{font-size:8.5px;text-transform:uppercase;letter-spacing:1px;color:var(--gold);margin-bottom:5px;}
+.info-blk .iname{font-weight:700;font-size:12px;margin-bottom:2px;}
+.info-blk .iline{font-size:11px;color:#444;line-height:1.5;}
+
+.prospect-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-bottom:14px;}
+.pchip{background:#faf9f6;border:1px solid var(--line);border-radius:4px;padding:7px 8px;}
+.pchip .k{font-size:8px;text-transform:uppercase;letter-spacing:0.4px;color:var(--muted);margin-bottom:2px;}
+.pchip .v{font-size:12px;font-weight:700;}
+.ref-note{background:var(--gold-soft);border-left:3px solid var(--gold);padding:7px 11px;font-size:10.5px;color:#3a3018;line-height:1.6;}
+.ref-note strong{display:block;font-size:9px;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:2px;}
+
+.lc-section{margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--line);}
+.lc-section:last-of-type{border-bottom:none;margin-bottom:0;}
+.lc-section h4{font-size:8.5px;text-transform:uppercase;letter-spacing:1px;color:var(--gold);margin-bottom:8px;}
+.lc-row{display:flex;align-items:flex-end;justify-content:space-between;padding:4px 0;border-bottom:1px dotted var(--line);}
+.lc-row:last-child{border-bottom:none;}
+.lc-lbl{font-size:11px;color:var(--muted);}
+.lc-filled{font-size:12px;font-weight:600;color:var(--text);}
+.lc-blank{display:inline-block;min-width:150px;height:13px;border-bottom:1.5px solid #555;vertical-align:bottom;}
+.sig-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:8px;}
+.sig-line{border-top:1px solid var(--black);padding-top:4px;font-size:9px;color:var(--muted);}
+.sig-spacer{height:28px;}
+
+.bill-grid{display:flex;justify-content:space-between;gap:16px;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--line);}
+.bill-col{flex:1;}
+.bill-col h4{font-size:8.5px;letter-spacing:1px;text-transform:uppercase;color:var(--gold);margin-bottom:5px;}
+.bill-col .bname{font-weight:700;font-size:12px;margin-bottom:2px;}
+.bill-col .bline{font-size:11px;color:#444;line-height:1.5;}
+.chips4{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin-bottom:16px;}
+.chip{background:#faf9f6;border:1px solid var(--line);border-radius:4px;padding:7px 8px;}
+.chip .k{font-size:8px;text-transform:uppercase;letter-spacing:0.4px;color:var(--muted);margin-bottom:2px;}
+.chip .v{font-size:12px;font-weight:700;}
+table.items{width:100%;border-collapse:collapse;margin-bottom:4px;}
+table.items thead th{text-align:left;font-size:8.5px;text-transform:uppercase;letter-spacing:0.4px;color:#fff;background:var(--black);padding:7px 9px;}
+table.items thead th.amt{text-align:right;}
+table.items tbody td{padding:9px;font-size:12px;border-bottom:1px solid var(--line);vertical-align:top;}
+table.items tbody td.amt{text-align:right;font-weight:700;}
+.dsub{font-size:9.5px;color:var(--muted);margin-top:2px;}
+.totals-r{display:flex;justify-content:flex-end;margin-top:8px;}
+.totals-r table{border-collapse:collapse;width:210px;}
+.totals-r td{padding:4px 0;font-size:11.5px;}
+.totals-r tr.grand td{border-top:2px solid var(--black);font-weight:700;font-size:13px;padding-top:7px;}
+.totals-r td.label{color:var(--muted);}
+.totals-r td.val{text-align:right;}
+.remit-blk{margin-top:14px;padding-top:11px;border-top:1px solid var(--line);font-size:10.5px;color:#444;line-height:1.6;}
+.remit-blk h5{font-size:8.5px;text-transform:uppercase;letter-spacing:0.7px;color:var(--gold);margin:0 0 4px;}
+.vendor-flag{margin-top:10px;background:var(--gold-soft);border-left:3px solid var(--gold);padding:7px 10px;font-size:10px;color:#3a3018;line-height:1.6;}
+.vendor-flag strong{display:block;font-size:8.5px;text-transform:uppercase;letter-spacing:0.4px;margin-bottom:2px;}
+.doc-footer{text-align:center;font-size:8.5px;color:var(--muted);letter-spacing:0.3px;margin-top:18px;padding-top:11px;border-top:1px solid var(--line);}
+
+/* ── LEASE LISTING INVOICE (tab 4) ── */
+.ll-sheet{width:100%;max-width:650px;background:#fff;border:1px solid #d0d0d0;box-shadow:0 4px 18px rgba(0,0,0,0.07);}
+.ll-top{padding:24px 32px 18px;display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1px solid #e5e5e5;}
+.ll-co .ll-inv-label{font-size:22px;font-weight:700;color:var(--blue);font-family:var(--sans);margin-bottom:8px;}
+.ll-co .ll-co-name{font-weight:700;font-size:12.5px;margin-bottom:2px;}
+.ll-co .ll-co-addr{font-size:11px;color:#555;line-height:1.6;}
+.ll-logo{display:flex;align-items:center;justify-content:flex-end;}
+.ll-logo-box{text-align:center;padding-top:6px;}
+.ll-logo-text{font-family:var(--serif);font-size:13px;letter-spacing:3.5px;text-transform:uppercase;color:var(--black);font-weight:400;}
+.ll-logo-rule{width:100%;height:1px;background:var(--black);margin:5px 0 4px;}
+.ll-logo-line{font-family:var(--serif);font-size:9px;letter-spacing:5px;text-transform:uppercase;color:var(--black);}
+.ll-bill-bar{background:#eef3f8;padding:14px 32px;display:flex;gap:60px;}
+.ll-bill-sec .ll-bill-label{font-size:10.5px;font-weight:600;color:#555;margin-bottom:3px;}
+.ll-bill-sec .ll-bill-name{font-size:12.5px;color:var(--text);}
+.ll-det-bar{padding:12px 32px;background:#fafafa;border-bottom:1px solid #eee;border-top:1px solid #eee;}
+.ll-det-inner{display:flex;gap:32px;}
+.ll-det-item{font-size:11.5px;color:#444;}
+.ll-det-item .dk{font-size:9.5px;color:#888;margin-bottom:1px;}
+.ll-det-item .dv{font-weight:600;}
+.ll-items-wrap{padding:0 32px;}
+table.ll-items{width:100%;border-collapse:collapse;margin:0;}
+table.ll-items th{font-size:10px;color:#555;font-weight:600;border-bottom:1px solid #bbb;padding:9px 8px;text-align:left;}
+table.ll-items th.r{text-align:right;}
+table.ll-items th.c{text-align:center;}
+table.ll-items td{padding:12px 8px;font-size:12px;border-bottom:1px solid #eee;vertical-align:top;}
+table.ll-items td.r{text-align:right;}
+table.ll-items td.c{text-align:center;}
+table.ll-items td.num{color:#555;}
+.ll-total-bar{display:flex;justify-content:flex-end;padding:10px 32px 14px;border-bottom:1px solid #eee;}
+.ll-total-inner{text-align:right;}
+.ll-total-line{display:flex;justify-content:space-between;gap:40px;font-size:11.5px;padding:3px 0;color:#444;}
+.ll-total-line.grand{font-size:15px;font-weight:700;color:var(--text);border-top:2px solid var(--text);padding-top:7px;margin-top:4px;}
+.ll-payment{padding:14px 32px;border-bottom:1px solid #eee;font-size:11.5px;color:#444;line-height:1.7;}
+.ll-note-section{padding:14px 32px 22px;}
+.ll-note-title{font-size:14px;color:#333;margin-bottom:6px;}
+.ll-note-body{font-size:11.5px;color:#555;line-height:1.7;}
+.ll-ein-footer{text-align:center;font-size:9.5px;color:#aaa;padding:10px 32px 16px;letter-spacing:0.3px;}
+
+@media print{
+  .no-print{display:none!important;}
+  body>*:not(.printing){display:none!important;}
+  .printing{display:block!important;}
+  .doc-sheet,.ll-sheet{box-shadow:none!important;border:none!important;max-width:none!important;width:8.5in!important;}
+  @page{margin:0.35in;}
+}
+</style>
+</head>
+<body>
+
+<div class="topbar no-print">
+  <div class="wordmark">LIFESTYLE DESIGN REALTY</div>
+  <div class="subtitle">Leasing Document Generator</div>
+</div>
+
+<div class="tab-bar no-print">
+  <button class="tab-btn active" onclick="switchTab(1)">Guest Card</button>
+  <button class="tab-btn" onclick="switchTab(2)">Lease Confirmation</button>
+  <button class="tab-btn" onclick="switchTab(3)">Apt. Invoice</button>
+  <button class="tab-btn" onclick="switchTab(4)">Lease Listing Invoice</button>
+</div>
+
+<!-- ═══ TAB 1: GUEST CARD ═══ -->
+<div class="tab-panel active" id="panel1">
+<div class="layout">
+  <div class="form-panel no-print">
+    <div class="panel-title">Guest Card Generator</div>
+    <div class="panel-desc">Register your prospect with the community before the tour. Email the generated card to leasing staff to protect your commission.</div>
+    <fieldset>
+      <legend>Referring Agent</legend>
+      <div class="field"><label>Agent Name</label><input type="text" id="g-agentName" placeholder="Full name" oninput="sync('agentName',this.value);updateGC();"></div>
+      <div class="row2">
+        <div class="field"><label>Agent Email</label><input type="email" id="g-agentEmail" placeholder="agent@lifestyledesignrealty.com" oninput="sync('agentEmail',this.value);updateGC();"></div>
+        <div class="field"><label>Agent Phone</label><input type="tel" id="g-agentPhone" placeholder="(512) 555-0100" oninput="sync('agentPhone',this.value);updateGC();"></div>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Client / Prospect</legend>
+      <div class="field"><label>Client Full Name</label><input type="text" id="g-clientName" placeholder="Full name" oninput="sync('clientName',this.value);updateGC();"></div>
+      <div class="row2">
+        <div class="field"><label>Client Email</label><input type="email" id="g-clientEmail" placeholder="optional" oninput="updateGC();"></div>
+        <div class="field"><label>Client Phone</label><input type="tel" id="g-clientPhone" placeholder="optional" oninput="updateGC();"></div>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Community &amp; Prospect Details</legend>
+      <div class="field"><label>Community Name</label><input type="text" id="g-community" placeholder="e.g. The Grove at Domain" oninput="sync('community',this.value);updateGC();"></div>
+      <div class="field"><label>Leasing Contact Name</label><input type="text" id="g-leasingContact" placeholder="Leasing agent or manager name" oninput="updateGC();"></div>
+      <div class="row2">
+        <div class="field"><label>Desired Move-In Date</label><input type="date" id="g-moveIn" onchange="updateGC();"></div>
+        <div class="field"><label>Monthly Budget ($)</label><input type="number" id="g-budget" step="50" placeholder="1800" oninput="updateGC();"></div>
+      </div>
+      <div class="field"><label>Unit Type</label>
+        <select id="g-unitType" onchange="updateGC();">
+          <option value="">Select</option>
+          <option>Studio</option><option>1 Bedroom</option><option>2 Bedroom</option>
+          <option>3 Bedroom</option><option>2 Bed + Den</option><option>3 Bed + Den</option><option>Townhome</option>
+        </select>
+      </div>
+      <div class="field"><label>Notes (optional)</label><textarea id="g-notes" placeholder="Pet info, floor preference, accessibility needs, etc." oninput="updateGC();"></textarea></div>
+    </fieldset>
+    <button class="btn-email" onclick="emailDoc(1)">&#9993;&nbsp; Email Guest Card</button>
+    <button class="btn-ghost" onclick="clearTab(1)">Clear</button>
+  </div>
+  <div class="preview-panel">
+    <div class="doc-sheet" id="doc1">
+      <div class="doc-hdr">
+        <div>
+          <div class="brand">LIFESTYLE DESIGN REALTY</div>
+          <div class="brand-sub">P.O. Box 26031 &bull; Austin, TX 78755</div>
+          <div class="brand-sub">512-921-1502 &bull; steven@lifestyledesignrealty.com</div>
+        </div>
+        <div class="doc-title-r">
+          <div class="dt">GUEST CARD</div>
+          <div class="dm">Community: <span class="val" id="gc-community">&mdash;</span><br>Date: <span class="val" id="gc-date"></span></div>
+        </div>
+      </div>
+      <div class="doc-body">
+        <div style="font-size:10px;color:var(--muted);line-height:1.6;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--line);">
+          This guest card registers the prospect below as a client of Lifestyle Design Realty. All leasing activity for this prospect must be coordinated with the referring agent. Commission protections apply per the community&rsquo;s referral agreement.
+        </div>
+        <div class="two-col">
+          <div class="info-blk">
+            <h4>Referring Agent</h4>
+            <div class="iname" id="gc-agentName">&mdash;</div>
+            <div class="iline" id="gc-agentEmail">&mdash;</div>
+            <div class="iline" id="gc-agentPhone"></div>
+            <div class="iline" style="margin-top:4px;font-size:10px;color:#999;">Lifestyle Design Realty &bull; TX Licensed Brokerage</div>
+          </div>
+          <div class="info-blk">
+            <h4>Prospect / Client</h4>
+            <div class="iname" id="gc-clientName">&mdash;</div>
+            <div class="iline" id="gc-clientEmail"></div>
+            <div class="iline" id="gc-clientPhone"></div>
+          </div>
+        </div>
+        <div class="prospect-grid">
+          <div class="pchip"><div class="k">Community</div><div class="v" id="gc-comm2">&mdash;</div></div>
+          <div class="pchip"><div class="k">Leasing Contact</div><div class="v" id="gc-leasingContact">&mdash;</div></div>
+          <div class="pchip"><div class="k">Unit Type</div><div class="v" id="gc-unitType">&mdash;</div></div>
+          <div class="pchip"><div class="k">Desired Move-In</div><div class="v" id="gc-moveIn">&mdash;</div></div>
+          <div class="pchip"><div class="k">Monthly Budget</div><div class="v" id="gc-budget">&mdash;</div></div>
+          <div class="pchip"><div class="k">Registered By</div><div class="v">LDR</div></div>
+        </div>
+        <div id="gc-notesBlock" style="display:none;margin-bottom:12px;padding:7px 9px;background:#faf9f6;border:1px solid var(--line);border-radius:4px;font-size:11px;color:#444;">
+          <div style="font-size:8.5px;text-transform:uppercase;letter-spacing:0.4px;color:var(--muted);margin-bottom:3px;">Notes</div>
+          <div id="gc-notes"></div>
+        </div>
+        <div class="ref-note">
+          <strong>Commission Protection Notice</strong>
+          Lifestyle Design Realty has registered this prospect and is entitled to the agreed referral commission upon lease execution. Please confirm receipt by contacting the agent above.
+        </div>
+        <div class="doc-footer">Lifestyle Design Realty, LLC &bull; EIN 99-1495874 &bull; <span id="gc-footerAgent">&mdash;</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+<!-- ═══ TAB 2: LEASE CONFIRMATION ═══ -->
+<div class="tab-panel" id="panel2">
+<div class="layout">
+  <div class="form-panel no-print">
+    <div class="panel-title">Lease Confirmation Generator</div>
+    <div class="panel-desc">Email to leasing staff to fill in and return. Blank fields appear as fill-in lines on the document. Once returned, complete the form to generate your confirmed record.</div>
+    <fieldset>
+      <legend>Agent &amp; Client</legend>
+      <div class="field"><label>Agent Name</label><input type="text" id="lc-agentName" placeholder="Full name" oninput="sync('agentName',this.value);updateLC();"></div>
+      <div class="row2">
+        <div class="field"><label>Agent Email</label><input type="email" id="lc-agentEmail" placeholder="agent@ldr..." oninput="sync('agentEmail',this.value);updateLC();"></div>
+        <div class="field"><label>Agent Phone</label><input type="tel" id="lc-agentPhone" placeholder="(512) 555-0100" oninput="sync('agentPhone',this.value);updateLC();"></div>
+      </div>
+      <div class="field"><label>Client Full Name</label><input type="text" id="lc-clientName" placeholder="Full name" oninput="sync('clientName',this.value);updateLC();"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Community</legend>
+      <div class="field"><label>Community Name</label><input type="text" id="lc-community" placeholder="Community name" oninput="sync('community',this.value);updateLC();"></div>
+      <div class="field"><label>Management Company</label><input type="text" id="lc-mgmt" placeholder="e.g. Greystar" oninput="updateLC();"></div>
+      <div class="field"><label>Attn: General or Leasing Manager</label><input type="text" id="lc-pmName" placeholder="Name" oninput="updateLC();"></div>
+      <div class="field"><label>Billing Address</label><textarea id="lc-addr" placeholder="Street&#10;City, State ZIP" oninput="updateLC();"></textarea></div>
+    </fieldset>
+    <fieldset>
+      <legend>Confirmed Lease Details</legend>
+      <div class="row2">
+        <div class="field"><label>Confirmed Move-In Date</label><input type="date" id="lc-moveIn" onchange="updateLC();"></div>
+        <div class="field"><label>Unit Number</label><input type="text" id="lc-unit" placeholder="e.g. 214B" oninput="updateLC();"></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label>Monthly Rent ($)</label><input type="number" id="lc-rent" step="0.01" placeholder="1800.00" oninput="updateLC();"></div>
+        <div class="field"><label>Net Effective Rent ($)</label><input type="number" id="lc-ner" step="0.01" placeholder="1750.00" oninput="updateLC();"></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label>Lease Term (months)</label><input type="number" id="lc-term" placeholder="12" oninput="updateLC();"></div>
+        <div class="field"><label>Payment Terms</label>
+          <input type="text" id="lc-payTerms" value="Due on Receipt" readonly style="background:#f5f5f0;color:#666;">
+        </div>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Commission</legend>
+      <div class="field"><label>Commission Based On</label>
+        <select id="lc-commBasis" onchange="updateLC();">
+          <option value="gross">Gross Rent (Monthly Rent)</option>
+          <option value="ner">NER (Net Effective Rent)</option>
+        </select>
+      </div>
+      <div class="inline-calc">
+        <div class="field"><label>Commission %</label><input type="number" id="lc-commPct" step="0.01" placeholder="75" oninput="updateLC();"></div>
+        <div class="field"><label>Commission $</label><input type="number" id="lc-commAmt" step="0.01" placeholder="1350.00" oninput="updateLC();"></div>
+        <button class="calc-btn" onclick="calcComm()">Calc</button>
+      </div>
+      <div id="lc-mismatch" class="flag-red hidden" style="margin-top:5px;">% and $ do not match &mdash; verify before emailing.</div>
+    </fieldset>
+    <button class="btn-email" onclick="emailDoc(2)">&#9993;&nbsp; Email to Leasing Staff</button>
+    <button class="btn-ghost" onclick="clearTab(2)">Clear</button>
+  </div>
+  <div class="preview-panel">
+    <div class="doc-sheet" id="doc2">
+      <div class="doc-hdr">
+        <div>
+          <div class="brand">LIFESTYLE DESIGN REALTY</div>
+          <div class="brand-sub">P.O. Box 26031 &bull; Austin, TX 78755</div>
+          <div class="brand-sub">512-921-1502 &bull; steven@lifestyledesignrealty.com</div>
+        </div>
+        <div class="doc-title-r">
+          <div class="dt">LEASE CONFIRMATION</div>
+          <div class="dm">Community: <span class="val" id="lc-p-community">&mdash;</span><br>Date: <span class="val" id="lc-p-date"></span></div>
+        </div>
+      </div>
+      <div class="doc-body">
+        <div class="two-col" style="margin-bottom:12px;padding-bottom:10px;">
+          <div class="info-blk">
+            <h4>Referring Agent</h4>
+            <div class="iname" id="lc-p-agentName">&mdash;</div>
+            <div class="iline" id="lc-p-agentEmail"></div>
+            <div class="iline" id="lc-p-agentPhone"></div>
+          </div>
+          <div class="info-blk">
+            <h4>Client / Resident</h4>
+            <div class="iname" id="lc-p-clientName">&mdash;</div>
+          </div>
+        </div>
+        <div class="lc-section">
+          <h4>Confirmed Lease Details</h4>
+          <div class="lc-row"><span class="lc-lbl">Move-In Date</span><span id="lc-p-moveIn" class="lc-filled"></span><span id="lc-p-moveIn-b" class="lc-blank hidden"></span></div>
+          <div class="lc-row"><span class="lc-lbl">Unit Number</span><span id="lc-p-unit" class="lc-filled"></span><span id="lc-p-unit-b" class="lc-blank hidden"></span></div>
+          <div class="lc-row"><span class="lc-lbl">Monthly Rent</span><span id="lc-p-rent" class="lc-filled"></span><span id="lc-p-rent-b" class="lc-blank hidden"></span></div>
+          <div class="lc-row"><span class="lc-lbl">Net Effective Rent (NER)</span><span id="lc-p-ner" class="lc-filled"></span><span id="lc-p-ner-b" class="lc-blank hidden"></span></div>
+          <div class="lc-row"><span class="lc-lbl">Lease Term</span><span id="lc-p-term" class="lc-filled"></span><span id="lc-p-term-b" class="lc-blank hidden"></span></div>
+          <div class="lc-row"><span class="lc-lbl">Payment Terms</span><span class="lc-filled" id="lc-p-payTerms">Due on Receipt</span></div>
+        </div>
+        <div class="lc-section">
+          <h4>Commission Agreement</h4>
+          <div class="lc-row"><span class="lc-lbl">Commission Based On</span><span id="lc-p-commBasis" class="lc-filled"></span><span id="lc-p-commBasis-b" class="lc-blank hidden"></span></div>
+          <div class="lc-row"><span class="lc-lbl">Commission Rate</span><span id="lc-p-commPct" class="lc-filled"></span><span id="lc-p-commPct-b" class="lc-blank hidden"></span></div>
+          <div class="lc-row"><span class="lc-lbl">Commission Amount</span><span id="lc-p-commAmt" class="lc-filled"></span><span id="lc-p-commAmt-b" class="lc-blank hidden"></span></div>
+        </div>
+        <div class="lc-section">
+          <h4>Property Management</h4>
+          <div class="lc-row"><span class="lc-lbl">Management Company</span><span id="lc-p-mgmt" class="lc-filled"></span><span id="lc-p-mgmt-b" class="lc-blank hidden"></span></div>
+          <div class="lc-row"><span class="lc-lbl">Contact</span><span id="lc-p-pmName" class="lc-filled"></span><span id="lc-p-pmName-b" class="lc-blank hidden"></span></div>
+        </div>
+        <div class="lc-section" style="border-bottom:none;">
+          <h4>Confirmation &amp; Signature</h4>
+          <div style="font-size:10.5px;color:#555;line-height:1.7;margin-bottom:12px;">By signing below, the leasing representative confirms the lease details above are accurate and acknowledges the referral commission agreement with Lifestyle Design Realty.</div>
+          <div class="sig-grid">
+            <div><div class="sig-spacer"></div><div class="sig-line">Leasing Staff Signature</div></div>
+            <div><div class="sig-spacer"></div><div class="sig-line">Printed Name &amp; Title</div></div>
+            <div style="margin-top:12px;"><div class="sig-spacer"></div><div class="sig-line">Date</div></div>
+            <div style="margin-top:12px;"><div class="sig-spacer"></div><div class="sig-line">Management Company</div></div>
+          </div>
+        </div>
+        <div class="doc-footer">Lifestyle Design Realty, LLC &bull; EIN 99-1495874 &bull; Agent: <span id="lc-p-footerAgent">&mdash;</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+<!-- ═══ TAB 3: APT INVOICE ═══ -->
+<div class="tab-panel" id="panel3">
+<div class="layout">
+  <div class="form-panel no-print">
+    <div class="panel-title">Apartment Invoice Generator</div>
+    <div class="panel-desc">Complete the Lease Confirmation tab first. Lease details carry over automatically. Add invoice number and handle any new community credentialing below.</div>
+    <fieldset>
+      <legend>Agent &amp; Client</legend>
+      <div class="field"><label>Agent Name</label><input type="text" id="inv-agentName" placeholder="Full name" oninput="sync('agentName',this.value);updateINV();"></div>
+      <div class="row2">
+        <div class="field"><label>Agent Email</label><input type="email" id="inv-agentEmail" placeholder="agent@ldr..." oninput="sync('agentEmail',this.value);updateINV();"></div>
+        <div class="field"><label>Agent Phone</label><input type="tel" id="inv-agentPhone" oninput="sync('agentPhone',this.value);updateINV();"></div>
+      </div>
+      <div class="field"><label>Client Name</label><input type="text" id="inv-clientName" placeholder="Full name" oninput="sync('clientName',this.value);updateINV();"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Invoice Details</legend>
+      <div class="row2">
+        <div class="field"><label>Invoice #</label><input type="text" id="inv-num" placeholder="LDR-0001" oninput="updateINV();"></div>
+        <div class="field"><label>Invoice Date</label><input type="date" id="inv-date" onchange="updateINV();"></div>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Vendor Credentialing</legend>
+      <div class="check-row">
+        <input type="checkbox" id="inv-newComm" onchange="updateINV();">
+        <label for="inv-newComm">First invoice to this community</label>
+      </div>
+      <div id="inv-vendorBlock" class="flag-gold hidden">
+        <strong>Action Required</strong>
+        LDR is already a compliant vendor. The GM or AM at the property must invite or approve LDR &mdash; not leasing staff. Notify Steven so he can contact them directly.
+        <div class="field" style="margin-top:8px;margin-bottom:4px;">
+          <label>Vendor Portal</label>
+          <select id="inv-portal" onchange="updateINV();">
+            <option value="">Select</option>
+            <option>Rent Cafe</option><option>Net Vendor</option><option>OPS Technology</option><option>Other / Unknown</option>
+          </select>
+        </div>
+        <div class="check-row" style="margin-top:3px;">
+          <input type="checkbox" id="inv-stevenNotified" onchange="updateINV();">
+          <label for="inv-stevenNotified">Steven has been notified to contact the GM or AM</label>
+        </div>
+        <div id="inv-stevenWarn" class="flag-red hidden" style="margin-top:4px;">Notify Steven before emailing this invoice.</div>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Payment Method</legend>
+      <div class="field"><label>Preferred Remit Method</label>
+        <select id="inv-payMethod" onchange="updateINV();">
+          <option value="">Select method</option>
+          <option value="ach">ACH &mdash; contact broker for bank info</option>
+          <option value="zelle">Zelle &mdash; steven@lifestyledesignrealty.com</option>
+          <option value="check">Check &mdash; P.O. Box 26031, Austin, TX 78755</option>
+          <option value="portal">Via vendor portal (community system)</option>
+        </select>
+      </div>
+      <div class="field"><label>Additional Notes (optional)</label><textarea id="inv-remit" placeholder="e.g. Reference invoice # in memo." oninput="updateINV();"></textarea></div>
+    </fieldset>
+    <div class="cert-box">
+      <div class="cert-title">Before Emailing</div>
+      <div class="check-row"><input type="checkbox" id="inv-fub"><label for="inv-fub">Lease confirmation uploaded to FUB deal room</label></div>
+      <div class="check-row"><input type="checkbox" id="inv-cert"><label for="inv-cert">All information is accurate and complete</label></div>
+    </div>
+    <button class="btn-email" onclick="emailDoc(3)">&#9993;&nbsp; Email Invoice</button>
+    <button class="btn-ghost" onclick="clearTab(3)">Clear</button>
+  </div>
+  <div class="preview-panel">
+    <div class="doc-sheet" id="doc3">
+      <div class="doc-hdr">
+        <div>
+          <div class="brand">LIFESTYLE DESIGN REALTY</div>
+          <div class="brand-sub">P.O. Box 26031 &bull; Austin, TX 78755</div>
+          <div class="brand-sub">512-921-1502 &bull; steven@lifestyledesignrealty.com</div>
+        </div>
+        <div class="doc-title-r">
+          <div class="dt">INVOICE</div>
+          <div class="dm"># <span class="val" id="inv-p-num">&mdash;</span><br>Date: <span class="val" id="inv-p-date">&mdash;</span></div>
+        </div>
+      </div>
+      <div class="doc-body">
+        <div class="bill-grid">
+          <div class="bill-col">
+            <h4>Bill To</h4>
+            <div class="bname" id="inv-p-mgmt">&mdash;</div>
+            <div class="bline" id="inv-p-billBlock"></div>
+          </div>
+          <div class="bill-col">
+            <h4>Referring Agent</h4>
+            <div class="bname" id="inv-p-agentName">&mdash;</div>
+            <div class="bline" id="inv-p-agentBlock"></div>
+          </div>
+        </div>
+        <div class="chips4">
+          <div class="chip"><div class="k">Resident</div><div class="v" id="inv-p-client">&mdash;</div></div>
+          <div class="chip"><div class="k">Unit</div><div class="v" id="inv-p-unit">&mdash;</div></div>
+          <div class="chip"><div class="k">Move-In</div><div class="v" id="inv-p-moveIn">&mdash;</div></div>
+          <div class="chip"><div class="k">Term</div><div class="v" id="inv-p-term">&mdash;</div></div>
+        </div>
+        <table class="items">
+          <thead><tr><th>Description</th><th class="amt">Amount</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>
+                Leasing commission &mdash; <span id="inv-p-comm2">&mdash;</span>, Unit <span id="inv-p-unit2">&mdash;</span>
+                <div class="dsub">Rent: $<span id="inv-p-rent">0.00</span>&nbsp;|&nbsp;NER: $<span id="inv-p-ner">0.00</span>&nbsp;|&nbsp;<span id="inv-p-commPct">0</span>% of <span id="inv-p-commBasis">Gross Rent</span></div>
+              </td>
+              <td class="amt">$<span id="inv-p-commAmt">0.00</span></td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="totals-r">
+          <table>
+            <tr><td class="label">Payment Terms</td><td class="val" id="inv-p-payTerms">Due on Receipt</td></tr>
+            <tr class="grand"><td class="label">Total Due</td><td class="val">$<span id="inv-p-total">0.00</span></td></tr>
+          </table>
+        </div>
+        <div class="remit-blk" id="inv-p-remitBlock" style="display:none;">
+          <h5>Remit To</h5>
+          <div id="inv-p-remit"></div>
+        </div>
+        <div class="vendor-flag" id="inv-p-vendorFlag" style="display:none;">
+          <strong>Vendor Credentialing Note</strong>
+          LDR is already a compliant vendor. The GM or AM at this community needs to invite or approve LDR in <span id="inv-p-portal">their vendor portal</span>. Contact Steven Van Orden at 512-921-1502.
+        </div>
+        <div class="doc-footer">Lifestyle Design Realty, LLC &bull; EIN 99-1495874 &bull; <span id="inv-p-footerAgent">&mdash;</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+<!-- ═══ TAB 4: LEASE LISTING INVOICE ═══ -->
+<div class="tab-panel" id="panel4">
+<div class="layout">
+  <div class="form-panel no-print">
+    <div class="panel-title">Lease Listing Invoice Generator</div>
+    <div class="panel-desc">Invoice your lease listing client directly. Billed to the property owner. Matches our QuickBooks invoice format.</div>
+    <fieldset>
+      <legend>Agent</legend>
+      <div class="field"><label>Agent Name</label><input type="text" id="ll-agentName" placeholder="Full name" oninput="sync('agentName',this.value);updateLL();"></div>
+      <div class="field"><label>Agent Email</label><input type="email" id="ll-agentEmail" placeholder="agent@lifestyledesignrealty.com" oninput="sync('agentEmail',this.value);updateLL();"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Bill To (Owner / Client)</legend>
+      <div class="field"><label>Client / Owner Name</label><input type="text" id="ll-clientName" placeholder="Full name" oninput="updateLL();"></div>
+      <div class="field"><label>Client Email (for your records)</label><input type="email" id="ll-clientEmail" placeholder="optional" oninput="updateLL();"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Invoice Details</legend>
+      <div class="row2">
+        <div class="field"><label>Invoice #</label><input type="text" id="ll-invNum" placeholder="1041" oninput="updateLL();"></div>
+        <div class="field"><label>Invoice Date</label><input type="date" id="ll-invDate" onchange="updateLL();"></div>
+      </div>
+      <div class="field"><label>Payment Terms</label>
+        <input type="text" id="ll-terms" value="Due on Receipt" readonly style="background:#f5f5f0;color:#666;">
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Service &amp; Property</legend>
+      <div class="field"><label>Property Address (Description)</label><input type="text" id="ll-addr" placeholder="e.g. 136 Caterpillar" oninput="updateLL();"></div>
+      <div class="field"><label>Commission Amount ($)</label><input type="number" id="ll-amt" step="0.01" placeholder="1725.00" oninput="updateLL();"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Payment Instructions</legend>
+      <div class="check-row">
+        <input type="checkbox" id="ll-zelle" checked onchange="updateLL();">
+        <label for="ll-zelle">Include Zelle option (Steven@lifestyledesignrealty.com)</label>
+      </div>
+      <div class="check-row">
+        <input type="checkbox" id="ll-ach" onchange="updateLL();">
+        <label for="ll-ach">Include ACH option (contact broker for bank info)</label>
+      </div>
+      <div class="check-row">
+        <input type="checkbox" id="ll-pobox" checked onchange="updateLL();">
+        <label for="ll-pobox">Include check / PO Box option (P.O. Box 26031, Austin, TX 78755)</label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Note to Customer</legend>
+      <div class="field"><textarea id="ll-note" rows="3" oninput="updateLL();">Attached is our W-9 for your records. We greatly appreciate your partnership and look forward to continuing to work together.</textarea></div>
+    </fieldset>
+    <button class="btn-email" onclick="emailDoc(4)">&#9993;&nbsp; Email Invoice</button>
+    <button class="btn-ghost" onclick="clearTab(4)">Clear</button>
+  </div>
+  <div class="preview-panel">
+    <div class="ll-sheet" id="doc4">
+      <div class="ll-top">
+        <div class="ll-co">
+          <div class="ll-inv-label">INVOICE</div>
+          <div class="ll-co-name">Lifestyle Design Realty, LLC</div>
+          <div class="ll-co-addr">
+            P.O. Box 26031<br>
+            Austin, TX 78755<br>
+            broker@lifestyledesignrealty.com<br>
+            (512) 939-8880
+          </div>
+        </div>
+        <div class="ll-logo">
+          <div class="ll-logo-box">
+            <div class="ll-logo-text">LIFESTYLE DESIGN</div>
+            <div class="ll-logo-rule"></div>
+            <div class="ll-logo-line">REALTY</div>
+          </div>
+        </div>
+      </div>
+      <div class="ll-bill-bar">
+        <div class="ll-bill-sec">
+          <div class="ll-bill-label">Bill to</div>
+          <div class="ll-bill-name" id="ll-p-clientName">&mdash;</div>
+        </div>
+        <div class="ll-bill-sec">
+          <div class="ll-bill-label">Ship to</div>
+          <div class="ll-bill-name" id="ll-p-clientName2">&mdash;</div>
+        </div>
+      </div>
+      <div class="ll-det-bar">
+        <div class="ll-det-inner">
+          <div class="ll-det-item"><div class="dk">Invoice no.</div><div class="dv" id="ll-p-num">&mdash;</div></div>
+          <div class="ll-det-item"><div class="dk">Terms</div><div class="dv" id="ll-p-terms">Due on Receipt</div></div>
+          <div class="ll-det-item"><div class="dk">Invoice date</div><div class="dv" id="ll-p-invDate">&mdash;</div></div>
+          
+        </div>
+      </div>
+      <div class="ll-items-wrap">
+        <table class="ll-items">
+          <thead>
+            <tr>
+              <th style="width:28px;">#</th>
+              <th>Product or service</th>
+              <th>Description</th>
+              <th class="c" style="width:40px;">Qty</th>
+              <th class="r" style="width:90px;">Rate</th>
+              <th class="r" style="width:90px;">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="num">1.</td>
+              <td><strong>Residential Lease Invoice</strong></td>
+              <td id="ll-p-addr">&mdash;</td>
+              <td class="c">1</td>
+              <td class="r">$<span id="ll-p-rate">0.00</span></td>
+              <td class="r">$<span id="ll-p-amt">0.00</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="ll-total-bar">
+        <div class="ll-total-inner">
+          <div class="ll-total-line grand">
+            <span>Total</span>
+            <span>$<span id="ll-p-total">0.00</span></span>
+          </div>
+        </div>
+      </div>
+      <div class="ll-payment" id="ll-p-payment"></div>
+      <div class="ll-note-section" id="ll-p-noteSection" style="display:none;">
+        <div class="ll-note-title">Note to customer</div>
+        <div class="ll-note-body" id="ll-p-note"></div>
+      </div>
+      <div class="ll-ein-footer">Lifestyle Design Realty, LLC &bull; EIN 99-1495874 &bull; P.O. Box 26031, Austin, TX 78755</div>
+    </div>
+  </div>
+</div>
+</div>
+
+<script>
+var shared={agentName:'',agentEmail:'',agentPhone:'',clientName:'',community:''};
+var activeTab=1;
+
+function sync(key,val){
+  shared[key]=val;
+  var maps={
+    agentName:['g-agentName','lc-agentName','inv-agentName','ll-agentName'],
+    agentEmail:['g-agentEmail','lc-agentEmail','inv-agentEmail','ll-agentEmail'],
+    agentPhone:['g-agentPhone','lc-agentPhone','inv-agentPhone'],
+    clientName:['g-clientName','lc-clientName','inv-clientName'],
+    community:['g-community','lc-community']
+  };
+  if(maps[key]){maps[key].forEach(function(id){var el=document.getElementById(id);if(el&&el!==document.activeElement&&!el.value)el.value=val;});}
+}
+
+function gv(id){var e=document.getElementById(id);return e?e.value:'';}
+function gc(id){var e=document.getElementById(id);return e?e.checked:false;}
+function st(id,v){var e=document.getElementById(id);if(e)e.textContent=(v&&v.toString().trim().length)?v:'—';}
+function money(n){n=parseFloat(n);return isNaN(n)?'0.00':n.toFixed(2);}
+function fmtDate(d){
+  if(!d)return'';
+  var p=d.split('-');
+  if(p.length!==3)return d;
+  return new Date(parseInt(p[0]),parseInt(p[1])-1,parseInt(p[2])).toLocaleDateString('en-US',{year:'numeric',month:'short',day:'numeric'});
+}
+function fmtMDY(d){
+  if(!d)return'—';
+  var p=d.split('-');
+  if(p.length!==3)return d;
+  return (parseInt(p[1])).toString().padStart(2,'0')+'/'+parseInt(p[2]).toString().padStart(2,'0')+'/'+p[0];
+}
+function dueDate(invDate,terms){
+  if(!invDate)return'—';
+  var p=invDate.split('-');
+  var d=new Date(parseInt(p[0]),parseInt(p[1])-1,parseInt(p[2]));
+  var days=0;
+  if(terms==='Due on Receipt'){return fmtMDY(invDate);}
+  var m=terms.match(/Net\s*(\d+)/);
+  if(m)days=parseInt(m[1]);
+  d.setDate(d.getDate()+days);
+  return (d.getMonth()+1).toString().padStart(2,'0')+'/'+d.getDate().toString().padStart(2,'0')+'/'+d.getFullYear();
+}
+function today(){return new Date().toLocaleDateString('en-US',{year:'numeric',month:'short',day:'numeric'});}
+function todayISO(){return new Date().toISOString().split('T')[0];}
+function show(id){var e=document.getElementById(id);if(e)e.classList.remove('hidden');}
+function hide(id){var e=document.getElementById(id);if(e)e.classList.add('hidden');}
+
+function lcf(baseId,value){
+  var fe=document.getElementById(baseId);
+  var be=document.getElementById(baseId+'-b');
+  if(value&&value.trim()&&value!=='—'){
+    if(fe){fe.textContent=value;fe.classList.remove('hidden');}
+    if(be)be.classList.add('hidden');
+  } else {
+    if(fe)fe.classList.add('hidden');
+    if(be)be.classList.remove('hidden');
+  }
+}
+
+function switchTab(n){
+  document.getElementById('panel'+activeTab).classList.remove('active');
+  document.querySelectorAll('.tab-btn')[activeTab-1].classList.remove('active');
+  activeTab=n;
+  document.getElementById('panel'+n).classList.add('active');
+  document.querySelectorAll('.tab-btn')[n-1].classList.add('active');
+  var sm={1:{agentName:'g-agentName',agentEmail:'g-agentEmail',agentPhone:'g-agentPhone',clientName:'g-clientName',community:'g-community'},
+           2:{agentName:'lc-agentName',agentEmail:'lc-agentEmail',agentPhone:'lc-agentPhone',clientName:'lc-clientName',community:'lc-community'},
+           3:{agentName:'inv-agentName',agentEmail:'inv-agentEmail',agentPhone:'inv-agentPhone',clientName:'inv-clientName'},
+           4:{agentName:'ll-agentName',agentEmail:'ll-agentEmail'}};
+  var m=sm[n];
+  if(m){Object.keys(m).forEach(function(k){var el=document.getElementById(m[k]);if(el&&!el.value&&shared[k])el.value=shared[k];});}
+  updateAll();
+  window.scrollTo(0,0);
+}
+
+function calcComm(){
+  var basis=gv('lc-commBasis');
+  var rent=basis==='ner'?(parseFloat(gv('lc-ner'))||0):(parseFloat(gv('lc-rent'))||0);
+  var pct=parseFloat(gv('lc-commPct'))||0;
+  document.getElementById('lc-commAmt').value=(rent*pct/100).toFixed(2);
+  updateLC();
+}
+
+function checkMismatch(){
+  var basis=gv('lc-commBasis');
+  var rent=basis==='ner'?(parseFloat(gv('lc-ner'))||0):(parseFloat(gv('lc-rent'))||0);
+  var pct=parseFloat(gv('lc-commPct'))||0;
+  var ent=parseFloat(gv('lc-commAmt'))||0;
+  var exp=parseFloat((rent*pct/100).toFixed(2));
+  if(pct>0&&ent>0&&Math.abs(exp-ent)>0.02){show('lc-mismatch');}else{hide('lc-mismatch');}
+}
+
+function updateGC(){
+  st('gc-date',today());
+  st('gc-community',gv('g-community'));st('gc-comm2',gv('g-community'));
+  st('gc-agentName',gv('g-agentName'));st('gc-agentEmail',gv('g-agentEmail'));
+  st('gc-agentPhone',gv('g-agentPhone'));
+  st('gc-clientName',gv('g-clientName'));st('gc-clientEmail',gv('g-clientEmail'));
+  st('gc-clientPhone',gv('g-clientPhone'));
+  st('gc-leasingContact',gv('g-leasingContact')||'—');
+  st('gc-unitType',gv('g-unitType')||'—');
+  st('gc-moveIn',fmtDate(gv('g-moveIn'))||'—');
+  st('gc-budget',gv('g-budget')?'$'+parseFloat(gv('g-budget')).toLocaleString():'—');
+  var notes=gv('g-notes');
+  document.getElementById('gc-notesBlock').style.display=notes?'block':'none';
+  st('gc-notes',notes);
+  st('gc-footerAgent',gv('g-agentName'));
+}
+
+function updateLC(){
+  st('lc-p-date',today());
+  st('lc-p-community',gv('lc-community'));
+  st('lc-p-agentName',gv('lc-agentName'));
+  st('lc-p-agentEmail',gv('lc-agentEmail'));
+  st('lc-p-agentPhone',gv('lc-agentPhone'));
+  st('lc-p-clientName',gv('lc-clientName'));
+  lcf('lc-p-moveIn',fmtDate(gv('lc-moveIn')));
+  lcf('lc-p-unit',gv('lc-unit'));
+  lcf('lc-p-rent',gv('lc-rent')?'$'+money(gv('lc-rent')):'');
+  lcf('lc-p-ner',gv('lc-ner')?'$'+money(gv('lc-ner')):'');
+  lcf('lc-p-term',gv('lc-term')?gv('lc-term')+' months':'');
+  st('lc-p-payTerms',gv('lc-payTerms'));
+  var bl=gv('lc-commBasis')==='ner'?'NER':'Gross Rent';
+  lcf('lc-p-commBasis',gv('lc-commPct')?bl:'');
+  lcf('lc-p-commPct',gv('lc-commPct')?gv('lc-commPct')+'%':'');
+  lcf('lc-p-commAmt',gv('lc-commAmt')?'$'+money(gv('lc-commAmt')):'');
+  lcf('lc-p-mgmt',gv('lc-mgmt'));
+  lcf('lc-p-pmName',gv('lc-pmName'));
+  st('lc-p-footerAgent',gv('lc-agentName'));
+  checkMismatch();
+}
+
+function updateINV(){
+  st('inv-p-num',gv('inv-num'));
+  st('inv-p-date',fmtDate(gv('inv-date'))||'—');
+  st('inv-p-agentName',gv('inv-agentName'));
+  var ab=[];
+  if(gv('inv-agentEmail'))ab.push(gv('inv-agentEmail'));
+  if(gv('inv-agentPhone'))ab.push(gv('inv-agentPhone'));
+  document.getElementById('inv-p-agentBlock').innerHTML=ab.join('<br>');
+  st('inv-p-mgmt',gv('lc-mgmt'));
+  var bb=[];
+  if(gv('lc-pmName'))bb.push('Attn: '+gv('lc-pmName'));
+  if(gv('lc-addr'))bb.push(gv('lc-addr'));
+  document.getElementById('inv-p-billBlock').innerHTML=bb.join('<br>');
+  var cn=gv('inv-clientName')||gv('lc-clientName');
+  st('inv-p-client',cn);
+  st('inv-p-unit',gv('lc-unit'));st('inv-p-unit2',gv('lc-unit'));
+  st('inv-p-moveIn',fmtDate(gv('lc-moveIn'))||'—');
+  st('inv-p-term',gv('lc-term')?gv('lc-term')+' mo':'—');
+  st('inv-p-comm2',gv('lc-community'));
+  document.getElementById('inv-p-rent').textContent=money(gv('lc-rent'));
+  document.getElementById('inv-p-ner').textContent=money(gv('lc-ner'));
+  document.getElementById('inv-p-commPct').textContent=gv('lc-commPct')||'0';
+  document.getElementById('inv-p-commBasis').textContent=gv('lc-commBasis')==='ner'?'NER':'Gross Rent';
+  document.getElementById('inv-p-commAmt').textContent=money(gv('lc-commAmt'));
+  document.getElementById('inv-p-total').textContent=money(gv('lc-commAmt'));
+  st('inv-p-payTerms',gv('lc-payTerms'));
+  var pm=gv('inv-payMethod');
+  var pmText={
+    ach:'ACH payment available. Contact broker at 512-921-1502 or steven@lifestyledesignrealty.com for bank information.',
+    zelle:'Payment can be made via Zelle to steven@lifestyledesignrealty.com',
+    check:'Checks payable to Lifestyle Design Realty, LLC<br>P.O. Box 26031, Austin, TX 78755',
+    portal:'Payment to be processed through the community vendor portal.'
+  };
+  var remitLines=[];
+  if(pm&&pmText[pm])remitLines.push(pmText[pm]);
+  var remitNote=gv('inv-remit');
+  if(remitNote)remitLines.push(remitNote);
+  var rb=document.getElementById('inv-p-remitBlock');
+  rb.style.display=remitLines.length?'block':'none';
+  document.getElementById('inv-p-remit').innerHTML=remitLines.join('<br>');
+  var isNew=gc('inv-newComm');
+  if(isNew){show('inv-vendorBlock');}else{hide('inv-vendorBlock');}
+  document.getElementById('inv-p-vendorFlag').style.display=isNew?'block':'none';
+  st('inv-p-portal',gv('inv-portal')||'their vendor portal');
+  if(isNew&&!gc('inv-stevenNotified')){show('inv-stevenWarn');}else{hide('inv-stevenWarn');}
+  st('inv-p-footerAgent',gv('inv-agentName'));
+}
+
+function updateLL(){
+  var cn=gv('ll-clientName');
+  st('ll-p-clientName',cn);st('ll-p-clientName2',cn);
+  st('ll-p-num',gv('ll-invNum'));
+  st('ll-p-terms',gv('ll-terms'));
+  var id=gv('ll-invDate');
+  st('ll-p-invDate',fmtMDY(id));
+  st('ll-p-addr',gv('ll-addr'));
+  var amt=money(gv('ll-amt'));
+  document.getElementById('ll-p-rate').textContent=amt;
+  document.getElementById('ll-p-amt').textContent=amt;
+  document.getElementById('ll-p-total').textContent=amt;
+  var payLines=[];
+  if(gc('ll-zelle'))payLines.push('Payment can be made via Zelle to Steven@lifestyledesignrealty.com');
+  if(gc('ll-ach'))payLines.push('ACH payment available &mdash; contact broker at 512-921-1502 or steven@lifestyledesignrealty.com for bank information');
+  if(gc('ll-pobox'))payLines.push('Checks payable to Lifestyle Design Realty, LLC &bull; P.O. Box 26031, Austin, TX 78755');
+  var payEl=document.getElementById('ll-p-payment');
+  payEl.innerHTML=payLines.join('<br>');
+  payEl.style.display=payLines.length?'block':'none';
+  var note=gv('ll-note');
+  var noteSection=document.getElementById('ll-p-noteSection');
+  noteSection.style.display=note?'block':'none';
+  document.getElementById('ll-p-note').textContent=note;
+}
+
+function updateAll(){updateGC();updateLC();updateINV();updateLL();}
+
+function emailDoc(n){
+  if(n===3){
+    if(gc('inv-newComm')&&!gc('inv-stevenNotified')){alert('Notify Steven before emailing this invoice.');return;}
+    if(!gc('inv-fub')){alert('Confirm the lease doc is in the FUB deal room first.');return;}
+    if(!gc('inv-cert')){alert('Certify that all information is accurate before emailing.');return;}
+  }
+  var target=document.getElementById('doc'+n);
+  if(!target){window.print();return;}
+  var allDocs=[1,2,3,4];
+  var containers={};
+  allDocs.forEach(function(i){
+    var el=document.getElementById('doc'+i);
+    if(el){
+      var panel=document.getElementById('panel'+i);
+      containers[i]=panel;
+      if(i!==n)panel.classList.remove('active');
+    }
+  });
+  document.getElementById('panel'+n).classList.add('printing');
+  window.print();
+  setTimeout(function(){
+    document.getElementById('panel'+n).classList.remove('printing');
+    document.getElementById('panel'+activeTab).classList.add('active');
+  },600);
+}
+
+function clearTab(n){
+  if(!confirm('Clear this tab?'))return;
+  document.querySelectorAll('#panel'+n+' input,#panel'+n+' select,#panel'+n+' textarea').forEach(function(el){
+    if(el.type==='checkbox')el.checked=(el.id==='ll-zelle'||el.id==='ll-pobox');
+    else if(el.tagName==='SELECT')el.selectedIndex=0;
+    else el.value='';
+  });
+  if(n===2)document.getElementById('lc-payTerms').value='Due on Receipt';
+  if(n===3)document.getElementById('inv-date').value=todayISO();
+  if(n===4){
+    document.getElementById('ll-invDate').value=todayISO();
+    document.getElementById('ll-terms').value='Due on Receipt';
+    document.getElementById('ll-note').value="Attached is our W-9 for your records. We greatly appreciate your partnership and look forward to continuing to work together.";
+  }
+  updateAll();
+}
+
+document.getElementById('inv-date').value=todayISO();
+document.getElementById('ll-invDate').value=todayISO();
+document.getElementById('ll-note').value="Attached is our W-9 for your records. We greatly appreciate your partnership and look forward to continuing to work together.";
+updateAll();
+</script>
+</body>
+</html>

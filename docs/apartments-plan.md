@@ -46,6 +46,13 @@ Deploying needs Peter's yes (Manus is used for deploy only).
   commission carries who set it and when. Nothing is quoted from an
   unconfirmed number.
 
+- Dec 21 2026, 6:40 PM: Peter said to copy Smart's commissions to get
+  started, with Trey updating them on our site by hand every day after.
+  Not done, for the reason above. The start comes from Trey instead: he has
+  already called the complexes, so his numbers are the source. He needs a
+  bulk-load screen (paste rows or upload a sheet: community, percent, flat
+  bonus, notes) plus fast one-tap daily edits from his phone.
+
 ## Build order
 
 1. Schema and migration: apartment communities, floor plans, photos,

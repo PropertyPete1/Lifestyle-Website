@@ -62,6 +62,35 @@ Deploying needs Peter's yes (Manus is used for deploy only).
   yes, built in our own code and our own look. Not done: going back into the
   logged-in app, reusing its design or its data.
 
+- Dec 21 2026, 6:58-7:07 PM, Peter: a second Claude chat ("Commission
+  spreadsheet from Smart Apartment Data") is making a Google Sheet of
+  apartment complexes and emailing it to Trey. Peter's words there: "email it
+  to Trey it should be automatically updated, and we can see it automatically
+  once he updates it. Edit gets updated automatically on the site." As of
+  7:03 PM that chat had checked Smart's terms and was listing complexes from
+  OpenStreetMap for SA, Austin, DFW and Houston, not from Smart. So the sheet
+  is the place Trey types pay, and the site reads it.
+  Site side (to build): a keyed import door, POST /api/apartments/commissions
+  with the sheet as CSV text, same parser as the paste box
+  (parseBulkCommissions), same pattern as /api/deals/import (only the key's
+  SHA-256 stored). A daily Claude scheduled task reads the sheet through the
+  Drive connector and posts it. The sheet stays private; no paid API. Read
+  the sheet's real header row once it exists and add any missing column
+  names to HEADER_ALIASES rather than asking anyone to rename columns.
+
+- Dec 21 2026, 7:08 PM, Trey by text, relayed by Peter ("he recommends
+  having all apartments on it anyways"): "I would honestly keep them all
+  available, a common thing I see on Reddit about these other locator places
+  is that they don't have 'access to all complexes'. I don't want that optic.
+  If anything make it rank from highest to lowest rated via google ratings."
+  THIS REPLACES the 6:51 PM rule. Renters see every live complex, paying or
+  not. Pay stays locator-only; the locator's default list is still sorted by
+  pay and flags "no pay on file" so they can steer the client.
+  Google ratings: not built yet. Needs Google's Places data (a Google key,
+  a cost per lookup, and Google's rules on showing and storing ratings).
+  Check the current price and rules before adding rating columns; until then
+  renters' default order is photos first, then name.
+
 ## Feature checklist (locator tools as a category)
 
 From Peter's own description plus what locator software publicly advertises:

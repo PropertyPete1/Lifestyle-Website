@@ -12,9 +12,14 @@ export function payOnFile(row: Pick<ApartmentCommunity, "commissionPercent" | "c
   return (row.commissionPercent ?? 0) > 0 || (row.commissionFlat ?? 0) > 0;
 }
 
-/** A renter sees a community only when it is live and its pay is on file. */
-export function shownToRenters(row: Pick<ApartmentCommunity, "status" | "commissionPercent" | "commissionFlat">): boolean {
-  return row.status === "live" && payOnFile(row);
+/**
+ * A renter sees every live community, paying or not. Dec 21, 2026, 7:08 PM, Trey (relayed by Peter): "I would
+ * honestly keep them all available... they don't have 'access to all complexes', I don't want that optic."
+ * This replaced the 6:51 PM rule (pay on file only). What a community pays still decides the locator's own
+ * default list and its order, never what a renter can find.
+ */
+export function shownToRenters(row: Pick<ApartmentCommunity, "status">): boolean {
+  return row.status === "live";
 }
 
 /** Highest pay first: percent, then flat fee, then bonus; confirmed pay ahead of unconfirmed at the same number. */

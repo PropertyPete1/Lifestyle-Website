@@ -197,7 +197,7 @@ export function planBulk(rows: readonly BulkRow[], existing: readonly Pick<Apart
 }
 
 export const apartmentsRouter = router({
-  /** The renter's list. Only live communities whose pay is on file; names hidden unless the site setting says otherwise or the renter came through a locator's sent list. */
+  /** The renter's list: every live community, paying or not (Trey, Dec 21 2026). Names hidden unless the site setting says otherwise or the renter came through a locator's sent list. */
   catalog: publicProcedure.input(z.object({ filters: filtersInput.optional(), a: slugInput, list: tokenInput }).optional()).query(async ({ input, ctx }) => {
     dealsPublicHeaders(ctx.res);
     const db = await requireDb();
@@ -429,7 +429,7 @@ export const apartmentsRouter = router({
           } else {
             const [inserted] = await tx.insert(apartmentCommunities).values({
               handle: newHandle(), name: row.name, address: row.address ?? "", city: row.city!, zip: row.zip, market: row.market!,
-              source: "bulk", status: input.makeLive && hasPay && Boolean(row.address) ? "live" : "draft", ...pay, ...contact,
+              source: "bulk", status: input.makeLive && Boolean(row.address) ? "live" : "draft", ...pay, ...contact,
             }).$returningId();
             communityId = inserted.id;
             created += 1;

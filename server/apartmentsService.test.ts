@@ -11,11 +11,10 @@ describe("which communities are shown", () => {
     expect(payOnFile({ commissionPercent: 0, commissionFlat: 0 })).toBe(false);
   });
 
-  it("shows a renter only live communities that pay", () => {
-    expect(shownToRenters({ status: "live", commissionPercent: 100, commissionFlat: null })).toBe(true);
-    expect(shownToRenters({ status: "live", commissionPercent: null, commissionFlat: null })).toBe(false);
-    expect(shownToRenters({ status: "draft", commissionPercent: 100, commissionFlat: null })).toBe(false);
-    expect(shownToRenters({ status: "paused", commissionPercent: 100, commissionFlat: null })).toBe(false);
+  it("shows a renter every live community, paying or not", () => {
+    expect(shownToRenters({ status: "live" })).toBe(true);
+    expect(shownToRenters({ status: "draft" })).toBe(false);
+    expect(shownToRenters({ status: "paused" })).toBe(false);
   });
 
   it("puts the best pay first", () => {

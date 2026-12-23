@@ -6,7 +6,7 @@
  * registration the endpoint exists but never fires, so the stats strip would
  * only ever reflect the last manually-seeded values.
  */
-import { createHeartbeatJob, listHeartbeatJobs, updateHeartbeatJob, type HeartbeatJobInfo } from "./_core/heartbeat";
+import { createHeartbeatJob, deleteHeartbeatJob, listHeartbeatJobs, updateHeartbeatJob, type HeartbeatJobInfo } from "./_core/heartbeat";
 
 export const STATS_CRON_JOB_NAME = "daily-stats-sync";
 /** Daily at 09:00 UTC (early morning US) — 6-field cron: sec min hour dom mon dow. */
@@ -40,13 +40,9 @@ export const DEALS_JOB_DEFINITIONS = [
   // None starts at :13 of an odd minute, where the catalog call reads builder pages.
   { name: "builder-deals-photo-queue-b", cron: "43 */2 * * * *", path: DEALS_CRON_PATH, payload: { job: "photos" }, description: "Every 2 minutes (even minutes, :43): 20 s of due Builder Deals photo processing per call, answered within 24 s" },
   { name: "builder-deals-photo-queue-c", cron: "43 1-59/2 * * * *", path: DEALS_CRON_PATH, payload: { job: "photos" }, description: "Every 2 minutes (odd minutes, :43, after the catalog call has answered): 20 s of due Builder Deals photo processing per call, answered within 24 s" },
-  // October 24, 2026: four more at the quarter minutes, so a photo call starts every 15 s and the onboarding backlog
-  // clears in about half the time. Overlapping drains are safe: each claims its rows, a process runs at most two, and
-  // the memory guard stops starting photos past PHOTO_RSS_STOP_MB.
-  { name: "builder-deals-photo-queue-d", cron: "28 */2 * * * *", path: DEALS_CRON_PATH, payload: { job: "photos" }, description: "Every 2 minutes (even minutes, :28): 20 s of due Builder Deals photo processing per call, answered within 24 s" },
-  { name: "builder-deals-photo-queue-e", cron: "58 */2 * * * *", path: DEALS_CRON_PATH, payload: { job: "photos" }, description: "Every 2 minutes (even minutes, :58): 20 s of due Builder Deals photo processing per call, answered within 24 s" },
-  { name: "builder-deals-photo-queue-f", cron: "28 1-59/2 * * * *", path: DEALS_CRON_PATH, payload: { job: "photos" }, description: "Every 2 minutes (odd minutes, :28): 20 s of due Builder Deals photo processing per call, answered within 24 s" },
-  { name: "builder-deals-photo-queue-g", cron: "58 1-59/2 * * * *", path: DEALS_CRON_PATH, payload: { job: "photos" }, description: "Every 2 minutes (odd minutes, :58): 20 s of due Builder Deals photo processing per call, answered within 24 s" },
+  // October 24 to December 23, 2026: four more ran at the quarter minutes (-d to -g) to clear the onboarding backlog.
+  // The backlog is gone (154,571 photos, 0 pending on Dec 23), so those four are retired below: each was 720 hosting
+  // calls a day that found nothing to do. The three above are the set that ran before the backlog.
   { name: "builder-deals-activity-note", cron: "47 30 6-12 * * *", path: DEALS_CRON_PATH, payload: { job: "activity" }, description: "1:30 AM Central one-per-day FUB activity note, with hourly retry fires until it has run" },
   { name: "builder-deals-fub-retry", cron: "17 0 * * * *", path: DEALS_CRON_PATH, payload: { job: "fub" }, description: "Hourly Builder Deals CRM retry" },
   { name: "builder-deals-alert-digest", cron: "41 5 * * * *", path: DEALS_CRON_PATH, payload: { job: "alerts" }, description: "Hourly Builder Deals durable alert delivery and digest" },
@@ -148,6 +144,12 @@ export function dealsJobNeedsReconcile(existing: { cronExpression?: string | nul
   return (existing.cronExpression ?? "").trim() !== candidate.cron || (existing.callbackPath ?? "") !== candidate.path || !samePayload;
 }
 
+/**
+ * Jobs an earlier build registered that this build no longer wants. Dropping a job from DEALS_JOB_DEFINITIONS does
+ * not stop it (the scheduler keeps what it was given), so these are deleted by name on startup.
+ */
+export const DEALS_RETIRED_JOB_NAMES: readonly string[] = ["builder-deals-photo-queue-d", "builder-deals-photo-queue-e", "builder-deals-photo-queue-f", "builder-deals-photo-queue-g"];
+
 /** Register all Builder Deals jobs idempotently on production startup. */
 export async function ensureDealsCron(): Promise<void> {
   try {
@@ -180,8 +182,17 @@ export async function ensureDealsCron(): Promise<void> {
         console.error(`[cron] could not register ${candidate.name}:`, err instanceof Error ? err.message : err);
       }
     }
+    // Retired jobs are removed one by one: a failed delete must not stop the rest, and is tried again on the next boot.
+    for (const retired of jobs.filter((job) => DEALS_RETIRED_JOB_NAMES.includes(job.name))) {
+      try {
+        await deleteHeartbeatJob(retired.taskUid, "");
+        console.log(`[cron] removed retired job ${retired.name}`);
+      } catch (err) {
+        console.error(`[cron] could not remove retired job ${retired.name}:`, err instanceof Error ? err.message : err);
+      }
+    }
     // Jobs registered elsewhere (the stats syncs) are re-armed the same way, with their own definitions.
-    await rearmStuckHeartbeatJobs(jobs, new Date(), new Set(DEALS_JOB_DEFINITIONS.map((job) => job.name)));
+    await rearmStuckHeartbeatJobs(jobs.filter((job) => !DEALS_RETIRED_JOB_NAMES.includes(job.name)), new Date(), new Set(DEALS_JOB_DEFINITIONS.map((job) => job.name)));
   } catch (err) {
     console.error("[cron] could not register Builder Deals jobs:", err instanceof Error ? err.message : err);
   }

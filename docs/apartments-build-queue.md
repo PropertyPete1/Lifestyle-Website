@@ -28,11 +28,11 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
 
 ## Queue
 
-1. **Server fixes** — NOT STARTED
-   - `parseBulkCommissions`: rows split on line breaks inside quoted cells; the bonus cell reads the first number of any cell with "$" (a special like "$500 off" becomes a bonus). Fix both with tests.
-   - Renters' default order: free-movers communities first, then ones with photos, then the rest.
-   - Scheduler cut-down: photo-queue lanes 7 to 2 and catalog refresh 2 to 10 minutes, only after confirming the Builder Deals photo queue is drained.
-   - Already done on this branch, not deployed: map fix (`client/src/components/Map.tsx`), robots line.
+1. **Server fixes** — DONE (commits 6b0b4ec and the one after it, Dec 23 2026)
+   - `parseBulkCommissions` keeps a row whole when a quoted cell holds line breaks (`splitRecords`), and the bonus cell is read as pay only when it is a bonus (`bonusFromCell`); specials in words stay in the notes.
+   - Renters' default order: free-movers communities first, then photos, then a rent, then name (`renterOrder`). A sent list keeps the locator's order.
+   - Scheduler: the Builder Deals photo queue was checked on the live site (154,571 photos, 0 pending), so the four extra photo jobs (-d to -g) are retired and deleted on startup (`DEALS_RETIRED_JOB_NAMES`). Three photo jobs remain, the set that ran before the October backlog. The catalog refresh was LEFT at every 2 minutes on purpose: it reads builder pages and spends idle time on photos, so slowing it could make Builder Deals stale. Do not change it without measuring.
+   - Map fix and robots line were already on this branch. None of this is deployed.
 2. **Agent side home ("Lifestyle Design Locators")** — NOT STARTED
    - Office feel, modern ivory and gold like Builder Deals. Dashboard on top (my clients, new leads, lists sent), dense grid below as the default view. Tick box per row adds to a list, then send to a client. Cards/Table switch, "Send N to a client", client lists and the Follow Up Boss `ClientPicker` already exist; build on them.
 3. **Client name box** — NOT STARTED
@@ -53,3 +53,4 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
 ## Log
 
 - 2026-12-23: Renter page live but unlinked. Map fix and robots line committed. Websites loaded for 107 of 150 paying complexes. Queue written.
+- 2026-12-23 (afternoon): Item 1 done. Full suite 2,177 passed, the 3 known unrelated failures only; build clean.

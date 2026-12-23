@@ -503,3 +503,22 @@ Not verified:
   the catalog job every 2 minutes, and now the apartments job every 5 minutes.
 - Asked for, not built: $19.99 a month subscription for agents outside the brokerage, with their own
   broker details on the guest card; the texting robot.
+
+## Dec 23 2026, 1:55 PM: Peter's direction for the agent side (said by voice)
+
+- The agent side should feel like an office, not a shopping site: "This is my database. This is my
+  office. This is my clients." Name at the top: Lifestyle Design Locators ("that's our domain").
+- Agents open on a dashboard and a dense grid ("how the spreadsheet looks"), one row per complex, pay
+  in columns, highest pay first. A box on the left of each row to tick; ticked complexes go into a list
+  ("shopping cart") that they send to whoever they want. Renters keep the apartments.com-style cards.
+- Subscription based for outside agents; "make it look good".
+- Connect to CRMs, Follow Up Boss and the other big ones agents use, so their leads are already there
+  and nobody types leads in.
+- Client name box: as they type, the best match shows as a faint suggestion only ("placeholder
+  autofills"). Nothing is filled in until they press Enter. With several people of the same name it
+  must never fill the wrong person so that they have to delete it.
+- Already built that this builds on: Cards / Table switch with a tick per row feeding "Send N to a
+  client", client lists, Follow Up Boss type-ahead (ClientPicker). To do: make the grid the home
+  screen with a dashboard above it, the Lifestyle Design Locators title, the faint-suggestion and
+  Enter behavior, a per-subscriber CRM connection (each subscriber enters their own key), billing.
+- Our own layout and look (ivory and gold). Nothing taken from Smart Apartment Data.

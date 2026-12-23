@@ -152,7 +152,7 @@ async function answerWithin<T>(work: Promise<T>, partial: () => unknown): Promis
  */
 export const CRON_CALLS_KEY = "cron.calls";
 export const CRON_CALL_HISTORY = 150;
-const QUIET_JOBS = new Set(["photos", "catalog", "discovery-resume"]);
+const QUIET_JOBS = new Set(["photos", "catalog", "discovery-resume", "apartments"]);
 export type CronCall = { job: string; at: string; status: number; ms: number; outcome: string };
 
 export function cronCallOutcome(body: unknown): string {
@@ -245,6 +245,15 @@ async function handleScheduledDealsCall(req: Request, res: Response, job: string
     if (job === "health") return res.json({ ok: true, result: await answerLate(whenDue(dueAt(7, 0), "builder-deals-health", runBuilderDealsHealthJob)) });
     if (job === "weekly") return res.json({ ok: true, result: await answerLate(whenDue(dueAt(7, 5, "Mon"), "builder-deals-weekly-report", sendBuilderDealsMondayReport)) });
     if (job === "maintenance") return res.json({ ok: true, result: await answerLate(whenDue(dueAt(7, 30, "Mon"), "builder-deals-maintenance", async () => ({ testRecords: await cleanupDealsTestRecords(), fubRetries: await runPendingDealsFubJobs(), cachedRenderCleanup: await pruneDealPhotoRenders() }))) });
+    // Every 5 minutes, 3 AM to 9 PM Central: each paying apartment community's own site is read once a day
+    // for open floor plans, move-in dates and the current special (see refreshDueApartmentSites). 20 s of
+    // reads per call, answered by SCHEDULED_RESPOND_MS; a site still being read finishes after the answer.
+    if (job === "apartments") {
+      const { hour } = chicagoClock();
+      const { DAILY_FIRST_HOUR, DAILY_LAST_HOUR, refreshDueApartmentSites } = await import("./apartmentsSiteImport");
+      if (hour < DAILY_FIRST_HOUR || hour >= DAILY_LAST_HOUR) return res.json({ ok: true, result: { skipped: "outside_apartment_hours_chicago" } });
+      return res.json({ ok: true, result: await answerWithin(refreshDueApartmentSites(), () => ({ partial: true, detail: "answered before the batch finished; the site in flight finishes after the answer" })) });
+    }
     return res.status(400).json({ error: "unknown_job" });
   } catch (error) {
     // Never the raw error text: a database error quotes personal values. The redacted first line is enough for the cron log.

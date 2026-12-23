@@ -714,3 +714,300 @@ export const dealSuppliedImportCalls = mysqlTable("deal_supplied_import_calls", 
   builder: varchar("builder", { length: 80 }).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (t) => [index("idx_deal_supplied_import_calls").on(t.builder, t.createdAt)]);
+
+/**
+ * Apartments (Dec 21, 2026). The apartment search for renters and the locator
+ * tools for the team, on the Builder Deals bones.
+ *
+ * Privacy rule, enforced in shared/apartments.ts and its test: nothing a
+ * community pays a locator (percent, flat fee, bonus, basis, notes, who set it)
+ * and no leasing contact ever goes to a renter. Those columns are grouped
+ * under "Locator-only" below.
+ *
+ * Data rule: communities and photos come from each community's own public
+ * website or from the team; commissions are entered by the team. Nothing is
+ * copied from a paid apartment data service.
+ */
+export const apartmentCommunities = mysqlTable(
+  "apartment_communities",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    /** Random public handle used in links, so a link never carries the row id. */
+    handle: varchar("handle", { length: 16 }).notNull().unique(),
+    name: varchar("name", { length: 190 }).notNull(),
+    managementCompany: varchar("management_company", { length: 190 }),
+    address: varchar("address", { length: 255 }).notNull(),
+    city: varchar("city", { length: 120 }).notNull(),
+    state: varchar("state", { length: 2 }).default("TX").notNull(),
+    zip: varchar("zip", { length: 10 }),
+    /** san-antonio | austin | dfw | houston | new-braunfels. */
+    market: varchar("market", { length: 40 }).notNull(),
+    areaLabel: varchar("area_label", { length: 120 }),
+    lat: varchar("lat", { length: 32 }),
+    lng: varchar("lng", { length: 32 }),
+    websiteUrl: text("website_url"),
+    phone: varchar("phone", { length: 40 }),
+    yearBuilt: int("year_built"),
+    bedsMin: int("beds_min"),
+    bedsMax: int("beds_max"),
+    rentMin: int("rent_min"),
+    rentMax: int("rent_max"),
+    sqftMin: int("sqft_min"),
+    sqftMax: int("sqft_max"),
+    amenities: text("amenities"), // JSON string array
+    petPolicy: varchar("pet_policy", { length: 255 }),
+    /** The move-in special as the community advertises it ("6 weeks free"). */
+    specials: text("specials"),
+    specialsUpdatedAt: timestamp("specials_updated_at"),
+    /** Second-chance options, shown to renters as a filter. */
+    acceptsBrokenLease: boolean("accepts_broken_lease").default(false).notNull(),
+    acceptsEviction: boolean("accepts_eviction").default(false).notNull(),
+    acceptsLowCredit: boolean("accepts_low_credit").default(false).notNull(),
+    incomeRestricted: boolean("income_restricted").default(false).notNull(),
+    acceptsFelony: boolean("accepts_felony").default(false).notNull(),
+    acceptsMisdemeanor: boolean("accepts_misdemeanor").default(false).notNull(),
+    acceptsForeclosure: boolean("accepts_foreclosure").default(false).notNull(),
+    acceptsBankruptcy: boolean("accepts_bankruptcy").default(false).notNull(),
+    /** Locator-only from here down to commissionConfirmed. */
+    secondChanceNotes: text("second_chance_notes"),
+    leasingContactName: varchar("leasing_contact_name", { length: 190 }),
+    leasingContactEmail: varchar("leasing_contact_email", { length: 320 }),
+    leasingContactPhone: varchar("leasing_contact_phone", { length: 40 }),
+    /** Percent of one month's rent when the locator sends the client, 100 = one full month. */
+    commissionPercent: int("commission_percent"),
+    /** Percent when the locator escorts the client in person; null = same as sending. */
+    commissionEscortPercent: int("commission_escort_percent"),
+    /** Flat fee in dollars, for communities that pay a fixed amount instead. */
+    commissionFlat: int("commission_flat"),
+    /** Extra flat bonus in dollars on top of the percent or flat fee. */
+    commissionBonus: int("commission_bonus"),
+    commissionBasis: mysqlEnum("commission_basis", ["market_rent", "net_effective", "flat", "unknown"]).default("unknown").notNull(),
+    /** How to get paid there: guest card rules, escort rules, invoice address. */
+    commissionNotes: text("commission_notes"),
+    commissionSetByTeamId: int("commission_set_by_team_id"),
+    commissionSetByName: varchar("commission_set_by_name", { length: 190 }),
+    commissionSetAt: timestamp("commission_set_at"),
+    /** True once a team member confirmed the number with the community. */
+    commissionConfirmed: boolean("commission_confirmed").default(false).notNull(),
+    /** What the community said when asked if it pays locators; null = not asked yet. */
+    paysLocators: mysqlEnum("pays_locators", ["yes", "no", "call_back"]),
+    /** YYYY-MM-DD the pay was last confirmed with the community. */
+    commissionConfirmedOn: varchar("commission_confirmed_on", { length: 10 }),
+    /** The row's id in the list it was loaded from (the commission sheet's Complex ID), so a renamed community still matches. */
+    sourceKey: varchar("source_key", { length: 64 }),
+    /** Where the row came from and the page it is read from. */
+    source: mysqlEnum("source", ["manual", "bulk", "site"]).default("manual").notNull(),
+    sourceUrl: text("source_url"),
+    lastSyncAt: timestamp("last_sync_at"),
+    /** draft rows are never shown to renters; live rows are; paused rows are hidden again. */
+    status: mysqlEnum("status", ["draft", "live", "paused"]).default("draft").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [index("idx_apartment_communities_market").on(t.status, t.market), index("idx_apartment_communities_city").on(t.city), index("idx_apartment_communities_source_key").on(t.sourceKey)]
+);
+export type ApartmentCommunity = typeof apartmentCommunities.$inferSelect;
+export type InsertApartmentCommunity = typeof apartmentCommunities.$inferInsert;
+
+export const apartmentFloorplans = mysqlTable(
+  "apartment_floorplans",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    communityId: int("community_id").notNull(),
+    name: varchar("name", { length: 120 }).notNull(),
+    /** 0 = studio. */
+    beds: int("beds").notNull(),
+    /** "1", "1.5", "2". */
+    baths: varchar("baths", { length: 8 }),
+    sqft: int("sqft"),
+    rentMin: int("rent_min"),
+    rentMax: int("rent_max"),
+    availableCount: int("available_count"),
+    /** YYYY-MM-DD of the soonest move-in, when the community publishes one. */
+    availableFrom: varchar("available_from", { length: 10 }),
+    sourceKey: varchar("source_key", { length: 190 }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [index("idx_apartment_floorplans_community").on(t.communityId, t.beds)]
+);
+export type ApartmentFloorplan = typeof apartmentFloorplans.$inferSelect;
+
+export const apartmentPhotos = mysqlTable(
+  "apartment_photos",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    communityId: int("community_id").notNull(),
+    floorplanId: int("floorplan_id"),
+    sourceUrl: text("source_url"),
+    storageKey: text("storage_key"),
+    caption: varchar("caption", { length: 190 }),
+    kind: mysqlEnum("kind", ["exterior", "interior", "amenity", "floorplan", "other"]).default("other").notNull(),
+    sortOrder: int("sort_order").default(0).notNull(),
+    width: int("width"),
+    height: int("height"),
+    active: boolean("active").default(true).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("idx_apartment_photos_community").on(t.communityId, t.sortOrder)]
+);
+export type ApartmentPhoto = typeof apartmentPhotos.$inferSelect;
+
+/** Every commission change, so a number can always be traced to who set it and when. Locator-only. */
+export const apartmentCommissionHistory = mysqlTable(
+  "apartment_commission_history",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    communityId: int("community_id").notNull(),
+    commissionPercent: int("commission_percent"),
+    commissionEscortPercent: int("commission_escort_percent"),
+    commissionFlat: int("commission_flat"),
+    commissionBonus: int("commission_bonus"),
+    commissionBasis: mysqlEnum("commission_basis", ["market_rent", "net_effective", "flat", "unknown"]).default("unknown").notNull(),
+    commissionNotes: text("commission_notes"),
+    confirmed: boolean("confirmed").default(false).notNull(),
+    setByTeamId: int("set_by_team_id"),
+    setByName: varchar("set_by_name", { length: 190 }),
+    /** edit = one community changed in the app, bulk = the paste box, sheet = the daily read of the team's commission sheet. */
+    via: mysqlEnum("via", ["edit", "bulk", "sheet"]).default("edit").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("idx_apartment_commission_history").on(t.communityId, t.createdAt)]
+);
+
+/** A renter's inquiry. locatorTeamId is the locator whose link or form it came through; null goes to the default owner. */
+export const apartmentInquiries = mysqlTable(
+  "apartment_inquiries",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    communityId: int("community_id"),
+    floorplanId: int("floorplan_id"),
+    locatorTeamId: int("locator_team_id"),
+    leadFormId: int("lead_form_id"),
+    clientListId: int("client_list_id"),
+    name: varchar("name", { length: 190 }).notNull(),
+    phoneE164: varchar("phone_e164", { length: 20 }),
+    email: varchar("email", { length: 320 }),
+    /** YYYY-MM-DD. */
+    moveInDate: varchar("move_in_date", { length: 10 }),
+    budget: int("budget"),
+    beds: varchar("beds", { length: 20 }),
+    areas: varchar("areas", { length: 255 }),
+    message: text("message"),
+    /** JSON object of the form's extra answers, keyed by field id. */
+    answers: text("answers"),
+    consentText: text("consent_text"),
+    sourceCode: varchar("source_code", { length: 120 }),
+    fubStatus: mysqlEnum("fub_status", ["pending", "synced", "failed", "skipped"]).default("pending").notNull(),
+    fubPersonId: varchar("fub_person_id", { length: 80 }),
+    fubAttempts: int("fub_attempts").default(0).notNull(),
+    fubError: text("fub_error"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("idx_apartment_inquiries_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_inquiries_fub").on(t.fubStatus, t.createdAt)]
+);
+export type ApartmentInquiry = typeof apartmentInquiries.$inferSelect;
+
+/** A lead form a locator built for themselves: its own link, its own questions, leads land with its owner. */
+export const apartmentLeadForms = mysqlTable(
+  "apartment_lead_forms",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    token: varchar("token", { length: 64 }).notNull().unique(),
+    ownerTeamId: int("owner_team_id").notNull(),
+    title: varchar("title", { length: 190 }).notNull(),
+    intro: varchar("intro", { length: 500 }),
+    /** JSON array of field definitions (id, label, kind, required, options). */
+    fields: text("fields").notNull(),
+    active: boolean("active").default(true).notNull(),
+    openCount: int("open_count").default(0).notNull(),
+    submitCount: int("submit_count").default(0).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [index("idx_apartment_lead_forms_owner").on(t.ownerTeamId, t.createdAt)]
+);
+export type ApartmentLeadForm = typeof apartmentLeadForms.$inferSelect;
+
+/** A list of apartments a locator sent to one client. picks is a JSON array of community handles in the locator's order. */
+export const apartmentClientLists = mysqlTable(
+  "apartment_client_lists",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    token: varchar("token", { length: 64 }).notNull().unique(),
+    locatorTeamId: int("locator_team_id").notNull(),
+    clientName: varchar("client_name", { length: 190 }).notNull(),
+    clientPhoneE164: varchar("client_phone_e164", { length: 20 }),
+    clientEmail: varchar("client_email", { length: 320 }),
+    fubPersonId: varchar("fub_person_id", { length: 80 }),
+    note: varchar("note", { length: 500 }),
+    picks: text("picks").notNull(),
+    /** JSON array of the handles the client marked "Love it". */
+    loved: text("loved"),
+    lastLovedAt: timestamp("last_loved_at"),
+    openedAt: timestamp("opened_at"),
+    openCount: int("open_count").default(0).notNull(),
+    expiresAt: timestamp("expires_at"),
+    revokedAt: timestamp("revoked_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [index("idx_apartment_client_lists_locator").on(t.locatorTeamId, t.createdAt)]
+);
+export type ApartmentClientList = typeof apartmentClientLists.$inferSelect;
+
+/** One row per guest card, lease confirmation or invoice a locator made in the leasing tools. Locator-only. */
+export const apartmentLeasingDocs = mysqlTable(
+  "apartment_leasing_docs",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    kind: mysqlEnum("kind", ["guest_card", "lease_confirmation", "apartment_invoice", "listing_invoice"]).notNull(),
+    locatorTeamId: int("locator_team_id").notNull(),
+    communityId: int("community_id"),
+    clientName: varchar("client_name", { length: 190 }),
+    clientEmail: varchar("client_email", { length: 320 }),
+    clientPhone: varchar("client_phone", { length: 40 }),
+    fubPersonId: varchar("fub_person_id", { length: 80 }),
+    invoiceNumber: varchar("invoice_number", { length: 40 }),
+    /** JSON of every field as the locator filled it, so the document can be opened again. */
+    payload: mediumtext("payload").notNull(),
+    sentTo: varchar("sent_to", { length: 320 }),
+    sentAt: timestamp("sent_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("idx_apartment_leasing_docs_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_leasing_docs_community").on(t.communityId)]
+);
+export type ApartmentLeasingDoc = typeof apartmentLeasingDocs.$inferSelect;
+
+/**
+ * Team leads see every locator's clients in the client search; everyone else
+ * sees only their own. Kept apart from deal_team_allowlist because the nightly
+ * FUB mirror owns those rows. A lead is matched on any of the three keys.
+ */
+export const apartmentTeamLeads = mysqlTable(
+  "apartment_team_leads",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    name: varchar("name", { length: 190 }).notNull(),
+    fubUserId: varchar("fub_user_id", { length: 80 }),
+    email: varchar("email", { length: 320 }),
+    phoneE164: varchar("phone_e164", { length: 20 }),
+    active: boolean("active").default(true).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("idx_apartment_team_leads_fub").on(t.fubUserId), index("idx_apartment_team_leads_email").on(t.email)]
+);
+
+/**
+ * Keys for the commission import door (POST /api/apartments/commissions): the
+ * daily task that reads the team's commission sheet posts it with one. Only
+ * the SHA-256 of a key is stored; the key itself is shown to the admin once.
+ */
+export const apartmentImportKeys = mysqlTable("apartment_import_keys", {
+  id: int("id").autoincrement().primaryKey(),
+  label: varchar("label", { length: 120 }).notNull(),
+  keyHash: varchar("key_hash", { length: 64 }).notNull().unique(),
+  lastUsedAt: timestamp("last_used_at"),
+  revokedAt: timestamp("revoked_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});

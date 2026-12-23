@@ -285,3 +285,72 @@ export async function sendWebsiteInquiryToFub(input: WebsiteInquiryInput): Promi
     return { ok: false, error: err instanceof Error ? err.message : "Unknown FUB error" };
   }
 }
+
+/**
+ * Client type-ahead for the leasing tools (Dec 21, 2026, Peter: "typing in J and then they type in A" and the
+ * client fills in). A locator's search is limited to the contacts assigned to them in Follow Up Boss; a team
+ * lead's search is not. Only name, email, phone and id ever leave this function.
+ */
+export interface FubPersonMatch {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+}
+
+export interface FubPeopleSearchInput {
+  query: string;
+  /** The locator's FUB user id. Required unless everyone is true. */
+  assignedUserId?: string | null;
+  /** Team leads only: search every contact. */
+  everyone?: boolean;
+  limit?: number;
+}
+
+export const FUB_PEOPLE_SEARCH_MIN = 2;
+export const FUB_PEOPLE_SEARCH_MAX = 8;
+
+type FubPersonRow = {
+  id?: number | string;
+  name?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  emails?: { value?: string | null; isPrimary?: boolean | number | null }[] | null;
+  phones?: { value?: string | null; isPrimary?: boolean | number | null }[] | null;
+};
+
+function primaryValue(list: FubPersonRow["emails"]): string | null {
+  const values = (list ?? []).filter((item) => typeof item?.value === "string" && item.value.trim());
+  const pick = values.find((item) => item.isPrimary) ?? values[0];
+  return pick?.value?.trim() || null;
+}
+
+export function presentFubPerson(row: FubPersonRow): FubPersonMatch | null {
+  if (row.id === undefined || row.id === null) return null;
+  const name = (row.name ?? [row.firstName, row.lastName].filter(Boolean).join(" ")).trim();
+  if (!name) return null;
+  return { id: String(row.id), name, email: primaryValue(row.emails), phone: primaryValue(row.phones) };
+}
+
+export async function searchFubPeople(input: FubPeopleSearchInput): Promise<{ ok: true; people: FubPersonMatch[] } | { ok: false; error: string }> {
+  const query = input.query.trim().replace(/\s+/g, " ");
+  if (query.length < FUB_PEOPLE_SEARCH_MIN) return { ok: true, people: [] };
+  const assignedUserId = input.assignedUserId?.trim() || null;
+  // No FUB user and not a team lead: nothing to search, never "everyone" by accident.
+  if (!input.everyone && !assignedUserId) return { ok: true, people: [] };
+  if (assignedUserId && !/^\d+$/.test(assignedUserId)) return { ok: false, error: "Invalid FUB user" };
+  const apiKey = process.env.FUB_API_KEY;
+  if (!apiKey) return { ok: false, error: "FUB_API_KEY not configured" };
+  const limit = Math.max(1, Math.min(input.limit ?? FUB_PEOPLE_SEARCH_MAX, FUB_PEOPLE_SEARCH_MAX));
+  const params = new URLSearchParams({ name: query.slice(0, 80), limit: String(limit), sort: "-lastActivity", fields: "id,name,firstName,lastName,emails,phones" });
+  if (!input.everyone && assignedUserId) params.set("assignedUserId", assignedUserId);
+  try {
+    const res = await fetch(`${FUB_API_URL}/people?${params.toString()}`, { method: "GET", headers: fubHeaders(apiKey) });
+    if (!res.ok) return { ok: false, error: `FUB ${res.status}` };
+    const data = (await res.json().catch(() => ({}))) as { people?: FubPersonRow[] };
+    const people = (data.people ?? []).map(presentFubPerson).filter((person): person is FubPersonMatch => person !== null).slice(0, limit);
+    return { ok: true, people };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Unknown FUB error" };
+  }
+}

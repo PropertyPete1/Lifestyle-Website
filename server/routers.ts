@@ -27,6 +27,7 @@ import { generateCityNarrative, fallbackNarrative, CITY_DATA } from "./cityNarra
 import { isAdminEmail } from "@shared/site";
 import { ENV } from "./_core/env";
 import { dealsRouter } from "./dealsRouter";
+import { apartmentsRouter } from "./apartmentsRouter";
 
 const adminProcedure = protectedProcedure.use(({ ctx, next }) => {
   // Defense in depth: DB role must be admin AND the account must be on the
@@ -98,6 +99,8 @@ export const appRouter = router({
   system: systemRouter,
   /** Private Builder Deals gate. Public and gated responses are explicitly fenced in dealsRouter. */
   deals: dealsRouter,
+  /** Apartments (Dec 21, 2026): the renter search and the locator tools. Pay is fenced to apartments.locator. */
+  apartments: apartmentsRouter,
 
   /** Convince Your Partner — AI dream-scene pitches, cached per shareable slug. */
   partnerPitch: router({

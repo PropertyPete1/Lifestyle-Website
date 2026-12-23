@@ -1,0 +1,757 @@
+import { TRPCError } from "@trpc/server";
+import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { z } from "zod";
+import {
+  apartmentClientLists,
+  apartmentCommissionHistory,
+  apartmentCommunities,
+  apartmentFloorplans,
+  apartmentImportKeys,
+  apartmentInquiries,
+  apartmentLeadForms,
+  apartmentLeasingDocs,
+  apartmentPhotos,
+  apartmentTeamLeads,
+  type ApartmentCommunity,
+  type ApartmentFloorplan,
+} from "../drizzle/schema";
+import {
+  APARTMENT_MARKETS,
+  APARTMENTS_CONSENT_TEXT,
+  APARTMENTS_REVEAL_SETTING,
+  matchesFilters,
+  toLocatorApartment,
+  toPublicApartment,
+  type PublicPhoto,
+  type RevealMode,
+} from "../shared/apartments";
+import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, validateAnswers, STARTER_FIELDS } from "../shared/apartmentsForms";
+import { LEASING_KINDS, LEASING_PAYLOAD_MAX, leasingSummary, nextInvoiceNumber, parseLeasingPayload, type LeasingPayload } from "../shared/apartmentsLeasing";
+import { normalizeUsPhone, sanitizeSourceCode } from "../shared/deals";
+import { isAdminEmail } from "../shared/site";
+import { ENV } from "./_core/env";
+import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
+import { commitBulkCommissions, planBulk } from "./apartmentsBulk";
+import { newImportKey } from "./apartmentsRoutes";
+import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
+import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
+import { getDb, getSiteSettings, setSiteSetting } from "./db";
+import { agentForLead, agentForTeamId, type DealsAgent } from "./dealsClientLinks";
+import { dealsPublicHeaders, isLiveDealSession } from "./dealsService";
+import { searchFubPeople, sendFubNote, sendToFub } from "./fub";
+
+/**
+ * Apartments (Dec 21, 2026).
+ *
+ * Renter procedures return PublicApartment only, built by toPublicApartment.
+ * Locator procedures sit under `locator` and all start with requireLocator:
+ * the same team session as Builder Deals' agent tools (phone on the team
+ * list, one code). Nothing a community pays is selected, logged or returned
+ * outside `locator` and `admin`.
+ */
+
+type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+
+const adminProcedure = protectedProcedure.use(({ ctx, next }) => {
+  const allowlisted = isAdminEmail(ctx.user.email) || ctx.user.openId === ENV.ownerOpenId;
+  if (ctx.user.role !== "admin" || !allowlisted) throw new TRPCError({ code: "FORBIDDEN" });
+  return next();
+});
+
+async function requireDb(): Promise<Db> {
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Apartments are unavailable right now." });
+  return db;
+}
+
+async function revealMode(): Promise<RevealMode> {
+  const [row] = await getSiteSettings([APARTMENTS_REVEAL_SETTING]);
+  return row?.value === "named" ? "named" : "hidden";
+}
+
+async function requireLocator(req: Parameters<typeof isLiveDealSession>[0]): Promise<{ agent: DealsAgent; teamLead: boolean }> {
+  const session = await isLiveDealSession(req);
+  if (!session) throw new TRPCError({ code: "UNAUTHORIZED", message: "Sign in with your team number to open the locator tools." });
+  if (session.lead.status !== "team") throw new TRPCError({ code: "FORBIDDEN", message: "Locator tools are for the Lifestyle Design Realty team." });
+  const agent = await agentForLead(session.lead);
+  if (!agent || !agent.active) throw new TRPCError({ code: "FORBIDDEN", message: "Your number is not on the team list yet. Ask Peter to add it in Admin, Builder Deals." });
+  return { agent, teamLead: await isTeamLead(agent) };
+}
+
+export async function isTeamLead(agent: Pick<DealsAgent, "fubUserId" | "email" | "phoneE164">): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return false;
+  const keys = [
+    agent.fubUserId?.trim() ? eq(apartmentTeamLeads.fubUserId, agent.fubUserId.trim()) : null,
+    agent.email?.trim() ? eq(apartmentTeamLeads.email, agent.email.trim().toLowerCase()) : null,
+    agent.phoneE164?.trim() ? eq(apartmentTeamLeads.phoneE164, agent.phoneE164.trim()) : null,
+  ].filter((clause): clause is NonNullable<typeof clause> => clause !== null);
+  if (!keys.length) return false;
+  const rows = await db.select({ id: apartmentTeamLeads.id }).from(apartmentTeamLeads).where(and(eq(apartmentTeamLeads.active, true), or(...keys))).limit(1);
+  return rows.length > 0;
+}
+
+export function photoPath(photoId: number): string {
+  return `/api/apartments/photo/${photoId}`;
+}
+
+async function extrasFor(db: Db, communityIds: readonly number[]) {
+  const floorplans = new Map<number, ApartmentFloorplan[]>();
+  const photos = new Map<number, PublicPhoto[]>();
+  if (!communityIds.length) return { floorplans, photos };
+  const ids = [...communityIds];
+  const [planRows, photoRows] = await Promise.all([
+    db.select().from(apartmentFloorplans).where(inArray(apartmentFloorplans.communityId, ids)).orderBy(asc(apartmentFloorplans.beds), asc(apartmentFloorplans.rentMin)),
+    db.select({ id: apartmentPhotos.id, communityId: apartmentPhotos.communityId, caption: apartmentPhotos.caption, kind: apartmentPhotos.kind })
+      .from(apartmentPhotos).where(and(inArray(apartmentPhotos.communityId, ids), eq(apartmentPhotos.active, true))).orderBy(asc(apartmentPhotos.sortOrder), asc(apartmentPhotos.id)),
+  ]);
+  for (const row of planRows) floorplans.set(row.communityId, [...(floorplans.get(row.communityId) ?? []), row]);
+  for (const row of photoRows) photos.set(row.communityId, [...(photos.get(row.communityId) ?? []), { url: photoPath(row.id), caption: row.caption ?? null, kind: row.kind }]);
+  return { floorplans, photos };
+}
+
+const filtersInput = z.object({
+  market: z.enum(APARTMENT_MARKETS).nullish(),
+  city: z.string().trim().max(120).nullish(),
+  beds: z.number().int().min(0).max(6).nullish(),
+  maxRent: z.number().int().min(200).max(20000).nullish(),
+  brokenLease: z.boolean().optional(),
+  eviction: z.boolean().optional(),
+  felony: z.boolean().optional(),
+  misdemeanor: z.boolean().optional(),
+  foreclosure: z.boolean().optional(),
+  bankruptcy: z.boolean().optional(),
+  lowCredit: z.boolean().optional(),
+  incomeRestricted: z.boolean().optional(),
+  perk: z.boolean().optional(),
+  special: z.boolean().optional(),
+});
+
+const slugInput = z.string().trim().max(80).optional();
+const tokenInput = z.string().trim().regex(/^[a-f0-9]{48}$/).optional();
+const handleInput = z.string().regex(/^[a-f0-9]{16}$/);
+
+/** Who an inquiry belongs to: a sent list's locator, then a lead form's owner, then the locator link the browser came through. */
+async function attribution(db: Db, req: Parameters<typeof isLiveDealSession>[0], input: { a?: string; form?: string; list?: string }) {
+  if (input.list) {
+    const [list] = await db.select().from(apartmentClientLists).where(eq(apartmentClientLists.token, input.list)).limit(1);
+    if (list && !list.revokedAt && (!list.expiresAt || list.expiresAt.getTime() > Date.now())) {
+      const agent = await agentForTeamId(list.locatorTeamId);
+      if (agent?.active) return { agent, via: "client-list" as const, leadFormId: null, clientListId: list.id, list };
+    }
+  }
+  if (input.form) {
+    const [form] = await db.select().from(apartmentLeadForms).where(and(eq(apartmentLeadForms.token, input.form), eq(apartmentLeadForms.active, true))).limit(1);
+    if (form) {
+      const agent = await agentForTeamId(form.ownerTeamId);
+      if (agent?.active) return { agent, via: "lead-form" as const, leadFormId: form.id, clientListId: null, list: null };
+    }
+  }
+  const { agentForPageSlug, agentPageSlugFromRequest } = await import("./dealsAgentPages");
+  const slug = agentPageSlugFromRequest(req, input.a);
+  const agent = slug ? await agentForPageSlug(slug) : null;
+  if (agent) return { agent, via: "locator-link" as const, leadFormId: null, clientListId: null, list: null };
+  return { agent: null, via: "page" as const, leadFormId: null, clientListId: null, list: null };
+}
+
+const SECOND_CHANCE_LABELS = { brokenLease: "broken lease", eviction: "eviction", felony: "felony", misdemeanor: "misdemeanor", foreclosure: "foreclosure", bankruptcy: "bankruptcy", lowCredit: "low credit", incomeRestricted: "income-restricted housing" } as const;
+
+const commissionInput = z.object({
+  handle: handleInput,
+  percent: z.number().int().min(1).max(300).nullable(),
+  escortPercent: z.number().int().min(1).max(300).nullable().default(null),
+  flat: z.number().int().min(1).max(50000).nullable(),
+  bonus: z.number().int().min(1).max(50000).nullable(),
+  basis: z.enum(["market_rent", "net_effective", "flat", "unknown"]).default("unknown"),
+  notes: z.string().trim().max(2000).nullable(),
+  confirmed: z.boolean().default(false),
+});
+
+const communityInput = z.object({
+  handle: handleInput.optional(),
+  name: z.string().trim().min(2).max(190),
+  managementCompany: z.string().trim().max(190).nullish(),
+  address: z.string().trim().min(3).max(255),
+  city: z.string().trim().min(2).max(120),
+  zip: z.string().trim().regex(/^\d{5}(-\d{4})?$/).nullish(),
+  market: z.enum(APARTMENT_MARKETS),
+  areaLabel: z.string().trim().max(120).nullish(),
+  websiteUrl: z.string().trim().url().max(500).nullish(),
+  phone: z.string().trim().max(40).nullish(),
+  specials: z.string().trim().max(500).nullish(),
+  acceptsBrokenLease: z.boolean().default(false),
+  acceptsEviction: z.boolean().default(false),
+  acceptsLowCredit: z.boolean().default(false),
+  incomeRestricted: z.boolean().default(false),
+  acceptsFelony: z.boolean().default(false),
+  acceptsMisdemeanor: z.boolean().default(false),
+  acceptsForeclosure: z.boolean().default(false),
+  acceptsBankruptcy: z.boolean().default(false),
+  secondChanceNotes: z.string().trim().max(2000).nullish(),
+  leasingContactName: z.string().trim().max(190).nullish(),
+  leasingContactEmail: z.string().trim().email().max(320).nullish(),
+  leasingContactPhone: z.string().trim().max(40).nullish(),
+  status: z.enum(["draft", "live", "paused"]).default("draft"),
+});
+
+export const apartmentsRouter = router({
+  /** The renter's list: every live community, paying or not (Trey, Dec 21 2026). Names hidden unless the site setting says otherwise or the renter came through a locator's sent list. */
+  catalog: publicProcedure.input(z.object({ filters: filtersInput.optional(), a: slugInput, list: tokenInput }).optional()).query(async ({ input, ctx }) => {
+    dealsPublicHeaders(ctx.res);
+    const db = await requireDb();
+    const who = await attribution(db, ctx.req, { a: input?.a, list: input?.list });
+    if (who.via === "locator-link" && input?.a) {
+      const { rememberAgentPage, validAgentPageSlug } = await import("./dealsAgentPages");
+      const slug = validAgentPageSlug(input.a);
+      if (slug) rememberAgentPage(ctx.res, slug);
+    }
+    const picks = who.list ? parseHandles(who.list.picks) : null;
+    const reveal: RevealMode = who.list ? "named" : await revealMode();
+    const rows = (await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.status, "live"))).filter(shownToRenters);
+    const chosen = picks ? picks.map((handle) => rows.find((row) => row.handle === handle)).filter((row): row is ApartmentCommunity => Boolean(row)) : rows;
+    const extras = await extrasFor(db, chosen.map((row) => row.id));
+    const apartments = chosen
+      // The list carries three photos a card and no floor plans, only their summary: a price per bedroom count, how many are open and the day they
+      // were checked (the detail query has the plans themselves); a sent list is short, so it carries everything.
+      .map((row) => toPublicApartment(row, reveal, picks ? { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) } : { photos: (extras.photos.get(row.id) ?? []).slice(0, 3), summaryFloorplans: extras.floorplans.get(row.id) }))
+      .filter((apartment) => picks ? true : matchesFilters(apartment, input?.filters ?? {}));
+    if (who.list) {
+      await db.update(apartmentClientLists).set({ openedAt: who.list.openedAt ?? new Date(), openCount: sql`${apartmentClientLists.openCount} + 1` }).where(eq(apartmentClientLists.id, who.list.id));
+    }
+    return {
+      apartments,
+      reveal,
+      /** The locator whose link or list this is: first name and a way to reach them, nothing else. */
+      locator: who.agent ? { name: who.agent.name, firstName: who.agent.firstName ?? who.agent.name } : null,
+      list: who.list ? { clientName: who.list.clientName, note: who.list.note ?? null, loved: parseHandles(who.list.loved) } : null,
+      consentText: APARTMENTS_CONSENT_TEXT,
+    };
+  }),
+
+  community: publicProcedure.input(z.object({ handle: handleInput, list: tokenInput })).query(async ({ input, ctx }) => {
+    dealsPublicHeaders(ctx.res);
+    const db = await requireDb();
+    const [row] = await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+    if (!row || !shownToRenters(row)) throw new TRPCError({ code: "NOT_FOUND", message: "That apartment is no longer listed." });
+    const who = input.list ? await attribution(db, ctx.req, { list: input.list }) : null;
+    const reveal: RevealMode = who?.list ? "named" : await revealMode();
+    const extras = await extrasFor(db, [row.id]);
+    return toPublicApartment(row, reveal, { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) });
+  }),
+
+  /** A locator's lead form, as the renter sees it: the questions and whose form it is. Nothing else about the locator. */
+  form: publicProcedure.input(z.object({ token: z.string().regex(/^[a-f0-9]{48}$/) })).query(async ({ input, ctx }) => {
+    dealsPublicHeaders(ctx.res);
+    const db = await requireDb();
+    const [form] = await db.select().from(apartmentLeadForms).where(eq(apartmentLeadForms.token, input.token)).limit(1);
+    const agent = form ? await agentForTeamId(form.ownerTeamId) : null;
+    if (!form || !form.active || !agent?.active) return { open: false as const };
+    await db.update(apartmentLeadForms).set({ openCount: sql`${apartmentLeadForms.openCount} + 1` }).where(eq(apartmentLeadForms.id, form.id));
+    return { open: true as const, title: form.title, intro: form.intro ?? null, fields: parseFields(form.fields), locatorFirstName: agent.firstName ?? agent.name, consentText: APARTMENTS_CONSENT_TEXT };
+  }),
+
+  /** The heart on a sent list: the client marks the ones they like and their locator sees it. */
+  love: publicProcedure.input(z.object({ list: z.string().regex(/^[a-f0-9]{48}$/), handle: handleInput, loved: z.boolean() })).mutation(async ({ input, ctx }) => {
+    dealsPublicHeaders(ctx.res);
+    const db = await requireDb();
+    const [list] = await db.select().from(apartmentClientLists).where(eq(apartmentClientLists.token, input.list)).limit(1);
+    if (!list || list.revokedAt || (list.expiresAt && list.expiresAt.getTime() <= Date.now())) throw new TRPCError({ code: "NOT_FOUND", message: "This list is no longer open. Ask your locator for a new one." });
+    const next = toggleLoved(list.loved, list.picks, input.handle, input.loved);
+    if (!next.changed) return { loved: next.loved };
+    await db.update(apartmentClientLists).set({ loved: JSON.stringify(next.loved), lastLovedAt: new Date() }).where(eq(apartmentClientLists.id, list.id));
+    // The locator's Follow Up Boss contact gets a line when the client loves one (never when they take it back).
+    if (input.loved && list.fubPersonId) {
+      const [community] = await db.select({ name: apartmentCommunities.name, city: apartmentCommunities.city }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (community) await sendFubNote(list.fubPersonId, "Loved an apartment", `${list.clientName} tapped Love it on ${community.name}, ${community.city} (apartment list).`).catch(() => undefined);
+    }
+    return { loved: next.loved };
+  }),
+
+  /** A renter asks about one apartment, or for help in general. Lands in Follow Up Boss under the locator whose link, form or list it came through. */
+  inquire: publicProcedure.input(z.object({
+    handle: handleInput.optional(),
+    name: z.string().trim().min(2).max(190),
+    phone: z.string().trim().min(7).max(60),
+    email: z.string().trim().email().max(320).optional(),
+    moveInDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    budget: z.number().int().min(200).max(20000).optional(),
+    beds: z.string().trim().max(20).optional(),
+    areas: z.string().trim().max(255).optional(),
+    message: z.string().trim().max(2000).optional(),
+    needs: z.array(z.enum(["brokenLease", "eviction", "felony", "misdemeanor", "foreclosure", "bankruptcy", "lowCredit", "incomeRestricted"])).max(8).default([]),
+    answers: z.record(z.string().max(60), z.string().max(500)).optional(),
+    consent: z.literal(true),
+    /** Left empty by people; filled by bots. */
+    website: z.string().max(200).optional(),
+    a: slugInput,
+    form: tokenInput,
+    list: tokenInput,
+    src: z.string().max(120).optional(),
+  })).mutation(async ({ input, ctx }) => {
+    dealsPublicHeaders(ctx.res);
+    if (input.website) return { ok: true as const };
+    const phone = normalizeUsPhone(input.phone);
+    if (!phone.ok) throw new TRPCError({ code: "BAD_REQUEST", message: "Enter a valid US mobile number." });
+    const db = await requireDb();
+    const community = input.handle ? (await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1))[0] : undefined;
+    if (input.handle && (!community || !shownToRenters(community))) throw new TRPCError({ code: "NOT_FOUND", message: "That apartment is no longer listed." });
+    const who = await attribution(db, ctx.req, input);
+    // A lead form: the answers are checked against the form's own questions, and a paused form takes nothing.
+    let formTitle: string | null = null;
+    let formAnswers: Array<{ label: string; answer: string }> = [];
+    let answers: Record<string, string> = input.form ? {} : input.answers ?? {};
+    if (input.form) {
+      const [form] = who.leadFormId ? await db.select().from(apartmentLeadForms).where(eq(apartmentLeadForms.id, who.leadFormId)).limit(1) : [];
+      if (!form) throw new TRPCError({ code: "NOT_FOUND", message: "This form is closed. Ask your locator for a new link." });
+      const fields = parseFields(form.fields);
+      const checked = validateAnswers(fields, input.answers ?? {});
+      if (!checked.ok) throw new TRPCError({ code: "BAD_REQUEST", message: checked.error });
+      answers = checked.answers;
+      formTitle = form.title;
+      formAnswers = labeledAnswers(fields, answers);
+    }
+    const [inserted] = await db.insert(apartmentInquiries).values({
+      communityId: community?.id ?? null,
+      locatorTeamId: who.agent?.teamId ?? null,
+      leadFormId: who.leadFormId,
+      clientListId: who.clientListId,
+      name: input.name,
+      phoneE164: phone.e164,
+      email: input.email?.toLowerCase() ?? null,
+      moveInDate: input.moveInDate ?? null,
+      budget: input.budget ?? null,
+      beds: input.beds ?? null,
+      areas: input.areas ?? null,
+      message: input.message ?? null,
+      answers: JSON.stringify({ ...answers, needs: input.needs }),
+      consentText: APARTMENTS_CONSENT_TEXT,
+      sourceCode: sanitizeSourceCode(input.src),
+    }).$returningId();
+    if (who.leadFormId) await db.update(apartmentLeadForms).set({ submitCount: sql`${apartmentLeadForms.submitCount} + 1` }).where(eq(apartmentLeadForms.id, who.leadFormId));
+    // Follow Up Boss: the note names the community (the locator's eyes only), the renter's reply does not.
+    const result = await sendToFub({
+      name: input.name,
+      phone: phone.e164,
+      email: input.email,
+      sourceTag: "Apartment Search",
+      intent: "Unknown",
+      answers: { interest: "Apartment search" },
+      message: buildInquiryNote({
+        communityName: community ? `${community.name}, ${community.city}` : null,
+        moveInDate: input.moveInDate ?? null,
+        budget: input.budget ?? null,
+        beds: input.beds ?? null,
+        areas: input.areas ?? null,
+        message: input.message ?? null,
+        secondChance: input.needs.map((need) => SECOND_CHANCE_LABELS[need]),
+        locatorName: who.agent?.name ?? null,
+        via: who.via,
+        formTitle,
+        formAnswers,
+      }),
+      assignedUserId: who.agent?.fubUserId ?? null,
+    }).catch((err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : "Unknown FUB error", personId: undefined }));
+    await db.update(apartmentInquiries).set({
+      fubStatus: result.ok ? "synced" : "failed",
+      fubPersonId: result.ok ? result.personId ?? null : null,
+      fubAttempts: 1,
+      fubError: result.ok ? null : (result.error ?? "").slice(0, 500),
+    }).where(eq(apartmentInquiries.id, inserted.id));
+    return { ok: true as const, locatorFirstName: who.agent ? who.agent.firstName ?? who.agent.name : null };
+  }),
+
+  /** Team only: everything below reads or writes what communities pay. */
+  locator: router({
+    me: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const { agentPageForLead } = await import("./dealsAgentPages");
+      const session = await isLiveDealSession(ctx.req);
+      const page = session ? await agentPageForLead(session.lead).catch(() => null) : null;
+      return {
+        name: agent.name,
+        firstName: agent.firstName ?? agent.name,
+        email: agent.email,
+        phoneE164: agent.phoneE164,
+        fubLinked: Boolean(agent.fubUserId),
+        teamLead,
+        /** The locator's own apartment link for their socials: /apartments/u/<name>. */
+        linkPath: page ? `/apartments/u/${page.slug}` : null,
+      };
+    }),
+
+    catalog: publicProcedure.input(z.object({ filters: filtersInput.optional(), include: z.enum(["paying", "all"]).default("paying"), sort: z.enum(["pay", "name"]).default("pay") }).optional()).query(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const all = await db.select().from(apartmentCommunities).orderBy(asc(apartmentCommunities.name));
+      const hasPay = (row: ApartmentCommunity) => row.commissionPercent !== null || row.commissionEscortPercent !== null || row.commissionFlat !== null;
+      const rows = (input?.include ?? "paying") === "all" ? all : all.filter((row) => row.status !== "paused" && hasPay(row));
+      const extras = await extrasFor(db, rows.map((row) => row.id));
+      const apartments = rows
+        .map((row) => toLocatorApartment(row, { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) }))
+        .filter((apartment) => matchesFilters(apartment, input?.filters ?? {}));
+      return { apartments: (input?.sort ?? "pay") === "pay" ? sortByPay(apartments) : apartments, total: all.length, withoutPay: all.filter((row) => !hasPay(row)).length };
+    }),
+
+    /** One community's pay, changed by a locator. Every change is kept in the history with who made it. */
+    setCommission: publicProcedure.input(commissionInput).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+      const now = new Date();
+      await db.transaction(async (tx) => {
+        await tx.update(apartmentCommunities).set({
+          commissionPercent: input.percent, commissionEscortPercent: input.escortPercent, commissionFlat: input.flat, commissionBonus: input.bonus, commissionBasis: input.basis,
+          commissionNotes: input.notes, commissionConfirmed: input.confirmed, commissionConfirmedOn: input.confirmed ? now.toISOString().slice(0, 10) : null, commissionSetByTeamId: agent.teamId, commissionSetByName: agent.name, commissionSetAt: now,
+        }).where(eq(apartmentCommunities.id, row.id));
+        await tx.insert(apartmentCommissionHistory).values({
+          communityId: row.id, commissionPercent: input.percent, commissionEscortPercent: input.escortPercent, commissionFlat: input.flat, commissionBonus: input.bonus, commissionBasis: input.basis,
+          commissionNotes: input.notes, confirmed: input.confirmed, setByTeamId: agent.teamId, setByName: agent.name, via: "edit",
+        });
+      });
+      const [fresh] = await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.id, row.id)).limit(1);
+      return toLocatorApartment(fresh);
+    }),
+
+    history: publicProcedure.input(z.object({ handle: handleInput })).query(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select({ id: apartmentCommunities.id }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+      const rows = await db.select().from(apartmentCommissionHistory).where(eq(apartmentCommissionHistory.communityId, row.id)).orderBy(desc(apartmentCommissionHistory.createdAt)).limit(50);
+      return rows.map((entry) => ({ percent: entry.commissionPercent, escortPercent: entry.commissionEscortPercent, flat: entry.commissionFlat, bonus: entry.commissionBonus, basis: entry.commissionBasis, notes: entry.commissionNotes, confirmed: entry.confirmed, setByName: entry.setByName, via: entry.via, at: entry.createdAt.toISOString() }));
+    }),
+
+    /** Step one of the bulk load: read the pasted sheet and show what would happen. Changes nothing. */
+    bulkPreview: publicProcedure.input(z.object({ text: z.string().min(1).max(2_000_000), defaultMarket: z.enum(APARTMENT_MARKETS).nullish() })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const parsed = parseBulkCommissions(input.text, { defaultMarket: input.defaultMarket ?? null });
+      const existing = await db.select({ handle: apartmentCommunities.handle, name: apartmentCommunities.name, city: apartmentCommunities.city }).from(apartmentCommunities);
+      const rows = planBulk(parsed.rows, existing);
+      return { rows, errors: parsed.errors, columns: parsed.columns, counts: { update: rows.filter((row) => row.action === "update").length, create: rows.filter((row) => row.action === "create").length, skip: rows.filter((row) => row.action === "skip").length } };
+    }),
+
+    /** Step two: the same text again, loaded. New communities come in as drafts unless makeLive is set. */
+    bulkCommit: publicProcedure.input(z.object({ text: z.string().min(1).max(2_000_000), defaultMarket: z.enum(APARTMENT_MARKETS).nullish(), confirmed: z.boolean().default(true), makeLive: z.boolean().default(false) })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      try {
+        return await commitBulkCommissions(db, { text: input.text, defaultMarket: input.defaultMarket ?? null, confirmed: input.confirmed, makeLive: input.makeLive, setBy: { teamId: agent.teamId, name: agent.name }, via: "bulk" });
+      } catch (error) {
+        if (error instanceof Error && error.message === "too_many_rows") throw new TRPCError({ code: "BAD_REQUEST", message: `Load at most ${BULK_MAX_ROWS.toLocaleString("en-US")} rows at a time.` });
+        throw error;
+      }
+    }),
+
+    /** Add a community by hand, or correct one. Pay is changed with setCommission, never here. */
+    saveCommunity: publicProcedure.input(communityInput).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const values = {
+        name: input.name, managementCompany: input.managementCompany ?? null, address: input.address, city: input.city, zip: input.zip ?? null,
+        market: isMarket(input.market) ? input.market : marketForCity(input.city) ?? input.market, areaLabel: input.areaLabel ?? null, websiteUrl: input.websiteUrl ?? null, phone: input.phone ?? null,
+        specials: input.specials ?? null, acceptsBrokenLease: input.acceptsBrokenLease, acceptsEviction: input.acceptsEviction, acceptsLowCredit: input.acceptsLowCredit, incomeRestricted: input.incomeRestricted,
+        acceptsFelony: input.acceptsFelony, acceptsMisdemeanor: input.acceptsMisdemeanor, acceptsForeclosure: input.acceptsForeclosure, acceptsBankruptcy: input.acceptsBankruptcy,
+        secondChanceNotes: input.secondChanceNotes ?? null, leasingContactName: input.leasingContactName ?? null, leasingContactEmail: input.leasingContactEmail?.toLowerCase() ?? null, leasingContactPhone: input.leasingContactPhone ?? null,
+        status: input.status,
+      };
+      if (input.handle) {
+        const [row] = await db.select({ id: apartmentCommunities.id, specials: apartmentCommunities.specials }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+        await db.update(apartmentCommunities).set({ ...values, ...(values.specials !== row.specials ? { specialsUpdatedAt: new Date() } : {}) }).where(eq(apartmentCommunities.id, row.id));
+        const [fresh] = await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.id, row.id)).limit(1);
+        return toLocatorApartment(fresh);
+      }
+      const [inserted] = await db.insert(apartmentCommunities).values({ ...values, handle: newHandle(), source: "manual", specialsUpdatedAt: values.specials ? new Date() : null }).$returningId();
+      const [fresh] = await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.id, inserted.id)).limit(1);
+      return toLocatorApartment(fresh);
+    }),
+
+    /**
+     * "Refresh from website": reads the community's own public site for its floor plans, photos and current special.
+     * It runs in the background (it takes a minute); refreshStatus says how it went. Pay and contacts are never touched.
+     */
+    refreshFromWebsite: publicProcedure.input(z.object({ handle: handleInput })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select({ id: apartmentCommunities.id, websiteUrl: apartmentCommunities.websiteUrl }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+      if (!row.websiteUrl) throw new TRPCError({ code: "BAD_REQUEST", message: "Add the community's website and save first." });
+      const started = startRefresh(row.id);
+      if (!started.started && started.reason === "busy") throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Two other communities are being read right now. Try again in a minute." });
+      return { started: true as const };
+    }),
+
+    refreshStatus: publicProcedure.input(z.object({ handle: handleInput })).query(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select({ id: apartmentCommunities.id, lastSyncAt: apartmentCommunities.lastSyncAt }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+      return { ...refreshState(row.id), lastReadAt: row.lastSyncAt?.toISOString() ?? null };
+    }),
+
+    /** The client type-ahead in the leasing tools. A locator finds their own Follow Up Boss contacts; a team lead finds anyone's. */
+    searchClients: publicProcedure.input(z.object({ query: z.string().trim().max(80) })).query(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      if (!teamLead && !agent.fubUserId) return { people: [], scope: "none" as const, note: "Your team row is not linked to Follow Up Boss yet, so there are no clients to search. Type the client's details in." };
+      const result = await searchFubPeople({ query: input.query, assignedUserId: agent.fubUserId, everyone: teamLead });
+      if (!result.ok) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Client search is unavailable. Type the client's details in." });
+      return { people: result.people, scope: teamLead ? "everyone" as const : "mine" as const, note: null };
+    }),
+
+    /** A list of apartments for one client: its own link, named, with a heart on each. */
+    createList: publicProcedure.input(z.object({
+      clientName: z.string().trim().min(2).max(190),
+      clientPhone: z.string().trim().max(60).optional(),
+      clientEmail: z.string().trim().email().max(320).optional(),
+      fubPersonId: z.string().regex(/^\d{1,20}$/).optional(),
+      note: z.string().trim().max(500).optional(),
+      picks: z.array(handleInput).min(1).max(30),
+    })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const phone = input.clientPhone ? normalizeUsPhone(input.clientPhone) : null;
+      if (phone && !phone.ok) throw new TRPCError({ code: "BAD_REQUEST", message: "Enter a valid US mobile number, or leave the phone blank." });
+      const picks = Array.from(new Set(input.picks));
+      const found = await db.select({ handle: apartmentCommunities.handle, status: apartmentCommunities.status }).from(apartmentCommunities).where(inArray(apartmentCommunities.handle, picks));
+      const live = picks.filter((handle) => found.some((row) => row.handle === handle && row.status === "live"));
+      if (!live.length) throw new TRPCError({ code: "BAD_REQUEST", message: "Pick at least one community that is live. Drafts can't be sent to a client." });
+      const token = newToken();
+      await db.insert(apartmentClientLists).values({ token, locatorTeamId: agent.teamId, clientName: input.clientName, clientPhoneE164: phone?.ok ? phone.e164 : null, clientEmail: input.clientEmail?.toLowerCase() ?? null, fubPersonId: input.fubPersonId ?? null, note: input.note ?? null, picks: JSON.stringify(live) });
+      const path = listPath(token);
+      return { path, count: live.length, dropped: picks.length - live.length, clientName: input.clientName, clientPhoneDigits: phone?.ok ? phone.e164.replace(/^\+1/, "") : null, message: listTextMessage({ clientName: input.clientName, locatorFirstName: agent.firstName ?? agent.name, url: `{link}`, count: live.length }) };
+    }),
+
+    /** The lists this locator sent, with what the client opened and loved; a team lead sees everyone's. */
+    lists: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const base = db.select().from(apartmentClientLists);
+      const rows = await (teamLead ? base : base.where(eq(apartmentClientLists.locatorTeamId, agent.teamId))).orderBy(desc(apartmentClientLists.createdAt)).limit(200);
+      const handles = Array.from(new Set(rows.flatMap((row) => parseHandles(row.picks))));
+      const names = handles.length ? await db.select({ handle: apartmentCommunities.handle, name: apartmentCommunities.name }).from(apartmentCommunities).where(inArray(apartmentCommunities.handle, handles)) : [];
+      const nameOf = (handle: string) => names.find((entry) => entry.handle === handle)?.name ?? "Removed community";
+      const owners = teamLead ? new Map(await Promise.all(Array.from(new Set(rows.map((row) => row.locatorTeamId))).map(async (teamId) => [teamId, (await agentForTeamId(teamId))?.name ?? null] as const))) : null;
+      return rows.map((row) => ({
+        id: row.id, path: listPath(row.token), clientName: row.clientName, clientPhoneDigits: row.clientPhoneE164?.replace(/^\+1/, "") ?? null, note: row.note,
+        picks: parseHandles(row.picks).map((handle) => ({ handle, name: nameOf(handle) })), loved: parseHandles(row.loved).map((handle) => ({ handle, name: nameOf(handle) })),
+        opened: row.openCount, openedAt: row.openedAt?.toISOString() ?? null, lastLovedAt: row.lastLovedAt?.toISOString() ?? null, revoked: Boolean(row.revokedAt), createdAt: row.createdAt.toISOString(),
+        locatorName: owners ? owners.get(row.locatorTeamId) ?? null : null, mine: row.locatorTeamId === agent.teamId,
+      }));
+    }),
+
+    /** Lead forms: a locator's own questions and link. A locator sees their own forms; a team lead sees everyone's and can pause any. */
+    forms: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const base = db.select().from(apartmentLeadForms);
+      const rows = await (teamLead ? base : base.where(eq(apartmentLeadForms.ownerTeamId, agent.teamId))).orderBy(desc(apartmentLeadForms.createdAt)).limit(100);
+      const owners = teamLead ? new Map(await Promise.all(Array.from(new Set(rows.map((row) => row.ownerTeamId))).map(async (teamId) => [teamId, (await agentForTeamId(teamId))?.name ?? null] as const))) : null;
+      return {
+        starter: STARTER_FIELDS,
+        forms: rows.map((row) => ({
+          id: row.id, path: formPath(row.token), title: row.title, intro: row.intro, fields: parseFields(row.fields), active: row.active, opened: row.openCount, submitted: row.submitCount,
+          createdAt: row.createdAt.toISOString(), ownerName: owners ? owners.get(row.ownerTeamId) ?? null : null, mine: row.ownerTeamId === agent.teamId,
+        })),
+      };
+    }),
+
+    saveForm: publicProcedure.input(z.object({
+      id: z.number().int().positive().nullish(),
+      title: z.string().trim().min(2).max(190),
+      intro: z.string().trim().max(500).nullish(),
+      fields: z.array(z.unknown()).max(40),
+    })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const cleaned = cleanFields(input.fields);
+      if (!cleaned.ok) throw new TRPCError({ code: "BAD_REQUEST", message: cleaned.error });
+      const db = await requireDb();
+      const values = { title: input.title, intro: input.intro || null, fields: JSON.stringify(cleaned.fields) };
+      if (input.id) {
+        const [existing] = await db.select({ id: apartmentLeadForms.id, ownerTeamId: apartmentLeadForms.ownerTeamId, token: apartmentLeadForms.token }).from(apartmentLeadForms).where(eq(apartmentLeadForms.id, input.id)).limit(1);
+        if (!existing || existing.ownerTeamId !== agent.teamId) throw new TRPCError({ code: "NOT_FOUND", message: "That form was not found." });
+        await db.update(apartmentLeadForms).set(values).where(eq(apartmentLeadForms.id, input.id));
+        return { id: input.id, path: formPath(existing.token) };
+      }
+      const [{ count }] = await db.select({ count: sql<number>`count(*)` }).from(apartmentLeadForms).where(eq(apartmentLeadForms.ownerTeamId, agent.teamId));
+      if (Number(count) >= 25) throw new TRPCError({ code: "BAD_REQUEST", message: "You have 25 forms. Reuse or pause one first." });
+      const token = newToken();
+      const [inserted] = await db.insert(apartmentLeadForms).values({ ...values, token, ownerTeamId: agent.teamId }).$returningId();
+      return { id: inserted.id, path: formPath(token) };
+    }),
+
+    setFormActive: publicProcedure.input(z.object({ id: z.number().int().positive(), active: z.boolean() })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [existing] = await db.select({ id: apartmentLeadForms.id, ownerTeamId: apartmentLeadForms.ownerTeamId }).from(apartmentLeadForms).where(eq(apartmentLeadForms.id, input.id)).limit(1);
+      if (!existing || (existing.ownerTeamId !== agent.teamId && !teamLead)) throw new TRPCError({ code: "NOT_FOUND", message: "That form was not found." });
+      await db.update(apartmentLeadForms).set({ active: input.active }).where(eq(apartmentLeadForms.id, input.id));
+      return { ok: true as const, active: input.active };
+    }),
+
+    /**
+     * Leasing tools (guest card, lease confirmation, the two invoices). A
+     * document is saved with every field as filled in, so it opens again as
+     * it was. A locator sees their own; a team lead sees everyone's.
+     */
+    nextInvoiceNumber: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const used = await db.select({ number: apartmentLeasingDocs.invoiceNumber }).from(apartmentLeasingDocs).where(and(eq(apartmentLeasingDocs.locatorTeamId, agent.teamId), eq(apartmentLeasingDocs.kind, "apartment_invoice")));
+      return { number: nextInvoiceNumber(agent.name, used.map((row) => row.number)) };
+    }),
+
+    saveDoc: publicProcedure.input(z.object({
+      id: z.number().int().positive().nullish(),
+      kind: z.enum(LEASING_KINDS),
+      communityHandle: z.string().regex(/^[a-f0-9]{16}$/).nullish(),
+      payload: z.record(z.string(), z.unknown()),
+      sentTo: z.string().trim().max(320).nullish(),
+      markSent: z.boolean().default(false),
+    })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const raw = JSON.stringify(input.payload);
+      if (raw.length > LEASING_PAYLOAD_MAX) throw new TRPCError({ code: "BAD_REQUEST", message: "That document is too long to save. Shorten the notes." });
+      const payload = parseLeasingPayload(raw);
+      if (!payload) throw new TRPCError({ code: "BAD_REQUEST", message: "That document could not be read." });
+      const db = await requireDb();
+      const [community] = input.communityHandle ? await db.select({ id: apartmentCommunities.id }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.communityHandle)).limit(1) : [];
+      const isListing = input.kind === "listing_invoice";
+      const invoiceNumber = (input.kind === "apartment_invoice" ? payload.invoice?.number : isListing ? payload.listing?.number : null)?.trim().slice(0, 40) || null;
+      const values = {
+        kind: input.kind,
+        communityId: community?.id ?? null,
+        clientName: (isListing ? payload.listing?.ownerName : payload.client.name)?.trim().slice(0, 190) || null,
+        clientEmail: (isListing ? payload.listing?.ownerEmail : payload.client.email)?.trim().toLowerCase().slice(0, 320) || null,
+        clientPhone: isListing ? null : payload.client.phone?.trim().slice(0, 40) || null,
+        fubPersonId: isListing ? null : payload.client.id?.slice(0, 80) || null,
+        invoiceNumber,
+        payload: raw,
+        ...(input.markSent ? { sentTo: input.sentTo || null, sentAt: new Date() } : {}),
+      };
+      if (input.id) {
+        const [existing] = await db.select({ id: apartmentLeasingDocs.id, locatorTeamId: apartmentLeasingDocs.locatorTeamId, kind: apartmentLeasingDocs.kind }).from(apartmentLeasingDocs).where(eq(apartmentLeasingDocs.id, input.id)).limit(1);
+        if (!existing || existing.locatorTeamId !== agent.teamId || existing.kind !== input.kind) throw new TRPCError({ code: "NOT_FOUND", message: "That document was not found." });
+        await db.update(apartmentLeasingDocs).set(values).where(eq(apartmentLeasingDocs.id, input.id));
+        return { id: input.id };
+      }
+      if (input.kind === "apartment_invoice" && invoiceNumber) {
+        const [taken] = await db.select({ id: apartmentLeasingDocs.id }).from(apartmentLeasingDocs).where(and(eq(apartmentLeasingDocs.kind, "apartment_invoice"), eq(apartmentLeasingDocs.invoiceNumber, invoiceNumber))).limit(1);
+        if (taken) throw new TRPCError({ code: "CONFLICT", message: `Invoice ${invoiceNumber} is already used. Pick the next number.` });
+      }
+      const [inserted] = await db.insert(apartmentLeasingDocs).values({ ...values, locatorTeamId: agent.teamId }).$returningId();
+      return { id: inserted.id };
+    }),
+
+    docs: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const base = db.select().from(apartmentLeasingDocs);
+      const rows = await (teamLead ? base : base.where(eq(apartmentLeasingDocs.locatorTeamId, agent.teamId))).orderBy(desc(apartmentLeasingDocs.createdAt)).limit(200);
+      const owners = teamLead ? new Map(await Promise.all(Array.from(new Set(rows.map((row) => row.locatorTeamId))).map(async (teamId) => [teamId, (await agentForTeamId(teamId))?.name ?? null] as const))) : null;
+      const communityIds = Array.from(new Set(rows.map((row) => row.communityId).filter((id): id is number => id !== null)));
+      const handles = communityIds.length ? await db.select({ id: apartmentCommunities.id, handle: apartmentCommunities.handle }).from(apartmentCommunities).where(inArray(apartmentCommunities.id, communityIds)) : [];
+      return rows.flatMap((row) => {
+        const payload = parseLeasingPayload(row.payload);
+        if (!payload) return [];
+        return [{
+          id: row.id, kind: row.kind, summary: leasingSummary(row.kind, payload), payload: payload as LeasingPayload,
+          communityHandle: handles.find((entry) => entry.id === row.communityId)?.handle ?? null,
+          sentTo: row.sentTo, sentAt: row.sentAt?.toISOString() ?? null, createdAt: row.createdAt.toISOString(),
+          locatorName: owners ? owners.get(row.locatorTeamId) ?? null : null, mine: row.locatorTeamId === agent.teamId,
+        }];
+      });
+    }),
+
+    revokeList: publicProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select({ id: apartmentClientLists.id, locatorTeamId: apartmentClientLists.locatorTeamId }).from(apartmentClientLists).where(eq(apartmentClientLists.id, input.id)).limit(1);
+      if (!row || (!teamLead && row.locatorTeamId !== agent.teamId)) throw new TRPCError({ code: "NOT_FOUND", message: "That list is not one of yours." });
+      await db.update(apartmentClientLists).set({ revokedAt: new Date() }).where(eq(apartmentClientLists.id, row.id));
+      return { ok: true as const };
+    }),
+
+    /** Inquiries that came through this locator's link, forms and lists; a team lead sees all of them. */
+    inquiries: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const base = db.select().from(apartmentInquiries);
+      const rows = await (teamLead ? base : base.where(eq(apartmentInquiries.locatorTeamId, agent.teamId))).orderBy(desc(apartmentInquiries.createdAt)).limit(200);
+      const communityIds = Array.from(new Set(rows.map((row) => row.communityId).filter((id): id is number => id !== null)));
+      const names = communityIds.length ? await db.select({ id: apartmentCommunities.id, name: apartmentCommunities.name, handle: apartmentCommunities.handle }).from(apartmentCommunities).where(inArray(apartmentCommunities.id, communityIds)) : [];
+      const formIds = Array.from(new Set(rows.map((row) => row.leadFormId).filter((id): id is number => id !== null)));
+      const forms = formIds.length ? await db.select({ id: apartmentLeadForms.id, title: apartmentLeadForms.title, fields: apartmentLeadForms.fields }).from(apartmentLeadForms).where(inArray(apartmentLeadForms.id, formIds)) : [];
+      const formOf = (id: number | null) => forms.find((entry) => entry.id === id) ?? null;
+      return rows.map((row) => ({
+        form: formOf(row.leadFormId) ? { title: formOf(row.leadFormId)!.title, answers: labeledAnswers(parseFields(formOf(row.leadFormId)!.fields), parseAnswers(row.answers)) } : null,
+        id: row.id, name: row.name, phoneE164: row.phoneE164, email: row.email, moveInDate: row.moveInDate, budget: row.budget, beds: row.beds, areas: row.areas, message: row.message,
+        community: names.find((entry) => entry.id === row.communityId) ? { name: names.find((entry) => entry.id === row.communityId)!.name, handle: names.find((entry) => entry.id === row.communityId)!.handle } : null,
+        inFollowUpBoss: row.fubStatus === "synced", at: row.createdAt.toISOString(),
+      }));
+    }),
+  }),
+
+  admin: router({
+    /** Reads the websites of communities that pay locators, least recently read first. Small batches: it is one site at a time. */
+    refreshWebsites: adminProcedure.input(z.object({ limit: z.number().int().min(1).max(25).default(5) })).mutation(async ({ input }) => refreshPayingCommunities(input.limit)),
+
+    settings: adminProcedure.query(async () => {
+      const db = await requireDb();
+      const leads = await db.select().from(apartmentTeamLeads).orderBy(asc(apartmentTeamLeads.name));
+      return { reveal: await revealMode(), teamLeads: leads.map((lead) => ({ id: lead.id, name: lead.name, email: lead.email, phoneE164: lead.phoneE164, fubUserId: lead.fubUserId, active: lead.active })) };
+    }),
+    /** A key for the daily sheet task. The key is returned once and never stored; only its SHA-256 is. */
+    createImportKey: adminProcedure.input(z.object({ label: z.string().trim().min(2).max(120) })).mutation(async ({ input }) => {
+      const db = await requireDb();
+      const { key, keyHash } = newImportKey();
+      await db.insert(apartmentImportKeys).values({ label: input.label, keyHash });
+      return { key, label: input.label };
+    }),
+    importKeys: adminProcedure.query(async () => {
+      const db = await requireDb();
+      const rows = await db.select().from(apartmentImportKeys).orderBy(desc(apartmentImportKeys.createdAt));
+      return rows.map((row) => ({ id: row.id, label: row.label, lastUsedAt: row.lastUsedAt?.toISOString() ?? null, revokedAt: row.revokedAt?.toISOString() ?? null, createdAt: row.createdAt.toISOString() }));
+    }),
+    revokeImportKey: adminProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input }) => {
+      const db = await requireDb();
+      await db.update(apartmentImportKeys).set({ revokedAt: new Date() }).where(eq(apartmentImportKeys.id, input.id));
+      return { ok: true as const };
+    }),
+    setReveal: adminProcedure.input(z.object({ reveal: z.enum(["hidden", "named"]) })).mutation(async ({ input }) => {
+      await setSiteSetting(APARTMENTS_REVEAL_SETTING, input.reveal);
+      return { reveal: input.reveal };
+    }),
+    saveTeamLead: adminProcedure.input(z.object({ id: z.number().int().positive().optional(), name: z.string().trim().min(2).max(190), email: z.string().trim().email().max(320).nullish(), phone: z.string().trim().max(60).nullish(), fubUserId: z.string().trim().regex(/^\d+$/).max(80).nullish(), active: z.boolean().default(true) })).mutation(async ({ input }) => {
+      const db = await requireDb();
+      const phone = input.phone ? normalizeUsPhone(input.phone) : null;
+      if (phone && !phone.ok) throw new TRPCError({ code: "BAD_REQUEST", message: "Enter a valid US mobile number, or leave it blank." });
+      if (!input.email && !phone && !input.fubUserId) throw new TRPCError({ code: "BAD_REQUEST", message: "A team lead needs an email, a mobile number or a Follow Up Boss user." });
+      const values = { name: input.name, email: input.email?.toLowerCase() ?? null, phoneE164: phone?.ok ? phone.e164 : null, fubUserId: input.fubUserId ?? null, active: input.active };
+      if (input.id) await db.update(apartmentTeamLeads).set(values).where(eq(apartmentTeamLeads.id, input.id));
+      else await db.insert(apartmentTeamLeads).values(values);
+      return { ok: true as const };
+    }),
+  }),
+});

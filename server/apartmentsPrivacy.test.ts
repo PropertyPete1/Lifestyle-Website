@@ -319,3 +319,13 @@ describe("what the list says about a community's floor plans", () => {
     expect(matchesFilters(toPublicApartment(fullRow({ commissionPercent: 50, specials: null }), "hidden"), {})).toBe(true);
   });
 });
+
+describe("the order renters see by default", () => {
+  it("leads with the free movers offer, then photos, then a rent, then the name, and never needs pay to do it", async () => {
+    const { renterOrder } = await import("../shared/apartments");
+    const card = (title: string, moveInPerk: boolean, photos: number, rentMin: number | null) => ({ title, moveInPerk, photos: Array.from({ length: photos }, (_, index) => ({ url: `https://example.com/${index}.jpg` })) as never[], rentMin, rentByBeds: [] as Array<{ beds: number; from: number }> });
+    const ordered = renterOrder([card("Zed Plain", false, 0, null), card("Birch Photos", false, 3, 900), card("Oak Offer bare", true, 0, null), card("Elm Offer full", true, 3, 1100), card("Ash Offer photos", true, 2, null), card("Alder Rent", false, 0, 800)]);
+    expect(ordered.map((apartment) => apartment.title)).toEqual(["Elm Offer full", "Ash Offer photos", "Oak Offer bare", "Birch Photos", "Alder Rent", "Zed Plain"]);
+    expect(Object.keys(ordered[0]).some((key) => /commission|bonus|percent|flat|pay/i.test(key))).toBe(false);
+  });
+});

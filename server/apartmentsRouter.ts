@@ -24,6 +24,7 @@ import {
   toPublicApartment,
   type PublicPhoto,
   type RevealMode,
+  renterOrder,
 } from "../shared/apartments";
 import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, validateAnswers, STARTER_FIELDS } from "../shared/apartmentsForms";
 import { LEASING_KINDS, LEASING_PAYLOAD_MAX, leasingSummary, nextInvoiceNumber, parseLeasingPayload, type LeasingPayload } from "../shared/apartmentsLeasing";
@@ -219,7 +220,8 @@ export const apartmentsRouter = router({
       await db.update(apartmentClientLists).set({ openedAt: who.list.openedAt ?? new Date(), openCount: sql`${apartmentClientLists.openCount} + 1` }).where(eq(apartmentClientLists.id, who.list.id));
     }
     return {
-      apartments,
+      // A sent list keeps the order the locator chose; the open catalog leads with the free movers offer, then photos.
+      apartments: picks ? apartments : renterOrder(apartments),
       reveal,
       /** The locator whose link or list this is: first name and a way to reach them, nothing else. */
       locator: who.agent ? { name: who.agent.name, firstName: who.agent.firstName ?? who.agent.name } : null,

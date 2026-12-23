@@ -473,3 +473,33 @@ Not verified:
   with a December 15 close-by date, which has now passed).
 
 - Dec 23 2026, 1:15 PM: Peter asked for a new link to the sheet. It was copied to a new file (id `1RkNbuU_7Hp6kLsnTouQGS-u-8UvsR8dBOqyMbhDoIkk`, anyone with the link can view, Peter owns it). The old file (`1EsBaM9Z3t6q...`) is renamed "OLD - do not use", link viewing off, only Peter can open it. The sync reads the new file.
+
+## Dec 23 2026, afternoon: launched
+
+- Peter said launch ("get it launched", then "Yeah"). main is at 8034777 (merge of feat/apartments).
+  Manus pulled it, applied drizzle/0029_apartments.sql with drizzle-kit migrate (10 apartment_ tables,
+  deal_communities kept its 980 rows), 153 focused tests and the build passed, checkpoint saved and
+  published. /apartments and /apartments/team answer on lifestyledesignrealty.com.
+- Loaded the sheet's Commissions tab once through the locator page's bulk load (Peter's session, 10
+  batches of 500, confirmed: false, makeLive: true): 4,996 created, 2 merged, no errors. Renters see
+  3,670 communities; 85 carry the free movers or cleaning badge. Names are hidden (reveal "hidden").
+- What Peter put in the Commissions tab (150 San Antonio rows with pay, 145 Yes, 5 Call back, "Date
+  confirmed" and "Confirmed by" blank) is his entry; the "SA • Lease Pay" tab was not read.
+- Fixes made in the page before sending, not in the server: line breaks inside Notes were flattened
+  (the server's reader splits rows on line breaks, so a quoted multi-line cell breaks it), and the
+  "Bonus / special" cell was split: "$N locator bonus" stays as the bonus, the rest went to Notes as
+  "Special: ...". Without that, a cell like "2 months free ... $500 gift card" is read as a $2 bonus.
+  Both are server bugs to fix before the next sheet load (parseBulkCommissions).
+- Sheet: Lat and Lng columns (AB, AC) were added to the Commissions tab; they read the coordinates out
+  of the Map link. Only the 601 original San Antonio rows have coordinates.
+- Not done: the daily sheet sync task and its import key (needs Peter's yes); websites for the 93 new
+  San Antonio rows (no website means no floor plans, photos or special from the daily check); the
+  renters' default order does not yet put badge communities first.
+- Not verified: the map on the live page (it fell back to "not available" in the automated browser,
+  which may not paint map tiles); the daily site check's first real run.
+- Manus shows "monthly hosting spending limit has been reached" on the project. Peter asked on Dec 23
+  to be conservative with Manus and to turn off what is not needed. Not audited yet. Known load: seven
+  photo-queue scheduler jobs added Oct 24 for the onboarding backlog (a call about every 15 seconds),
+  the catalog job every 2 minutes, and now the apartments job every 5 minutes.
+- Asked for, not built: $19.99 a month subscription for agents outside the brokerage, with their own
+  broker details on the guest card; the texting robot.

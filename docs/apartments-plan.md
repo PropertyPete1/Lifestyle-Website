@@ -524,3 +524,5 @@ Not verified:
 - Our own layout and look (ivory and gold). Nothing taken from Smart Apartment Data.
 
 - Dec 23 2026, 1:55 PM (voice): "The builder site should work like this too. That's a good feature." Builder Deals agent side gets the same client name box (faint suggestion, Enter to fill, same-name people told apart) and the tick-rows-then-send list. Whether he also wants the full office grid as the Builder Deals agent home is not confirmed.
+
+- Dec 23 2026, 1:57 PM (voice): movers or cleaning incentive on Builder Deals is on hold. Peter will ask Steven (the broker decides); do nothing on it until he says so. "Get everything built, and let me know, update me. Any recommendations you think. I want it to look modern, like our builder site."

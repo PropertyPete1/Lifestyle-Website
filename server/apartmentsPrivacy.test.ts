@@ -10,7 +10,11 @@ import {
   estimateCommission,
   hiddenTitle,
   matchesFilters,
+  openPlanCount,
+  planOpening,
+  plansCheckedOn,
   presentCommission,
+  rentByBeds,
   toLocatorApartment,
   toPublicApartment,
 } from "../shared/apartments";
@@ -184,6 +188,27 @@ describe("what a locator receives", () => {
     expect(presentCommission(fullRow({ commissionPercent: 75, commissionEscortPercent: 125 })).freeMovers).toBe(false);
     expect(presentCommission(fullRow({ commissionPercent: null, commissionEscortPercent: 100 })).freeMovers).toBe(true);
   });
+
+  it("tells a renter yes or no about free movers or cleaning, by the same rule, and nothing about the pay", () => {
+    for (const reveal of ["hidden", "named"] as const) {
+      expect(toPublicApartment(fullRow({ commissionPercent: 100 }), reveal).moveInPerk).toBe(true);
+      expect(toPublicApartment(fullRow({ commissionPercent: 99 }), reveal).moveInPerk).toBe(false);
+      expect(toPublicApartment(fullRow({ commissionPercent: null, commissionEscortPercent: null, commissionFlat: 2000 }), reveal).moveInPerk).toBe(false);
+      expect(toPublicApartment(fullRow({ commissionPercent: 75, commissionEscortPercent: 125 }), reveal).moveInPerk).toBe(false);
+      expect(toPublicApartment(fullRow({ commissionPercent: null, commissionEscortPercent: null }), reveal).moveInPerk).toBe(false);
+      const out = toPublicApartment(fullRow({ commissionPercent: 160 }), reveal);
+      expect(out.moveInPerk).toBe(true);
+      expect(typeof out.moveInPerk).toBe("boolean");
+      expect(JSON.stringify(out)).not.toContain("160");
+    }
+  });
+
+  it("never offers the perk where the community said it does not pay locators, even with an old percent on file", () => {
+    expect(toPublicApartment(fullRow({ commissionPercent: 150, paysLocators: "no" }), "named").moveInPerk).toBe(false);
+    expect(presentCommission(fullRow({ commissionPercent: 150, paysLocators: "no" })).freeMovers).toBe(false);
+    expect(toPublicApartment(fullRow({ commissionPercent: 150, paysLocators: "call_back" }), "named").moveInPerk).toBe(true);
+    expect(toPublicApartment(fullRow({ commissionPercent: 150, paysLocators: null }), "named").moveInPerk).toBe(true);
+  });
 });
 
 describe("commission maths", () => {
@@ -238,5 +263,59 @@ describe("filters", () => {
   it("does not drop a community whose prices or sizes are not on file", () => {
     const bare = toPublicApartment(fullRow({ bedsMin: null, bedsMax: null, rentMin: null, rentMax: null }), "hidden");
     expect(matchesFilters(bare, { beds: 2, maxRent: 1000 })).toBe(true);
+  });
+});
+
+describe("what the list says about a community's floor plans", () => {
+  const plan = (over: Record<string, unknown>) => ({ beds: 1, rentMin: null, availableCount: null, availableFrom: null, sourceKey: "site:a1|1", createdAt: new Date("2026-12-23T15:00:00Z"), ...over }) as never;
+
+  it("gives the lowest rent for each bedroom count, fewest bedrooms first, four at most", () => {
+    expect(rentByBeds([plan({ beds: 2, rentMin: 1650 }), plan({ beds: 1, rentMin: 1245 }), plan({ beds: 1, rentMin: 1195 }), plan({ beds: 0, rentMin: 995 }), plan({ beds: 3, rentMin: null })])).toEqual([{ beds: 0, from: 995 }, { beds: 1, from: 1195 }, { beds: 2, from: 1650 }]);
+    expect(rentByBeds([0, 1, 2, 3, 4, 5].map((beds) => plan({ beds, rentMin: 900 + beds })))).toHaveLength(4);
+    expect(rentByBeds([])).toEqual([]);
+  });
+
+  it("says open now, open from a date, how many, none, or that it does not know", () => {
+    const today = "2026-12-23";
+    expect(planOpening({ availableCount: 0, availableFrom: "2026-12-01" }, today)).toEqual({ kind: "none" });
+    expect(planOpening({ availableCount: null, availableFrom: "2026-12-23" }, today)).toEqual({ kind: "now", count: null });
+    expect(planOpening({ availableCount: 3, availableFrom: "2026-12-10" }, today)).toEqual({ kind: "now", count: 3 });
+    expect(planOpening({ availableCount: 2, availableFrom: "2027-01-15" }, today)).toEqual({ kind: "from", date: "2027-01-15", count: 2 });
+    expect(planOpening({ availableCount: 4, availableFrom: null }, today)).toEqual({ kind: "count", count: 4 });
+    expect(planOpening({ availableCount: null, availableFrom: null }, today)).toEqual({ kind: "unknown" });
+    expect(planOpening({ availableCount: null, availableFrom: "soon" }, today)).toEqual({ kind: "unknown" });
+  });
+
+  it("counts the open plans only among plans that say either way", () => {
+    const today = "2026-12-23";
+    expect(openPlanCount([plan({ availableCount: 2 }), plan({ availableCount: 0 }), plan({}), plan({ availableFrom: "2027-01-05" })], today)).toBe(2);
+    expect(openPlanCount([plan({ availableCount: 0 }), plan({ availableCount: 0 })], today)).toBe(0);
+    expect(openPlanCount([plan({}), plan({})], today)).toBeNull();
+    expect(openPlanCount([], today)).toBeNull();
+  });
+
+  it("dates the check by the plans read from the community's site, in Central time, never by hand-entered ones", () => {
+    expect(plansCheckedOn([plan({ createdAt: new Date("2026-12-22T15:00:00Z") }), plan({ createdAt: new Date("2026-12-24T03:30:00Z") })])).toBe("2026-12-23");
+    expect(plansCheckedOn([plan({ sourceKey: null, createdAt: new Date("2026-12-23T15:00:00Z") })])).toBeNull();
+    expect(plansCheckedOn([])).toBeNull();
+  });
+
+  it("puts the summary on the list card without sending the plans, and both on the community page", () => {
+    const plans = [plan({ beds: 1, rentMin: 1200, availableCount: 2 }), plan({ beds: 2, rentMin: 1650, availableCount: 0 })];
+    const card = toPublicApartment(fullRow(), "hidden", { summaryFloorplans: plans });
+    expect(card.floorplans).toEqual([]);
+    expect(card.rentByBeds).toEqual([{ beds: 1, from: 1200 }, { beds: 2, from: 1650 }]);
+    expect(card.openPlans).toBe(1);
+    expect(card.plansCheckedOn).toBe("2026-12-23");
+    const bare = toPublicApartment(fullRow(), "hidden");
+    expect([bare.rentByBeds, bare.openPlans, bare.plansCheckedOn]).toEqual([[], null, null]);
+  });
+
+  it("filters to communities with the perk or with a special", () => {
+    const base = toPublicApartment(fullRow({ commissionPercent: 100 }), "hidden");
+    expect(matchesFilters(base, { perk: true, special: true })).toBe(true);
+    expect(matchesFilters(toPublicApartment(fullRow({ commissionPercent: 50 }), "hidden"), { perk: true })).toBe(false);
+    expect(matchesFilters(toPublicApartment(fullRow({ specials: null }), "hidden"), { special: true })).toBe(false);
+    expect(matchesFilters(toPublicApartment(fullRow({ commissionPercent: 50, specials: null }), "hidden"), {})).toBe(true);
   });
 });

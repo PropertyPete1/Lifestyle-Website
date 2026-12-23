@@ -1,4 +1,4 @@
-import type { PublicApartment } from "@shared/apartments";
+import type { PlanOpening, PublicApartment } from "@shared/apartments";
 
 /** Words on the apartments page, in one place so the page and its tests agree. */
 
@@ -57,11 +57,30 @@ export const APARTMENTS_COPY = {
   anyTitle: "Don't see the one you want?",
   anySub: "We can help with any apartment community in the area, not only the ones on this page. Tell us what you're after.",
   photosSoon: "Photos coming soon",
+  perk: "Free movers or cleaning",
+  /** Peter, Dec 23 2026: say the size of it in small words under the badge, so nobody expects a whole move paid for. */
+  perkSmall: "2 hours of movers or a 2-hour cleaning, covered when you lease here through us. Ask to learn more.",
+  perkOnly: "Free movers or cleaning",
+  specialOnly: "Has a special",
+  from: "from",
+  plansOpen: (n: number) => (n === 0 ? "No floor plans open right now" : n === 1 ? "1 floor plan open" : `${n} floor plans open`),
+  allPlans: "All",
+  summaryRent: "Monthly rent",
+  summaryBeds: "Bedrooms",
+  summarySize: "Square feet",
+  summaryBuilt: "Built",
+  openNow: "Open now",
+  openFrom: (date: string) => `Open ${date}`,
+  openCount: (n: number) => (n === 1 ? "1 open" : `${n} open`),
+  noneOpen: "None open right now",
+  askOpenings: "Ask for openings",
+  plansChecked: (when: string) => `Floor plans checked ${when}`,
+  today: "today",
   floorPlans: "Floor plans",
   amenities: "Amenities",
   pets: "Pets",
   nameAfterAsk: "Ask about this one and your locator sends the name, address and current availability.",
-  mapUnavailable: "The map isn't available right now. The list above has every match.",
+  mapUnavailable: "The map isn't available right now. The list has every match.",
   mapPartial: (placed: number, total: number) => `${placed.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} shown on the map. The list has them all.`,
   close: "Close",
   name: "Your name",
@@ -98,6 +117,34 @@ export function bedsLabel(apartment: Pick<PublicApartment, "bedsMin" | "bedsMax"
   if (bedsMin !== null) return name(bedsMin);
   if (bedsMax !== null) return `Up to ${name(bedsMax)}`;
   return "Ask for floor plans";
+}
+
+export function bedName(beds: number, short = false): string {
+  if (beds === 0) return "Studio";
+  return short ? `${beds} bed` : beds === 1 ? "1 bedroom" : `${beds} bedrooms`;
+}
+
+/** "today", or "Dec 22": how fresh the floor plans are, in a renter's words. */
+export function checkedLabel(checkedOn: string, today: string): string {
+  if (checkedOn === today) return APARTMENTS_COPY.today;
+  return shortDate(checkedOn);
+}
+
+/** "Jan 5" from "2027-01-05". The year is left off: a move-in date is always near. */
+export function shortDate(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return iso;
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${months[Number(m[2]) - 1] ?? ""} ${Number(m[3])}`.trim();
+}
+
+export function openingLabel(opening: PlanOpening): { text: string; tone: "open" | "none" | "ask" } {
+  const count = "count" in opening && opening.count ? ` · ${APARTMENTS_COPY.openCount(opening.count)}` : "";
+  if (opening.kind === "none") return { text: APARTMENTS_COPY.noneOpen, tone: "none" };
+  if (opening.kind === "now") return { text: `${APARTMENTS_COPY.openNow}${count}`, tone: "open" };
+  if (opening.kind === "from") return { text: `${APARTMENTS_COPY.openFrom(shortDate(opening.date))}${count}`, tone: "open" };
+  if (opening.kind === "count") return { text: APARTMENTS_COPY.openCount(opening.count), tone: "open" };
+  return { text: APARTMENTS_COPY.askOpenings, tone: "ask" };
 }
 
 export function secondChanceChips(flags: PublicApartment["secondChance"]): string[] {

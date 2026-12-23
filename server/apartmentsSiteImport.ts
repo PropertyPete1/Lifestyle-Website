@@ -3,6 +3,7 @@ import { lookup } from "dns/promises";
 import { and, eq, isNotNull, ne, or, lt, isNull, asc } from "drizzle-orm";
 import { apartmentCommunities, apartmentFloorplans, apartmentPhotos, type ApartmentCommunity } from "../drizzle/schema";
 import { SITE_PAGE_BUDGET, SITE_USER_AGENT, findPages, isPrivateAddress, mergeReadings, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, type SitePhoto, type SiteReading } from "./apartmentsSiteParse";
+import { centralDate } from "@shared/apartments";
 import { getDb } from "./db";
 import { storagePut } from "./storage";
 
@@ -203,7 +204,7 @@ export async function refreshCommunityFromSite(communityId: number, options: { f
 
   if (reading.floorplans.length) {
     await db.delete(apartmentFloorplans).where(and(eq(apartmentFloorplans.communityId, community.id), isNotNull(apartmentFloorplans.sourceKey)));
-    await db.insert(apartmentFloorplans).values(reading.floorplans.map((plan) => ({ communityId: community.id, name: plan.name, beds: plan.beds, baths: plan.baths, sqft: plan.sqft, rentMin: plan.rentMin, rentMax: plan.rentMax, availableFrom: plan.availableFrom, sourceKey: `site:${plan.name.toLowerCase().slice(0, 150)}|${plan.beds}` })));
+    await db.insert(apartmentFloorplans).values(reading.floorplans.map((plan) => ({ communityId: community.id, name: plan.name, beds: plan.beds, baths: plan.baths, sqft: plan.sqft, rentMin: plan.rentMin, rentMax: plan.rentMax, availableCount: plan.availableCount, availableFrom: plan.availableCount === 0 ? null : plan.availableFrom ?? (plan.availableNow ? centralDate(now) : null), sourceKey: `site:${plan.name.toLowerCase().slice(0, 150)}|${plan.beds}` })));
   }
 
   const existing = await db.select({ id: apartmentPhotos.id, sourceUrl: apartmentPhotos.sourceUrl, sortOrder: apartmentPhotos.sortOrder }).from(apartmentPhotos).where(eq(apartmentPhotos.communityId, community.id));
@@ -258,6 +259,82 @@ export async function refreshPayingCommunities(limit: number, deps: SiteDeps = {
     await wait(VISIT_GAP_MS);
   }
   return { tried: rows.length, ok, failed };
+}
+
+/* ── the daily check ───────────────────────────────────────────────── */
+
+/**
+ * Every paying community's own site is read once a day (Peter, Dec 23 2026: "what floorplans are
+ * available or taken daily ... so it's always updated"). The host's scheduler calls every five minutes;
+ * each call reads communities that have not been read in DAILY_STALE_HOURS, least recently read first,
+ * one after another, and stops starting new ones after DAILY_BATCH_BUDGET_MS. A community is claimed
+ * (its last-read time is set) before its site is opened, so two overlapping calls never read the same
+ * site. A site that fails is tried again the next day, not sooner.
+ */
+export const DAILY_STALE_HOURS = 20;
+export const DAILY_BATCH_BUDGET_MS = 20_000;
+export const DAILY_BATCH_LIMIT = 6;
+/** Central time. Sites are read from 3 AM, so the morning's page is fresh, until 9 PM. */
+export const DAILY_FIRST_HOUR = 3;
+export const DAILY_LAST_HOUR = 21;
+
+export type DailySitesResult = { checked: number; ok: number; failed: Array<{ name: string; reason: string }>; stoppedForTime: boolean; waiting: number };
+export type DailySitesDeps = {
+  /** Communities due for a read, least recently read first. */
+  due: () => Promise<Array<{ id: number; name: string }>>;
+  /** Marks one as being read now; false when another call got there first. */
+  claim: (id: number) => Promise<boolean>;
+  refresh: (id: number) => Promise<RefreshResult>;
+  clock?: () => number;
+  budgetMs?: number;
+  limit?: number;
+  wait?: (ms: number) => Promise<void>;
+};
+
+/** The order and the stopping rules of one daily-check call, apart from the database and the network. */
+export async function runDailySiteBatch(deps: DailySitesDeps): Promise<DailySitesResult> {
+  const clock = deps.clock ?? Date.now;
+  const deadline = clock() + (deps.budgetMs ?? DAILY_BATCH_BUDGET_MS);
+  const wait = deps.wait ?? defaultWait;
+  const rows = await deps.due();
+  const result: DailySitesResult = { checked: 0, ok: 0, failed: [], stoppedForTime: false, waiting: rows.length };
+  for (const row of rows) {
+    if (result.checked >= (deps.limit ?? DAILY_BATCH_LIMIT)) break;
+    if (clock() >= deadline) { result.stoppedForTime = true; break; }
+    if (!(await deps.claim(row.id))) { result.waiting -= 1; continue; }
+    result.checked += 1;
+    result.waiting -= 1;
+    let outcome: RefreshResult;
+    try { outcome = await deps.refresh(row.id); } catch { outcome = { ok: false, reason: "unavailable", message: SITE_VISIT_MESSAGES.unavailable }; }
+    if (outcome.ok) result.ok += 1; else result.failed.push({ name: row.name, reason: outcome.reason });
+    if (clock() < deadline) await wait(VISIT_GAP_MS);
+  }
+  return result;
+}
+
+/** A community we get paid by: marked as paying, or not yet marked and with pay on file. One marked "No" never counts. */
+const paysUs = () => or(
+  eq(apartmentCommunities.paysLocators, "yes"),
+  and(isNull(apartmentCommunities.paysLocators), or(isNotNull(apartmentCommunities.commissionPercent), isNotNull(apartmentCommunities.commissionEscortPercent), isNotNull(apartmentCommunities.commissionFlat))),
+);
+
+export async function refreshDueApartmentSites(options: { clock?: () => number; budgetMs?: number } = {}, deps: SiteDeps = {}): Promise<DailySitesResult> {
+  const db = await getDb();
+  if (!db) throw new Error("Database unavailable");
+  const clock = options.clock ?? Date.now;
+  const staleBefore = () => new Date(clock() - DAILY_STALE_HOURS * 3_600_000);
+  const dueNow = () => and(paysUs(), ne(apartmentCommunities.status, "paused"), isNotNull(apartmentCommunities.websiteUrl), or(isNull(apartmentCommunities.lastSyncAt), lt(apartmentCommunities.lastSyncAt, staleBefore())));
+  return runDailySiteBatch({
+    clock,
+    budgetMs: options.budgetMs,
+    wait: deps.wait,
+    due: async () => db.select({ id: apartmentCommunities.id, name: apartmentCommunities.name }).from(apartmentCommunities).where(dueNow()).orderBy(asc(apartmentCommunities.lastSyncAt)).limit(500),
+    claim: async (id) => {
+      const claimed = await db.update(apartmentCommunities).set({ lastSyncAt: new Date(clock()) }).where(and(eq(apartmentCommunities.id, id), or(isNull(apartmentCommunities.lastSyncAt), lt(apartmentCommunities.lastSyncAt, staleBefore()))));
+      return Number((claimed as unknown as [{ affectedRows?: number }])[0]?.affectedRows ?? 0) > 0;
+    },
+    refresh: (id) => refreshCommunityFromSite(id, { force: true }, deps),
+  });
 }
 
 /* ── running a refresh in the background ───────────────────────────── */

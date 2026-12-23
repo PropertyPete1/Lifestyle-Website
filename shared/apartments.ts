@@ -132,6 +132,17 @@ export type PublicApartment = {
   named: { name: string; managementCompany: string | null; address: string; zip: string | null; websiteUrl: string | null; phone: string | null } | null;
   floorplans: PublicFloorplan[];
   photos: PublicPhoto[];
+  /**
+   * True when a renter who leases here through us gets free movers or a free cleaning (Peter, Dec 23 2026:
+   * renters see it "for all apartments 100% or more"). A yes or no only: the pay behind it never leaves the server.
+   */
+  moveInPerk: boolean;
+  /** YYYY-MM-DD (Central) of the last time the floor plans were read from the community's own site; null when they never were. */
+  plansCheckedOn: string | null;
+  /** The lowest rent on file for each bedroom count (0 = studio), fewest bedrooms first. Empty when no plan has a rent. */
+  rentByBeds: Array<{ beds: number; from: number }>;
+  /** Floor plans the community's site says are open; null when no plan says either way. */
+  openPlans: number | null;
 };
 
 export type ApartmentCommission = {
@@ -214,7 +225,8 @@ export function presentFloorplan(row: ApartmentFloorplan): PublicFloorplan {
   };
 }
 
-export type PresentExtras = { floorplans?: readonly ApartmentFloorplan[]; photos?: readonly PublicPhoto[] };
+/** summaryFloorplans: plans used only for the per-bedroom prices, the open count and the checked date, when the plans themselves are not sent (the list). */
+export type PresentExtras = { floorplans?: readonly ApartmentFloorplan[]; photos?: readonly PublicPhoto[]; summaryFloorplans?: readonly ApartmentFloorplan[] };
 
 /** The only way a community becomes something a renter receives. */
 export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, extras: PresentExtras = {}): PublicApartment {
@@ -255,10 +267,74 @@ export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, e
       : null,
     floorplans: (extras.floorplans ?? []).map(presentFloorplan),
     photos: [...(extras.photos ?? [])],
+    moveInPerk: qualifiesForMoveInPerk(row),
+    plansCheckedOn: plansCheckedOn(extras.floorplans ?? extras.summaryFloorplans ?? []),
+    rentByBeds: rentByBeds(extras.floorplans ?? extras.summaryFloorplans ?? []),
+    openPlans: openPlanCount(extras.floorplans ?? extras.summaryFloorplans ?? []),
   };
 }
 
+export const RENT_BY_BEDS_MAX = 4;
+
+export function rentByBeds(plans: readonly Pick<ApartmentFloorplan, "beds" | "rentMin">[]): Array<{ beds: number; from: number }> {
+  const lowest = new Map<number, number>();
+  for (const plan of plans) {
+    if (plan.rentMin === null || plan.rentMin === undefined || plan.rentMin <= 0) continue;
+    const seen = lowest.get(plan.beds);
+    if (seen === undefined || plan.rentMin < seen) lowest.set(plan.beds, plan.rentMin);
+  }
+  return Array.from(lowest.entries()).sort((a, b) => a[0] - b[0]).slice(0, RENT_BY_BEDS_MAX).map(([beds, from]) => ({ beds, from }));
+}
+
+export function openPlanCount(plans: readonly Pick<ApartmentFloorplan, "availableCount" | "availableFrom">[], today: string = centralDate()): number | null {
+  let stated = 0;
+  let open = 0;
+  for (const plan of plans) {
+    const opening = planOpening({ availableCount: plan.availableCount ?? null, availableFrom: plan.availableFrom ?? null }, today);
+    if (opening.kind === "unknown") continue;
+    stated += 1;
+    if (opening.kind !== "none") open += 1;
+  }
+  return stated ? open : null;
+}
+
+/** YYYY-MM-DD in Central time: the day a renter in Texas would call "today". */
+export function centralDate(at: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+}
+
+/** The day the site-read floor plans were last written. Plans a locator typed in by hand do not count as a check. */
+export function plansCheckedOn(plans: readonly Pick<ApartmentFloorplan, "sourceKey" | "createdAt">[]): string | null {
+  let newest = 0;
+  for (const plan of plans) {
+    if (!plan.sourceKey?.startsWith("site:") || !plan.createdAt) continue;
+    const at = new Date(plan.createdAt).getTime();
+    if (Number.isFinite(at) && at > newest) newest = at;
+  }
+  return newest ? centralDate(new Date(newest)) : null;
+}
+
+export type PlanOpening = { kind: "none" } | { kind: "now"; count: number | null } | { kind: "from"; date: string; count: number | null } | { kind: "count"; count: number } | { kind: "unknown" };
+
+/** What to tell a renter about one floor plan's openings, from what the community's site said. */
+export function planOpening(plan: Pick<PublicFloorplan, "availableCount" | "availableFrom">, today: string = centralDate()): PlanOpening {
+  if (plan.availableCount === 0) return { kind: "none" };
+  const count = plan.availableCount !== null && plan.availableCount > 0 ? plan.availableCount : null;
+  if (plan.availableFrom && /^\d{4}-\d{2}-\d{2}$/.test(plan.availableFrom)) return plan.availableFrom <= today ? { kind: "now", count } : { kind: "from", date: plan.availableFrom, count };
+  return count !== null ? { kind: "count", count } : { kind: "unknown" };
+}
+
 export const FREE_MOVERS_MIN_PERCENT = 100;
+
+/**
+ * Free movers or cleaning: send percent of 100 or more. Send percent decides when it is on file, so the perk is
+ * never promised on escort-only pay by mistake; a flat fee alone never counts; a community marked as not paying
+ * locators never counts, whatever old number is still on file.
+ */
+export function qualifiesForMoveInPerk(row: Pick<ApartmentCommunity, "commissionPercent" | "commissionEscortPercent" | "paysLocators">): boolean {
+  if (row.paysLocators === "no") return false;
+  return (row.commissionPercent ?? row.commissionEscortPercent ?? 0) >= FREE_MOVERS_MIN_PERCENT;
+}
 
 export function presentCommission(row: ApartmentCommunity): ApartmentCommission {
   return {
@@ -271,8 +347,7 @@ export function presentCommission(row: ApartmentCommunity): ApartmentCommission 
     confirmed: row.commissionConfirmed,
     setByName: row.commissionSetByName ?? null,
     setAt: row.commissionSetAt ? row.commissionSetAt.toISOString() : null,
-    // Send percent decides when it is on file, so an incentive is never promised on escort-only pay by mistake.
-    freeMovers: (row.commissionPercent ?? row.commissionEscortPercent ?? 0) >= FREE_MOVERS_MIN_PERCENT,
+    freeMovers: qualifiesForMoveInPerk(row),
     paysLocators: row.paysLocators ?? null,
     confirmedOn: row.commissionConfirmedOn ?? null,
   };
@@ -331,10 +406,16 @@ export type ApartmentFilters = {
   bankruptcy?: boolean;
   lowCredit?: boolean;
   incomeRestricted?: boolean;
+  /** Only communities where the renter gets free movers or cleaning. */
+  perk?: boolean;
+  /** Only communities with a special on file. */
+  special?: boolean;
 };
 
 /** Filters work on the public shape, so the renter's page and the locator's page filter the same way. */
-export function matchesFilters(apartment: Pick<PublicApartment, "market" | "city" | "bedsMin" | "bedsMax" | "rentMin" | "secondChance">, filters: ApartmentFilters): boolean {
+export function matchesFilters(apartment: Pick<PublicApartment, "market" | "city" | "bedsMin" | "bedsMax" | "rentMin" | "secondChance"> & Partial<Pick<PublicApartment, "moveInPerk" | "specials">>, filters: ApartmentFilters): boolean {
+  if (filters.perk && !apartment.moveInPerk) return false;
+  if (filters.special && !apartment.specials) return false;
   if (filters.market && apartment.market !== filters.market) return false;
   if (filters.city && apartment.city.toLowerCase() !== filters.city.toLowerCase()) return false;
   if (filters.beds !== null && filters.beds !== undefined) {

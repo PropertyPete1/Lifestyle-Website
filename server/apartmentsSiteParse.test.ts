@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SITE_USER_AGENT, decodeEntities, findFloorplans, findPages, findPhotos, findSpecial, isPrivateAddress, jsonLdObjects, mergeReadings, photoKind, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, visibleText } from "./apartmentsSiteParse";
+import { SITE_USER_AGENT, availabilityFromText, decodeEntities, findFloorplans, findPages, findPhotos, findSpecial, isPrivateAddress, jsonLdObjects, mergeReadings, photoKind, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, visibleText } from "./apartmentsSiteParse";
 
 // Made-up pages in the shapes apartment sites commonly use. No real community's page is stored here.
 const HOME = `<!doctype html><html><head>
@@ -83,23 +83,23 @@ describe("reading a page", () => {
 
   it("finds floor plans with beds, baths, size, rent and move-in, without repeats", () => {
     expect(findFloorplans(HOME)).toEqual([
-      { name: "The Aspen", beds: 1, baths: "1", sqft: 652, rentMin: 1245, rentMax: null, availableFrom: "2027-01-10" },
-      { name: "The Birch", beds: 2, baths: "2.5", sqft: 1104, rentMin: 1650, rentMax: 1820, availableFrom: null },
+      { name: "The Aspen", beds: 1, baths: "1", sqft: 652, rentMin: 1245, rentMax: null, availableFrom: "2027-01-10", availableCount: null, availableNow: false },
+      { name: "The Birch", beds: 2, baths: "2.5", sqft: 1104, rentMin: 1650, rentMax: 1820, availableFrom: null, availableCount: null, availableNow: false },
     ]);
   });
 
   it("falls back to plain lines when there is no structured data", () => {
     const html = `<ul><li>A1 | 1 Bed | 1 Bath | 650 Sq Ft | Starting at $1,200</li><li>Studio &middot; 1 Bath &middot; 480 sq. ft. &middot; $995 - $1,050</li><li>B2: 2 Bedrooms, 2 Baths, 1,010 SF</li><li>3 Beds 2 Baths</li><li>Call 210-555-0100 about 2 bed 2 bath homes from $99 deposit</li></ul>`;
     expect(findFloorplans(html)).toEqual([
-      { name: "A1", beds: 1, baths: "1", sqft: 650, rentMin: 1200, rentMax: null, availableFrom: null },
-      { name: "Studio", beds: 0, baths: "1", sqft: 480, rentMin: 995, rentMax: 1050, availableFrom: null },
-      { name: "B2", beds: 2, baths: "2", sqft: 1010, rentMin: null, rentMax: null, availableFrom: null },
+      { name: "A1", beds: 1, baths: "1", sqft: 650, rentMin: 1200, rentMax: null, availableFrom: null, availableCount: null, availableNow: false },
+      { name: "Studio", beds: 0, baths: "1", sqft: 480, rentMin: 995, rentMax: 1050, availableFrom: null, availableCount: null, availableNow: false },
+      { name: "B2", beds: 2, baths: "2", sqft: 1010, rentMin: null, rentMax: null, availableFrom: null, availableCount: null, availableNow: false },
     ]);
   });
 
   it("ignores numbers that cannot be a real rent, size or bedroom count", () => {
     const html = `<script type="application/ld+json">[{"@type":"Apartment","name":"Odd","numberOfBedrooms":14,"offers":{"price":5}},{"@type":"Apartment","name":"Loft","numberOfBedrooms":0,"floorSize":{"value":90000},"offers":{"price":"999999"}}]</script>`;
-    expect(findFloorplans(html)).toEqual([{ name: "Loft", beds: 0, baths: null, sqft: null, rentMin: null, rentMax: null, availableFrom: null }]);
+    expect(findFloorplans(html)).toEqual([{ name: "Loft", beds: 0, baths: null, sqft: null, rentMin: null, rentMax: null, availableFrom: null, availableCount: null, availableNow: false }]);
   });
 
   it("finds the special in the community's own words", () => {
@@ -143,6 +143,54 @@ describe("reading a page", () => {
     expect(findPages(HOME, "https://www.elmrow-sample.com/")).toEqual(["https://www.elmrow-sample.com/floor-plans/", "https://www.elmrow-sample.com/gallery", "https://www.elmrow-sample.com/specials"]);
     expect(findPages(`<a href="/">Home</a><a href="/contact">Contact</a>`, "https://www.elmrow-sample.com/")).toEqual([]);
     expect(findPages(HOME, "http://not-safe-sample.com/")).toEqual([]);
+  });
+});
+
+describe("openings", () => {
+  it("reads how many are open, from when, now, or none, from one line of a page", () => {
+    expect(availabilityFromText("A1 | 1 Bed | 1 Bath | 650 Sq Ft | $1,200 | 3 Available")).toEqual({ availableCount: 3, availableFrom: null, availableNow: false });
+    expect(availabilityFromText("A1 1 Bed 1 Bath $1,200 Available Now")).toEqual({ availableCount: null, availableFrom: null, availableNow: true });
+    expect(availabilityFromText("B2 2 Bed 2 Bath $1,650 Available 1/15/2027")).toEqual({ availableCount: null, availableFrom: "2027-01-15", availableNow: false });
+    expect(availabilityFromText("B2 2 Bed 2 Bath $1,650 Available Jan 5", 2027)).toEqual({ availableCount: null, availableFrom: "2027-01-05", availableNow: false });
+    expect(availabilityFromText("B2 2 Bed 2 Bath Available February 3rd, 2027 · 2 units available")).toEqual({ availableCount: 2, availableFrom: "2027-02-03", availableNow: false });
+    expect(availabilityFromText("C1 3 Bed 2 Bath 1,300 Sq Ft Call for pricing")).toEqual({ availableCount: null, availableFrom: null, availableNow: false });
+  });
+
+  it("takes waitlist, sold out and not available as none open, whatever else the line says", () => {
+    for (const line of ["Studio 1 Bath $995 Join our Waitlist", "A1 1 Bed 1 Bath Sold Out", "A1 1 Bed 1 Bath $1,200 Not Available", "A1 1 Bed 1 Bath Currently Unavailable · was 3 available", "A1 1 Bed 1 Bath Fully Leased", "A1 1 Bed 1 Bath 0 Available"]) {
+      expect(availabilityFromText(line), line).toEqual({ availableCount: 0, availableFrom: null, availableNow: false });
+    }
+  });
+
+  it("never reads a rent or a size as a count of open units", () => {
+    expect(availabilityFromText("A1 1 Bed 1 Bath $1,200 Available Now").availableCount).toBeNull();
+    expect(availabilityFromText("A1 1 Bed 1 Bath 650 Available").availableCount).toBeNull();
+    expect(availabilityFromText("A1 1 Bed 1 Bath $200 available credit").availableCount).toBeNull();
+    expect(availabilityFromText("A1 1 Bed 1 Bath Available 13/45/2027").availableFrom).toBeNull();
+  });
+
+  it("reads openings from plain lines and from structured data", () => {
+    const html = `<ul><li>A1 | 1 Bed | 1 Bath | 650 Sq Ft | $1,200 | 2 Available</li><li>B2 | 2 Bed | 2 Bath | 1,010 Sq Ft | $1,650 | Waitlist</li><li>C1 | 3 Bed | 2 Bath | 1,300 Sq Ft | $2,100 | Available Now</li></ul>`;
+    expect(findFloorplans(html).map((plan) => [plan.name, plan.availableCount, plan.availableNow])).toEqual([["A1", 2, false], ["B2", 0, false], ["C1", null, true]]);
+    const structured = `<script type="application/ld+json">{"@type":"ApartmentComplex","containsPlace":[
+      {"@type":"Apartment","name":"Open","numberOfBedrooms":1,"offers":{"@type":"Offer","price":"1200","availability":"https://schema.org/InStock","inventoryLevel":{"@type":"QuantitativeValue","value":4}}},
+      {"@type":"Apartment","name":"Gone","numberOfBedrooms":2,"offers":{"@type":"Offer","price":"1600","availability":"https://schema.org/SoldOut"}},
+      {"@type":"Apartment","name":"Silent","numberOfBedrooms":3,"offers":{"@type":"Offer","price":"2100"}}]}</script>`;
+    expect(findFloorplans(structured).map((plan) => [plan.name, plan.availableCount, plan.availableNow])).toEqual([["Open", 4, true], ["Gone", 0, false], ["Silent", null, false]]);
+  });
+
+  it("fills in openings from the floor plans page when the home page named the plan without them", () => {
+    const plan = { name: "A1", beds: 1, baths: "1", sqft: 650, rentMin: null, rentMax: null, availableFrom: null, availableCount: null, availableNow: false };
+    const merged = mergeReadings([
+      { floorplans: [plan], photos: [], special: null },
+      { floorplans: [{ ...plan, rentMin: 1200, rentMax: 1300, availableCount: 2, availableFrom: "2027-01-15" }], photos: [], special: null },
+    ]);
+    expect(merged.floorplans).toEqual([{ ...plan, rentMin: 1200, rentMax: 1300, availableCount: 2, availableFrom: "2027-01-15" }]);
+    const kept = mergeReadings([
+      { floorplans: [{ ...plan, rentMin: 1100, availableCount: 0 }], photos: [], special: null },
+      { floorplans: [{ ...plan, rentMin: 1200, rentMax: 1300, availableCount: 2 }], photos: [], special: null },
+    ]);
+    expect(kept.floorplans[0]).toMatchObject({ rentMin: 1100, rentMax: null, availableCount: 0 });
   });
 });
 

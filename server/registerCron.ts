@@ -51,6 +51,8 @@ export const DEALS_JOB_DEFINITIONS = [
   { name: "builder-deals-fub-retry", cron: "17 0 * * * *", path: DEALS_CRON_PATH, payload: { job: "fub" }, description: "Hourly Builder Deals CRM retry" },
   { name: "builder-deals-alert-digest", cron: "41 5 * * * *", path: DEALS_CRON_PATH, payload: { job: "alerts" }, description: "Hourly Builder Deals durable alert delivery and digest" },
   { name: "builder-deals-weekly-system-ok", cron: "29 5 12-15 * * 1", path: DEALS_CRON_PATH, payload: { job: "weekly" }, description: "Monday 7:05 AM Central System OK report, with hourly retry fires until it has run" },
+  // Dec 23, 2026: the apartments page. Second :07, so it never starts with a catalog (:13) or photo (:13/:28/:43/:58) call.
+  { name: "apartments-site-check", cron: "7 2-59/5 * * * *", path: DEALS_CRON_PATH, payload: { job: "apartments" }, description: "Every 5 minutes (:07 past minutes 2, 7, 12, ...): 20 s of reading paying apartment communities' own sites for open floor plans and specials, each site once a day, 3 AM to 9 PM Central (handler enforces the hours)" },
   { name: "builder-deals-maintenance", cron: "53 30 12-15 * * 1", path: DEALS_CRON_PATH, payload: { job: "maintenance" }, description: "Monday 7:30 AM Central test record and cached render maintenance, with hourly retry fires" },
 ] as const;
 

@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
-import { Building2, Heart, LocateFixed, MapPin, Menu, SlidersHorizontal, X } from "lucide-react";
+import { Building2, Heart, LocateFixed, MapPin, Menu, SlidersHorizontal, Truck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { MapView } from "@/components/Map";
 import { Sheet } from "@/components/apartments/Sheet";
 import { trpc } from "@/lib/trpc";
-import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, matchesFilters, type ApartmentFilters, type ApartmentMarket, type PublicApartment } from "@shared/apartments";
-import { APARTMENTS_COPY, bedsLabel, distanceMiles, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
+import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, centralDate, matchesFilters, planOpening, type ApartmentFilters, type ApartmentMarket, type PublicApartment } from "@shared/apartments";
+import { APARTMENTS_COPY, bedName, bedsLabel, checkedLabel, distanceMiles, openingLabel, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
 import { SITE } from "@shared/site";
 
 /**
@@ -61,23 +61,56 @@ function Photo({ apartment, className }: { apartment: PublicApartment; className
   return <img src={photo.url} alt={photo.caption ?? `${apartment.title} photo`} loading="lazy" decoding="async" onError={() => setFailed(true)} className={`${className} object-cover`} />;
 }
 
+/** The free movers or cleaning badge with its size in small words under it, so nobody expects a whole move paid for. */
+function Perk({ boxed = false }: { boxed?: boolean }) {
+  return <div className={boxed ? "mt-3 rounded-xl border border-gold/60 bg-gold/10 px-4 py-3" : "mt-2"} data-apartment-perk="true">
+    <p className="inline-flex items-center gap-1.5 text-sm font-semibold text-foreground"><Truck className="h-4 w-4 shrink-0 text-gold" />{APARTMENTS_COPY.perk}</p>
+    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{APARTMENTS_COPY.perkSmall}</p>
+  </div>;
+}
+
+/** A price for each bedroom count, side by side; the plain rent line when the plans have no prices. */
+function Prices({ apartment, large = false }: { apartment: PublicApartment; large?: boolean }) {
+  if (!apartment.rentByBeds.length) return <>
+    <p className={`font-semibold text-foreground ${large ? "text-2xl" : "text-lg"}`}>{rentLabel(apartment)}</p>
+    <p className="text-sm text-muted-foreground">{bedsLabel(apartment)}</p>
+  </>;
+  return <dl className="flex flex-wrap gap-x-4 gap-y-2" data-apartment-prices="true">
+    {apartment.rentByBeds.map((row) => <div key={row.beds} className="border-l border-border pl-3 first:border-l-0 first:pl-0">
+      <dd className={`font-semibold leading-tight text-foreground ${large ? "text-xl" : "text-base"}`}>${row.from.toLocaleString("en-US")}+</dd>
+      <dt className="text-xs text-muted-foreground">{bedName(row.beds, true)}</dt>
+    </div>)}
+  </dl>;
+}
+
+/**
+ * One community in the list. Wide screens: photo on the left, the facts on the right (the layout renters know
+ * from the big apartment sites). Phones: photo on top.
+ */
 function Card({ apartment, miles, onOpen, onAsk, loved, onLove }: { apartment: PublicApartment; miles: number | null; onOpen: () => void; onAsk: () => void; loved?: boolean; onLove?: (loved: boolean) => void }) {
   const chips = secondChanceChips(apartment.secondChance);
-  return <article className="relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-sm" data-apartment-card={apartment.handle}>
-    <button type="button" onClick={onOpen} className="block text-left" aria-label={`${APARTMENTS_COPY.details}: ${apartment.title}`}>
-      <Photo apartment={apartment} className="aspect-[4/3] w-full" />
-    </button>
-    {onLove && <button type="button" aria-pressed={Boolean(loved)} onClick={() => onLove(!loved)} data-apartment-love={loved ? "on" : "off"} className={`absolute right-3 top-3 inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 text-sm font-semibold shadow ${loved ? "bg-gold text-primary-foreground" : "bg-card text-foreground"}`}><Heart className={`h-4 w-4 ${loved ? "fill-current" : ""}`} />{loved ? APARTMENTS_COPY.loved : APARTMENTS_COPY.love}</button>}
-    <div className="flex min-w-0 flex-1 flex-col p-4">
-      {apartment.specials && <p className="mb-2 inline-flex max-w-full self-start rounded-full bg-gold/10 px-3 py-1 text-xs font-semibold text-gold" data-apartment-special="true">{apartment.specials}</p>}
-      <h3 className="break-words font-serif text-xl font-semibold leading-tight text-foreground">{apartment.title}</h3>
-      <p className="mt-1 flex items-center gap-1.5 text-sm text-muted-foreground"><MapPin className="h-3.5 w-3.5 shrink-0 text-gold" />{[apartment.areaLabel, apartment.city].filter(Boolean).join(", ")}{miles !== null && <span className="ml-1">· {miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi</span>}</p>
-      <p className="mt-3 text-lg font-semibold text-foreground">{rentLabel(apartment)}</p>
-      <p className="text-sm text-muted-foreground">{bedsLabel(apartment)}</p>
-      {chips.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{chips.map((chip) => <span key={chip} className="rounded-full border border-gold/60 px-2.5 py-0.5 text-[11px] font-medium text-gold">{chip}</span>)}</div>}
-      <div className="mt-auto flex gap-2 pt-4">
-        <Button type="button" variant="outline" className="min-h-11 flex-1" onClick={onOpen}>{APARTMENTS_COPY.details}</Button>
-        <Button type="button" className="min-h-11 flex-1 bg-gold text-primary-foreground hover:bg-gold/90" onClick={onAsk}>{APARTMENTS_COPY.ask}</Button>
+  return <article className="relative min-w-0 overflow-hidden rounded-2xl border border-border bg-card shadow-sm" data-apartment-card={apartment.handle}>
+    <header className="flex items-start justify-between gap-3 px-4 pt-4">
+      <button type="button" onClick={onOpen} className="min-w-0 text-left">
+        <h3 className="break-words font-serif text-xl font-semibold leading-tight text-foreground">{apartment.title}</h3>
+        <p className="mt-1 flex items-center gap-1.5 text-sm text-muted-foreground"><MapPin className="h-3.5 w-3.5 shrink-0 text-gold" />{[apartment.areaLabel, apartment.city].filter(Boolean).join(", ")}{miles !== null && <span className="ml-1">· {miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi</span>}</p>
+      </button>
+      {onLove && <button type="button" aria-pressed={Boolean(loved)} onClick={() => onLove(!loved)} data-apartment-love={loved ? "on" : "off"} className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-4 text-sm font-semibold ${loved ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}><Heart className={`h-4 w-4 ${loved ? "fill-current" : ""}`} />{loved ? APARTMENTS_COPY.loved : APARTMENTS_COPY.love}</button>}
+    </header>
+    <div className="grid gap-4 p-4 sm:grid-cols-[minmax(0,44%)_minmax(0,1fr)]">
+      <button type="button" onClick={onOpen} className="block self-start overflow-hidden rounded-xl text-left" aria-label={`${APARTMENTS_COPY.details}: ${apartment.title}`}>
+        <Photo apartment={apartment} className="aspect-[4/3] w-full" />
+      </button>
+      <div className="flex min-w-0 flex-col">
+        <Prices apartment={apartment} />
+        {apartment.specials && <p className="mt-3 inline-flex max-w-full self-start rounded-full bg-gold/10 px-3 py-1 text-xs font-semibold text-gold" data-apartment-special="true">{apartment.specials}</p>}
+        {apartment.moveInPerk && <Perk />}
+        {apartment.openPlans !== null && <p className={`mt-2 text-sm ${apartment.openPlans > 0 ? "font-medium text-foreground" : "text-muted-foreground"}`} data-apartment-open-plans={apartment.openPlans}>{APARTMENTS_COPY.plansOpen(apartment.openPlans)}</p>}
+        {chips.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{chips.map((chip) => <span key={chip} className="rounded-full border border-gold/60 px-2.5 py-0.5 text-[11px] font-medium text-gold">{chip}</span>)}</div>}
+        <div className="mt-auto flex gap-2 pt-4">
+          <Button type="button" variant="outline" className="min-h-11 flex-1" onClick={onOpen}>{APARTMENTS_COPY.details}</Button>
+          <Button type="button" className="min-h-11 flex-1 bg-gold text-primary-foreground hover:bg-gold/90" onClick={onAsk}>{APARTMENTS_COPY.ask}</Button>
+        </div>
       </div>
     </div>
   </article>;
@@ -87,25 +120,51 @@ function DetailSheet({ handle, list, fallback, onClose, onAsk }: { handle: strin
   const query = trpc.apartments.community.useQuery({ handle, list }, { staleTime: 60_000 });
   const apartment = (query.data as PublicApartment | undefined) ?? fallback;
   const chips = secondChanceChips(apartment.secondChance);
+  const today = centralDate();
+  const bedCounts = Array.from(new Set(apartment.floorplans.map((plan) => plan.beds))).sort((a, b) => a - b);
+  const [bedTab, setBedTab] = useState<number | null>(null);
+  const plans = bedTab === null ? apartment.floorplans : apartment.floorplans.filter((plan) => plan.beds === bedTab);
+  const size = apartment.sqftMin !== null && apartment.sqftMax !== null && apartment.sqftMax > apartment.sqftMin ? `${apartment.sqftMin.toLocaleString("en-US")} to ${apartment.sqftMax.toLocaleString("en-US")}` : (apartment.sqftMin ?? apartment.sqftMax)?.toLocaleString("en-US") ?? null;
+  const facts = [
+    { label: APARTMENTS_COPY.summaryRent, value: rentLabel(apartment).replace("/mo", "") },
+    { label: APARTMENTS_COPY.summaryBeds, value: bedsLabel(apartment) },
+    ...(size ? [{ label: APARTMENTS_COPY.summarySize, value: size }] : []),
+    ...(apartment.yearBuilt ? [{ label: APARTMENTS_COPY.summaryBuilt, value: String(apartment.yearBuilt) }] : []),
+  ];
   return <Sheet title={apartment.title} onClose={onClose} wide>
     {apartment.photos.length > 0
       ? <div className="-mx-5 flex snap-x snap-mandatory gap-2 overflow-x-auto px-5 pb-2" data-apartment-photos={apartment.photos.length}>
         {apartment.photos.map((photo, index) => <img key={photo.url} src={photo.url} alt={photo.caption ?? `${apartment.title} photo ${index + 1}`} loading={index < 2 ? "eager" : "lazy"} className="h-56 w-[85%] shrink-0 snap-center rounded-xl object-cover sm:h-72 sm:w-[70%]" />)}
       </div>
       : <div className="flex h-40 items-center justify-center rounded-xl bg-secondary text-sm text-muted-foreground">{APARTMENTS_COPY.photosSoon}</div>}
-    <p className="mt-4 flex items-center gap-1.5 text-sm text-muted-foreground"><MapPin className="h-4 w-4 text-gold" />{apartment.named ? [apartment.named.address, apartment.city, apartment.named.zip].filter(Boolean).join(", ") : [apartment.areaLabel, apartment.city].filter(Boolean).join(", ")}</p>
-    <p className="mt-2 text-2xl font-semibold text-foreground">{rentLabel(apartment)}</p>
-    <p className="text-sm text-muted-foreground">{bedsLabel(apartment)}{apartment.yearBuilt ? ` · Built ${apartment.yearBuilt}` : ""}</p>
-    {apartment.specials && <p className="mt-3 rounded-xl bg-gold/10 px-4 py-3 text-sm font-semibold text-gold">{apartment.specials}</p>}
+    <p className="mt-4 flex items-center gap-1.5 text-sm text-muted-foreground"><MapPin className="h-4 w-4 shrink-0 text-gold" />{apartment.named ? [apartment.named.address, apartment.city, apartment.named.zip].filter(Boolean).join(", ") : [apartment.areaLabel, apartment.city].filter(Boolean).join(", ")}</p>
+    <dl className="mt-3 grid grid-cols-2 divide-x divide-y divide-border overflow-hidden rounded-xl border border-border sm:grid-cols-4 sm:divide-y-0" data-apartment-summary="true">
+      {facts.map((fact) => <div key={fact.label} className="px-3 py-3 text-center">
+        <dt className="text-[11px] uppercase tracking-widest text-muted-foreground">{fact.label}</dt>
+        <dd className="mt-1 text-sm font-semibold text-foreground">{fact.value}</dd>
+      </div>)}
+    </dl>
+    {apartment.specials && <p className="mt-3 rounded-xl bg-gold/10 px-4 py-3 text-sm font-semibold text-gold" data-apartment-special="true">{apartment.specials}</p>}
+    {apartment.moveInPerk && <Perk boxed />}
     {chips.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{chips.map((chip) => <span key={chip} className="rounded-full border border-gold/60 px-2.5 py-0.5 text-xs font-medium text-gold">{chip}</span>)}</div>}
-    {apartment.floorplans.length > 0 && <div className="mt-5">
-      <h3 className="text-[11px] uppercase tracking-widest text-muted-foreground">{APARTMENTS_COPY.floorPlans}</h3>
+    {apartment.floorplans.length > 0 && <div className="mt-5" data-apartment-floorplans={apartment.floorplans.length}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <h3 className="text-[11px] uppercase tracking-widest text-muted-foreground">{APARTMENTS_COPY.floorPlans}</h3>
+        {apartment.plansCheckedOn && <p className="text-[11px] text-muted-foreground" data-apartment-checked={apartment.plansCheckedOn}>{APARTMENTS_COPY.plansChecked(checkedLabel(apartment.plansCheckedOn, today))}</p>}
+      </div>
+      {bedCounts.length > 1 && <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={APARTMENTS_COPY.bedrooms}>
+        {[null, ...bedCounts].map((beds) => <button key={beds ?? "all"} type="button" aria-pressed={bedTab === beds} onClick={() => setBedTab(beds)} className={`min-h-10 rounded-full border px-4 text-sm font-medium ${bedTab === beds ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}>{beds === null ? APARTMENTS_COPY.allPlans : bedName(beds, true)}</button>)}
+      </div>}
       <ul className="mt-2 divide-y divide-border rounded-xl border border-border">
-        {apartment.floorplans.map((plan, index) => <li key={`${plan.name}-${index}`} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3 text-sm">
-          <span className="font-medium text-foreground">{plan.name}</span>
-          <span className="text-muted-foreground">{plan.beds === 0 ? "Studio" : `${plan.beds} bed`}{plan.baths ? ` · ${plan.baths} bath` : ""}{plan.sqft ? ` · ${plan.sqft.toLocaleString("en-US")} sq ft` : ""}</span>
-          <span className="font-semibold text-foreground">{rentLabel({ rentMin: plan.rentMin, rentMax: plan.rentMax })}</span>
-        </li>)}
+        {plans.map((plan, index) => {
+          const opening = openingLabel(planOpening(plan, today));
+          return <li key={`${plan.name}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-0.5 px-4 py-3 text-sm">
+            <span className="font-medium text-foreground">{plan.name}</span>
+            <span className="text-right font-semibold text-foreground">{rentLabel({ rentMin: plan.rentMin, rentMax: plan.rentMax })}</span>
+            <span className="text-muted-foreground">{plan.beds === 0 ? "Studio" : `${plan.beds} bed`}{plan.baths ? ` · ${plan.baths} bath` : ""}{plan.sqft ? ` · ${plan.sqft.toLocaleString("en-US")} sq ft` : ""}</span>
+            <span className={`text-right text-xs ${opening.tone === "open" ? "font-semibold text-foreground" : "text-muted-foreground"}`} data-plan-opening={opening.tone}>{opening.text}</span>
+          </li>;
+        })}
       </ul>
     </div>}
     {apartment.amenities.length > 0 && <div className="mt-5">
@@ -114,7 +173,9 @@ function DetailSheet({ handle, list, fallback, onClose, onAsk }: { handle: strin
     </div>}
     {apartment.petPolicy && <p className="mt-4 text-sm text-muted-foreground"><span className="font-medium text-foreground">{APARTMENTS_COPY.pets}:</span> {apartment.petPolicy}</p>}
     {!apartment.named && <p className="mt-5 rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">{APARTMENTS_COPY.nameAfterAsk}</p>}
-    <Button type="button" className="mt-5 min-h-12 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={onAsk}>{APARTMENTS_COPY.ask}</Button>
+    <div className="sticky -bottom-4 -mx-5 mt-5 border-t border-border bg-background px-5 pb-4 pt-3">
+      <Button type="button" className="min-h-12 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={onAsk}>{APARTMENTS_COPY.ask}</Button>
+    </div>
   </Sheet>;
 }
 
@@ -166,7 +227,7 @@ function InquireSheet({ apartment, consentText, params, needs, onClose }: { apar
 }
 
 /** Pins for the communities in view. If the map cannot load, the list stays as it was and a line says so. */
-function ApartmentsMap({ apartments, onOpen }: { apartments: PublicApartment[]; onOpen: (handle: string) => void }) {
+function ApartmentsMap({ apartments, onOpen, tall = false }: { apartments: PublicApartment[]; onOpen: (handle: string) => void; tall?: boolean }) {
   const [unavailable, setUnavailable] = useState(false);
   const mapRef = useRef<google.maps.Map | null>(null);
   const markers = useRef<google.maps.marker.AdvancedMarkerElement[]>([]);
@@ -190,9 +251,21 @@ function ApartmentsMap({ apartments, onOpen }: { apartments: PublicApartment[]; 
   useEffect(draw, [placed]); // eslint-disable-line react-hooks/exhaustive-deps
   if (unavailable) return <p className="rounded-xl border border-border bg-card px-4 py-6 text-center text-sm text-muted-foreground" data-apartments-map="unavailable">{APARTMENTS_COPY.mapUnavailable}</p>;
   return <div className="overflow-hidden rounded-2xl border border-border" data-apartments-map="true">
-    <MapView className="h-[60dvh] min-h-[360px]" initialCenter={{ lat: 29.4252, lng: -98.4946 }} initialZoom={10} onMapReady={(map) => { mapRef.current = map; draw(); }} onUnavailable={() => setUnavailable(true)} />
+    <MapView className={tall ? "h-[calc(100dvh-2rem)] min-h-[420px]" : "h-[60dvh] min-h-[360px]"} initialCenter={{ lat: 29.4252, lng: -98.4946 }} initialZoom={10} onMapReady={(map) => { mapRef.current = map; draw(); }} onUnavailable={() => setUnavailable(true)} />
     {placed.length < apartments.length && <p className="border-t border-border bg-card px-4 py-2 text-xs text-muted-foreground">{APARTMENTS_COPY.mapPartial(placed.length, apartments.length)}</p>}
   </div>;
+}
+
+/** True on screens wide enough for the map and the list side by side. */
+function useWide(): boolean {
+  const [wide, setWide] = useState(() => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches);
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 1024px)");
+    const change = () => setWide(query.matches);
+    query.addEventListener("change", change);
+    return () => query.removeEventListener("change", change);
+  }, []);
+  return wide;
 }
 
 const selectClass = "min-h-12 w-full rounded-xl border border-input bg-card px-3 text-base text-foreground";
@@ -208,6 +281,7 @@ export default function Apartments() {
   const [asking, setAsking] = useState<{ handle: string | null } | null>(null);
   const [here, setHere] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
+  const wide = useWide();
 
   const all = (query.data?.apartments ?? []) as PublicApartment[];
   const needs = Object.fromEntries(NEED_KEYS.map((key) => [key, Boolean(filters[key])])) as Needs;
@@ -279,11 +353,16 @@ export default function Apartments() {
           <p className="mt-1 text-sm text-muted-foreground">{APARTMENTS_COPY.secondChanceSub}</p>
           <div className="mt-3 flex flex-wrap gap-2">{NEED_KEYS.map((key) => <button key={key} type="button" aria-pressed={needs[key]} onClick={() => setNeed(key)} className={`min-h-11 rounded-full border px-4 text-sm font-medium ${needs[key] ? "border-gold bg-gold text-primary-foreground" : "border-gold/70 bg-background text-foreground"}`}>{APARTMENTS_COPY.needs[key]}</button>)}</div>
         </div>
+
+        <div className="mt-3 flex flex-wrap gap-2" data-apartments-toggles="true">
+          <button type="button" aria-pressed={Boolean(filters.perk)} onClick={() => setFilters((current) => ({ ...current, perk: !current.perk }))} className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-medium ${filters.perk ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}><Truck className="h-4 w-4" />{APARTMENTS_COPY.perkOnly}</button>
+          <button type="button" aria-pressed={Boolean(filters.special)} onClick={() => setFilters((current) => ({ ...current, special: !current.special }))} className={`min-h-11 rounded-full border px-4 text-sm font-medium ${filters.special ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}>{APARTMENTS_COPY.specialOnly}</button>
+        </div>
       </>}
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
         {(query.isLoading || all.length > 0) && <p className="text-sm font-medium text-foreground" data-apartments-count="true">{query.isLoading ? APARTMENTS_COPY.loading : APARTMENTS_COPY.count(matches.length)}</p>}
-        {matches.length > 0 && <div className="inline-flex rounded-xl border border-border bg-card p-1" role="group" aria-label={APARTMENTS_COPY.view}>
+        {matches.length > 0 && !wide && <div className="inline-flex rounded-xl border border-border bg-card p-1" role="group" aria-label={APARTMENTS_COPY.view}>
           {(["list", "map"] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode} onClick={() => setView(mode)} className={`min-h-10 rounded-lg px-4 text-sm font-medium ${view === mode ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{mode === "list" ? APARTMENTS_COPY.list : APARTMENTS_COPY.map}</button>)}
         </div>}
       </div>
@@ -298,14 +377,16 @@ export default function Apartments() {
         <Button type="button" className="mt-5 min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={() => setAsking({ handle: null })}>{APARTMENTS_COPY.generalCta}</Button>
       </div>}
 
-      {view === "map" && matches.length > 0 && <div className="mt-4"><ApartmentsMap apartments={matches.map((match) => match.apartment)} onOpen={setOpen} /></div>}
-
-      {view === "list" && matches.length > 0 && <>
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" data-apartments-grid="true">
-          {matches.slice(0, shown).map(({ apartment, miles }) => <Card key={apartment.handle} apartment={apartment} miles={miles} onOpen={() => setOpen(apartment.handle)} onAsk={() => setAsking({ handle: apartment.handle })} loved={lovedNow.includes(apartment.handle)} onLove={onLove ? (value) => onLove(apartment.handle, value) : undefined} />)}
-        </div>
-        {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8 text-base" onClick={() => setShown((current) => current + PAGE)}>{APARTMENTS_COPY.more(matches.length - shown)}</Button></div>}
-      </>}
+      {/* Wide screens: the map stays put on the left and the list scrolls on the right. Phones: one at a time, by the List / Map switch. */}
+      {matches.length > 0 && <div className={wide ? "mt-4 grid grid-cols-[minmax(0,52%)_minmax(0,1fr)] items-start gap-5" : "mt-4"} data-apartments-layout={wide ? "split" : "single"}>
+        {(wide || view === "map") && <div className={wide ? "sticky top-4" : ""}><ApartmentsMap apartments={matches.map((match) => match.apartment)} onOpen={setOpen} tall={wide} /></div>}
+        {(wide || view === "list") && <div className="min-w-0">
+          <div className="grid gap-4" data-apartments-grid="true">
+            {matches.slice(0, shown).map(({ apartment, miles }) => <Card key={apartment.handle} apartment={apartment} miles={miles} onOpen={() => setOpen(apartment.handle)} onAsk={() => setAsking({ handle: apartment.handle })} loved={lovedNow.includes(apartment.handle)} onLove={onLove ? (value) => onLove(apartment.handle, value) : undefined} />)}
+          </div>
+          {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8 text-base" onClick={() => setShown((current) => current + PAGE)}>{APARTMENTS_COPY.more(matches.length - shown)}</Button></div>}
+        </div>}
+      </div>}
 
       {matches.length > 0 && <div className="mt-10 rounded-2xl border border-border bg-card px-5 py-8 text-center">
         <h2 className="font-serif text-2xl font-semibold text-foreground">{APARTMENTS_COPY.anyTitle}</h2>

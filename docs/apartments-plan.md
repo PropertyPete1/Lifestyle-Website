@@ -415,3 +415,59 @@ yes, an import key made in admin, and a time of day.
 - Google rating: skip ranking by it (their rules forbid storing ratings) and
   show it live on the open community instead?
 - Photos from community websites: only for communities we work with. OK?
+
+## Dec 23 2026: renter perk, daily floor plan check, list layout
+
+Peter's decisions today (his words in quotes):
+
+- Renters see the incentive: "on the website on customer end they see free movers or cleaning service
+  for all apartments 100% or more plus we show the apartment special in it". This answers the open
+  question above (badge shown to renters: yes).
+- Say how big it is, in small words: "make sure the movers say small somewhere so we don't piss people
+  off that we just do 2 hours worth of movers covered or a cleaning service 2 hours worth and inquire
+  to learn more". On the page: badge "Free movers or cleaning", and under it in small type "2 hours of
+  movers or a 2-hour cleaning, covered when you lease here through us. Ask to learn more."
+- "ill update commissions monthly". The 30-day stale flag on pay already matches that.
+- "ur in charge of making a system to make sure what floorplans are available or taken daily".
+- "use apartments.com as reference on how to make the customer side". Used for layout only (map beside
+  the list, a price per bedroom count on each card, floor plans by bedroom with openings). No wording,
+  photo or listing is taken from it; everything shown comes from the community's own site or from us.
+- Sheet: Trey's two addresses were removed and link viewing turned off (only Peter has access now).
+  A "Ranked" tab sorts the Commissions tab by pay on its own. A "SA • Lease Pay" tab was added by
+  another tool; its header says "Source: Smart Apartment Data screenshots". It is not loaded into the
+  site and is not read by the sync (the sync reads the Commissions tab only).
+- Asked for next (not built, needs a design he agrees to): an "apartment locating robot" that texts
+  renters from his cell number, sends lists, answers promptly, and tells him when a community is
+  escort-only so he meets the client.
+
+Built today (branch feat/apartments, not deployed):
+
+- `moveInPerk` on what a renter receives: yes or no, by the same rule as the locator's free movers flag
+  (send percent 100 or more; escort percent only when no send percent is on file; never on a flat fee
+  alone; never where the community is marked as not paying). The pay itself still never leaves the
+  server; apartmentsPrivacy.test.ts checks that.
+- Each list card now carries a summary of the floor plans without the plans themselves: lowest rent per
+  bedroom count (`rentByBeds`), how many plans the site says are open (`openPlans`), and the day they
+  were last read (`plansCheckedOn`, Central time).
+- The website reader now takes openings: units open, a move-in date, "available now", and none open
+  (waitlist, sold out, not available), from schema.org offers and from plain lines. The same plan seen
+  on two pages is merged, so the floor plans page fills in what the home page lacked.
+- Daily check: scheduler job `apartments-site-check`, every 5 minutes from 3 AM to 9 PM Central, 20 s
+  of reading per call (`refreshDueApartmentSites`). Each paying community with a website is read once
+  a day, least recently read first; a community is claimed before its site is opened, so overlapping
+  calls never read the same site; a failed site waits for the next day. About 150 communities take
+  about six hours of calls.
+- Renter page: on wide screens the map stays on the left and the list scrolls on the right; on a phone
+  the List / Map switch stays. Cards show prices by bedroom count, the special, the perk with its small
+  print, open floor plans and the second-chance chips. Two new filters: "Free movers or cleaning" and
+  "Has a special". The community view has a summary strip, floor plan tabs by bedroom count with each
+  plan's opening, the day the plans were checked, and the Ask button pinned at the bottom.
+
+Not verified:
+
+- The reader has still never read a real community site (this workspace cannot reach outside sites).
+  The first real run is after the deploy. Sites that draw their floor plans with scripts will give
+  little or nothing.
+- The map in the split layout was not seen with a real map (the preview blocks Google Maps).
+- One Builder Deals test fails with or without these changes (dealsSync.offerAutopublish: a fixture
+  with a December 15 close-by date, which has now passed).

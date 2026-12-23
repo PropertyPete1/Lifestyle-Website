@@ -123,6 +123,8 @@ const filtersInput = z.object({
   bankruptcy: z.boolean().optional(),
   lowCredit: z.boolean().optional(),
   incomeRestricted: z.boolean().optional(),
+  perk: z.boolean().optional(),
+  special: z.boolean().optional(),
 });
 
 const slugInput = z.string().trim().max(80).optional();
@@ -209,8 +211,9 @@ export const apartmentsRouter = router({
     const chosen = picks ? picks.map((handle) => rows.find((row) => row.handle === handle)).filter((row): row is ApartmentCommunity => Boolean(row)) : rows;
     const extras = await extrasFor(db, chosen.map((row) => row.id));
     const apartments = chosen
-      // The list carries three photos a card and no floor plans (the detail query has them all); a sent list is short, so it carries everything.
-      .map((row) => toPublicApartment(row, reveal, picks ? { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) } : { photos: (extras.photos.get(row.id) ?? []).slice(0, 3) }))
+      // The list carries three photos a card and no floor plans, only their summary: a price per bedroom count, how many are open and the day they
+      // were checked (the detail query has the plans themselves); a sent list is short, so it carries everything.
+      .map((row) => toPublicApartment(row, reveal, picks ? { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) } : { photos: (extras.photos.get(row.id) ?? []).slice(0, 3), summaryFloorplans: extras.floorplans.get(row.id) }))
       .filter((apartment) => picks ? true : matchesFilters(apartment, input?.filters ?? {}));
     if (who.list) {
       await db.update(apartmentClientLists).set({ openedAt: who.list.openedAt ?? new Date(), openCount: sql`${apartmentClientLists.openCount} + 1` }).where(eq(apartmentClientLists.id, who.list.id));

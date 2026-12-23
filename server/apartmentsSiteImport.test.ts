@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { REFRESH_PARALLEL_MAX, SiteVisitError, fetchPhoto, photoStorageKey, politeGet, preparePhoto, refreshState, resetRefreshes, startRefresh, visitSite, type RefreshResult, type SiteDeps } from "./apartmentsSiteImport";
+import { DAILY_BATCH_LIMIT, REFRESH_PARALLEL_MAX, SiteVisitError, runDailySiteBatch, fetchPhoto, photoStorageKey, politeGet, preparePhoto, refreshState, resetRefreshes, startRefresh, visitSite, type RefreshResult, type SiteDeps } from "./apartmentsSiteImport";
 import { SITE_USER_AGENT } from "./apartmentsSiteParse";
 
 // A pretend community site. Nothing here touches the network.
@@ -35,7 +35,7 @@ describe("a polite visit", () => {
     const visit = await visitSite("https://www.elmrow-sample.com/", deps);
     expect(seen.map((entry) => entry.url)).toEqual(["https://www.elmrow-sample.com/robots.txt", "https://www.elmrow-sample.com/", "https://www.elmrow-sample.com/floor-plans", "https://www.elmrow-sample.com/gallery", "https://www.elmrow-sample.com/specials"]);
     expect(seen.every((entry) => entry.agent === SITE_USER_AGENT)).toBe(true);
-    expect(visit.reading.floorplans).toEqual([{ name: "A1", beds: 1, baths: "1", sqft: 650, rentMin: 1200, rentMax: null, availableFrom: null }]);
+    expect(visit.reading.floorplans).toEqual([{ name: "A1", beds: 1, baths: "1", sqft: 650, rentMin: 1200, rentMax: null, availableFrom: null, availableCount: null, availableNow: false }]);
     expect(visit.reading.special).toBe("Lease this week and get 4 weeks free.");
     expect(visit.reading.photos.map((photo) => photo.url)).toEqual(["https://www.elmrow-sample.com/media/front-exterior.jpg", "https://www.elmrow-sample.com/media/pool.jpg"]);
     expect(visit.pages).toHaveLength(4);
@@ -161,5 +161,43 @@ describe("the Refresh button", () => {
     startRefresh(5, async () => { throw new Error("boom"); });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(refreshState(5)).toMatchObject({ running: false, result: { ok: false, reason: "unavailable" } });
+  });
+});
+
+describe("the daily check", () => {
+  const ok: RefreshResult = { ok: true, pages: 2, floorplans: 3, photosAdded: 0, photosKept: 4, special: null, specialChanged: false };
+  const rows = (n: number) => Array.from({ length: n }, (_, index) => ({ id: index + 1, name: `Community ${index + 1}` }));
+
+  it("reads due communities in order, one at a time, and counts what worked and what did not", async () => {
+    const read: number[] = [];
+    const result = await runDailySiteBatch({
+      due: async () => rows(3), claim: async () => true, wait: async () => undefined, clock: () => 0,
+      refresh: async (id) => { read.push(id); return id === 2 ? { ok: false, reason: "blocked_by_robots", message: "no" } : ok; },
+    });
+    expect(read).toEqual([1, 2, 3]);
+    expect(result).toEqual({ checked: 3, ok: 2, failed: [{ name: "Community 2", reason: "blocked_by_robots" }], stoppedForTime: false, waiting: 0 });
+  });
+
+  it("stops starting new sites once the time is spent and leaves the rest for the next call", async () => {
+    let now = 0;
+    const read: number[] = [];
+    const result = await runDailySiteBatch({ due: async () => rows(5), claim: async () => true, wait: async () => undefined, clock: () => now, budgetMs: 20_000, refresh: async (id) => { read.push(id); now += 12_000; return ok; } });
+    expect(read).toEqual([1, 2]);
+    expect(result).toMatchObject({ checked: 2, ok: 2, stoppedForTime: true, waiting: 3 });
+  });
+
+  it("never reads a site another call already claimed, and never more than the limit in one call", async () => {
+    const read: number[] = [];
+    const claimed = await runDailySiteBatch({ due: async () => rows(3), claim: async (id) => id !== 2, wait: async () => undefined, clock: () => 0, refresh: async (id) => { read.push(id); return ok; } });
+    expect(read).toEqual([1, 3]);
+    expect(claimed).toMatchObject({ checked: 2, ok: 2, waiting: 0 });
+    const many = await runDailySiteBatch({ due: async () => rows(DAILY_BATCH_LIMIT + 4), claim: async () => true, wait: async () => undefined, clock: () => 0, refresh: async () => ok });
+    expect(many).toMatchObject({ checked: DAILY_BATCH_LIMIT, waiting: 4, stoppedForTime: false });
+  });
+
+  it("counts a crash as a failed read and carries on, and does nothing when nothing is due", async () => {
+    const result = await runDailySiteBatch({ due: async () => rows(2), claim: async () => true, wait: async () => undefined, clock: () => 0, refresh: async (id) => { if (id === 1) throw new Error("boom"); return ok; } });
+    expect(result).toEqual({ checked: 2, ok: 1, failed: [{ name: "Community 1", reason: "unavailable" }], stoppedForTime: false, waiting: 0 });
+    expect(await runDailySiteBatch({ due: async () => [], claim: async () => true, refresh: async () => ok })).toEqual({ checked: 0, ok: 0, failed: [], stoppedForTime: false, waiting: 0 });
   });
 });

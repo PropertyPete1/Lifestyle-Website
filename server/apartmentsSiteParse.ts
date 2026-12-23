@@ -154,7 +154,46 @@ const valueOf = (value: unknown): unknown => (value && typeof value === "object"
 
 /* ── floor plans ───────────────────────────────────────────────────── */
 
-export type SiteFloorplan = { name: string; beds: number; baths: string | null; sqft: number | null; rentMin: number | null; rentMax: number | null; availableFrom: string | null };
+/**
+ * availableCount: units open as the site states it; 0 = the site says none are open (waitlist, sold out); null = not stated.
+ * availableNow: the site says a unit can be moved into now, without giving a date.
+ */
+export type SiteFloorplan = { name: string; beds: number; baths: string | null; sqft: number | null; rentMin: number | null; rentMax: number | null; availableFrom: string | null; availableCount: number | null; availableNow: boolean };
+
+const NONE_OPEN = /\b(?:wait\s?list(?:ed)?|join (?:the|our) wait\s?list|sold out|fully (?:leased|occupied)|no (?:units?|apartments?|homes?) available|not (?:currently )?available|currently unavailable|unavailable|no availability|0 (?:units? )?available)\b/i;
+const OPEN_NOW = /\b(?:available (?:now|today|immediately)|move[- ]in (?:ready|today|now)|immediate (?:move[- ]in|availability))\b/i;
+const MONTHS: Record<string, string> = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
+
+/** What one line of a page says about openings: how many, from when, now, or none. A line that says none open wins over any count. */
+export function availabilityFromText(text: string, year: number = new Date().getUTCFullYear()): { availableCount: number | null; availableFrom: string | null; availableNow: boolean } {
+  if (NONE_OPEN.test(text)) return { availableCount: 0, availableFrom: null, availableNow: false };
+  const countMatch = /(?<![$\d,.])(\d{1,3})\s*(?:units?|apartments?|homes?)?\s*available\b/i.exec(text) ?? /\bavailable\s*(?:units?)?\s*[:(]\s*(\d{1,3})\b/i.exec(text);
+  const count = countMatch ? Number(countMatch[1]) : null;
+  let from: string | null = null;
+  const numeric = /\bavailable\s*(?:on|from|starting|beginning|as of|:)?\s*(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/i.exec(text);
+  const worded = /\bavailable\s*(?:on|from|starting|beginning|as of|:)?\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?/i.exec(text);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (numeric) {
+    const month = Number(numeric[1]), day = Number(numeric[2]);
+    const y = numeric[3] ? (numeric[3].length === 2 ? 2000 + Number(numeric[3]) : Number(numeric[3])) : year;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && y >= 2024 && y <= 2100) from = `${y}-${pad(month)}-${pad(day)}`;
+  } else if (worded) {
+    const day = Number(worded[2]);
+    const y = worded[3] ? Number(worded[3]) : year;
+    if (day >= 1 && day <= 31 && y >= 2024 && y <= 2100) from = `${y}-${MONTHS[worded[1].toLowerCase()]}-${pad(day)}`;
+  }
+  return { availableCount: count !== null && count >= 0 && count <= 500 ? count : null, availableFrom: from, availableNow: OPEN_NOW.test(text) };
+}
+
+/** schema.org availability on an offer: InStock, LimitedAvailability, OutOfStock, SoldOut and the like. */
+function offerAvailability(offer: Record<string, unknown> | undefined): { availableCount: number | null; availableNow: boolean } {
+  if (!offer) return { availableCount: null, availableNow: false };
+  const state = typeof offer.availability === "string" ? offer.availability.toLowerCase() : "";
+  const levelRaw = valueOf(offer.inventoryLevel);
+  const level = typeof levelRaw === "number" ? levelRaw : typeof levelRaw === "string" && /^\d{1,3}$/.test(levelRaw.trim()) ? Number(levelRaw) : null;
+  if (/outofstock|soldout|discontinued/.test(state)) return { availableCount: 0, availableNow: false };
+  return { availableCount: level !== null && level >= 0 && level <= 500 ? Math.round(level) : null, availableNow: /instock|limitedavailability|onlineonly/.test(state) };
+}
 
 const saneRent = (n: number | null) => (n !== null && n >= 300 && n <= 20000 ? Math.round(n) : null);
 const saneSqft = (n: number | null) => (n !== null && n >= 150 && n <= 6000 ? Math.round(n) : null);
@@ -206,6 +245,7 @@ export function findFloorplans(html: string): SiteFloorplan[] {
       sqft: saneSqft(num(valueOf(object.floorSize))),
       rentMin: prices.min, rentMax: prices.max !== prices.min ? prices.max : null,
       availableFrom: isoDate((offers as Record<string, unknown> | undefined)?.availabilityStarts ?? object.availabilityStarts),
+      ...offerAvailability(offers as Record<string, unknown> | undefined),
     });
   }
   if (plans.length) return plans;
@@ -220,7 +260,7 @@ export function findFloorplans(html: string): SiteFloorplan[] {
     if (sqft === null && rents.length === 0) continue;
     const beds = bedsMatch[1] ? 0 : Number(bedsMatch[2]);
     const lead = line.slice(0, bedsMatch.index).replace(/[|,·:\-–]+\s*$/, "").trim();
-    add({ name: (lead.length >= 2 && lead.length <= 60 ? lead : beds === 0 ? "Studio" : `${beds} Bedroom`), beds, baths: bathText(Number(bathsMatch[1])), sqft, rentMin: rents.length ? Math.min(...rents) : null, rentMax: rents.length > 1 && Math.max(...rents) !== Math.min(...rents) ? Math.max(...rents) : null, availableFrom: null });
+    add({ name: (lead.length >= 2 && lead.length <= 60 ? lead : beds === 0 ? "Studio" : `${beds} Bedroom`), beds, baths: bathText(Number(bathsMatch[1])), sqft, rentMin: rents.length ? Math.min(...rents) : null, rentMax: rents.length > 1 && Math.max(...rents) !== Math.min(...rents) ? Math.max(...rents) : null, ...availabilityFromText(line) });
   }
   return plans;
 }
@@ -367,7 +407,20 @@ export function mergeReadings(readings: SiteReading[]): SiteReading {
   const photos = new Map<string, SitePhoto>();
   let special: string | null = null;
   for (const reading of readings) {
-    for (const plan of reading.floorplans) { const key = `${plan.name.toLowerCase()}|${plan.beds}|${plan.sqft ?? ""}`; if (!plans.has(key)) plans.set(key, plan); }
+    for (const plan of reading.floorplans) {
+      const key = `${plan.name.toLowerCase()}|${plan.beds}|${plan.sqft ?? ""}`;
+      const first = plans.get(key);
+      if (!first) { plans.set(key, plan); continue; }
+      // The same plan on a second page (the floor plans page after the home page) fills in what the first lacked, openings included.
+      plans.set(key, {
+        ...first,
+        rentMin: first.rentMin ?? plan.rentMin,
+        rentMax: first.rentMin === null ? plan.rentMax : first.rentMax,
+        availableFrom: first.availableFrom ?? plan.availableFrom,
+        availableCount: first.availableCount ?? plan.availableCount,
+        availableNow: first.availableNow || plan.availableNow,
+      });
+    }
     for (const photo of reading.photos) { const key = photo.url.split("?")[0].toLowerCase(); if (!photos.has(key)) photos.set(key, photo); }
     special = special ?? reading.special;
   }

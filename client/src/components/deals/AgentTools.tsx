@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { formatPhoneInput, money } from "./shared";
+import { ClientNameBox, type ClientSearch } from "@/components/apartments/ClientPicker";
 import { encodeSharedFilters, sharedFiltersOn, sharedFiltersSummary } from "@/lib/dealsListShare";
 import type { BrowseFilters } from "@/lib/dealsBrowse";
 
@@ -285,10 +286,19 @@ export type AgentToolsProps = {
   defaultClientsOpen?: boolean;
   /** Oct 28, 2026 (New Home Buddy's bulk send): the filters on screen and how many homes they show; with no picks, a new link opens on them. */
   listShare?: { filters: BrowseFilters; count: number } | null;
+  /**
+   * Dec 23, 2026 (Peter: "The builder site should work like this too"): the agent's Follow Up Boss contacts for what is
+   * typed in Client name. With both of these the box shows the best match faint and fills it only on Enter; without
+   * them it is a plain box.
+   */
+  clientSearch?: ClientSearch;
+  onClientTerm?: (term: string) => void;
 };
 
-export function AgentTools({ workspace, loading, error, created, creating, createError, onCreate, onRevoke, onRestore, onRemove, onCopy, copiedUrl, origin, confirm, onText, texting, picked = [], onClearPicks, onSetPicks, settingPicks, defaultClientsOpen = true, listShare = null }: AgentToolsProps) {
+export function AgentTools({ workspace, loading, error, created, creating, createError, onCreate, onRevoke, onRestore, onRemove, onCopy, copiedUrl, origin, confirm, onText, texting, picked = [], onClearPicks, onSetPicks, settingPicks, defaultClientsOpen = true, listShare = null, clientSearch, onClientTerm }: AgentToolsProps) {
   const [clientName, setClientName] = useState("");
+  /** The Follow Up Boss person the name was filled from; cleared the moment the name is edited. */
+  const [clientFubId, setClientFubId] = useState<string | null>(null);
   const [putNote, setPutNote] = useState<{ id: number; text: string } | null>(null);
   const putPicks = async (client: AgentClient) => {
     if (!onSetPicks || picked.length === 0) return;
@@ -334,7 +344,7 @@ export function AgentTools({ workspace, loading, error, created, creating, creat
   const [hiddenCreated, setHiddenCreated] = useState<number | null>(null);
   const showCreated = Boolean(created && created.id !== hiddenCreated);
   // The form clears only once the server accepted the link, so a rejected phone keeps what the agent typed.
-  useEffect(() => { if (created?.id) { setClientName(""); setClientPhone(""); setNote(""); if (pendingShare) setCreatedShare({ id: created.id, share: pendingShare }); setPendingShare(null); } }, [created?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (created?.id) { setClientName(""); setClientFubId(null); setClientPhone(""); setNote(""); if (pendingShare) setCreatedShare({ id: created.id, share: pendingShare }); setPendingShare(null); } }, [created?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const submit = () => {
     const name = clientName.trim();
     if (name.length < 2) return;
@@ -349,8 +359,16 @@ export function AgentTools({ workspace, loading, error, created, creating, creat
       {workspace && !workspace.agent.fubLinked && <p role="status" className="mb-2 text-xs text-gold">Your number is on the team list without a Follow Up Boss user, so your clients' contacts and tasks go to Peter in FUB until it is linked. Emails still reach you{workspace.agent.email ? ` at ${workspace.agent.email}` : ""}.</p>}
       <form className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap" onSubmit={(event) => { event.preventDefault(); submit(); }}>
         <h2 id="deals-agent-tools" className="sr-only shrink-0 font-serif sm:not-sr-only sm:mr-2 sm:text-lg">{AGENT_COPY.heading}</h2>
-        <Label htmlFor="deals-client-name" className="sr-only">Client name</Label>
-        <Input id="deals-client-name" value={clientName} maxLength={190} onChange={(event) => { setClientName(event.target.value); if (event.target.value.trim() && created) setHiddenCreated(created.id); }} placeholder="Client name" autoComplete="off" className="min-h-10 w-auto min-w-0 flex-1 basis-40 bg-background" />
+        {clientSearch && onClientTerm
+          ? <ClientNameBox compact idPrefix="deals-client" required={false} placeholder="Client name" maxLength={190} search={clientSearch} onTerm={onClientTerm} className="relative min-w-0 flex-1 basis-40" inputClassName="relative min-h-10"
+              value={{ id: clientFubId, name: clientName, email: "", phone: clientPhone }}
+              onChange={(client) => {
+                setClientName(client.name); setClientFubId(client.id);
+                // Filled from Follow Up Boss: the phone comes with it, and the extra fields open so the agent sees what went in.
+                if (client.id && client.phone) { setClientPhone(formatPhoneInput(client.phone)); setShowMore(true); }
+                if (client.name.trim() && created) setHiddenCreated(created.id);
+              }} />
+          : <><Label htmlFor="deals-client-name" className="sr-only">Client name</Label><Input id="deals-client-name" value={clientName} maxLength={190} onChange={(event) => { setClientName(event.target.value); if (event.target.value.trim() && created) setHiddenCreated(created.id); }} placeholder="Client name" autoComplete="off" className="min-h-10 w-auto min-w-0 flex-1 basis-40 bg-background" /></>}
         <Button type="submit" disabled={creating || clientName.trim().length < 2} className="min-h-10 shrink-0 bg-gold text-primary-foreground"><Link2 className="mr-2 h-4 w-4" />{creating ? "Creating link…" : picked.length ? `Create link with ${picked.length} pick${picked.length === 1 ? "" : "s"}` : share ? <><span className="sm:hidden">Link: {share.count.toLocaleString("en-US")} homes</span><span className="hidden sm:inline" data-deals-share-list="true">Create link with these {share.count.toLocaleString("en-US")} homes</span></> : <><span className="sm:hidden">Create link</span><span className="hidden sm:inline">Create client link</span></>}</Button>
       </form>
       <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 text-xs">

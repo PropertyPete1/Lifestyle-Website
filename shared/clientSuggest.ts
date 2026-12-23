@@ -96,3 +96,16 @@ export function personLine(person: SuggestPerson, people: readonly SuggestPerson
   const tag = tellApart(person, people);
   return tag && tag.startsWith("ends ") ? `${tag} · ${parts}` : parts;
 }
+
+/**
+ * Which people the box may show right now. `answered` is the search's last answer and `term` the words it was
+ * asked for. While a newer answer is on its way (`waiting`, or the term is behind the typing) the old answer stays
+ * up, cut down to the people whose name still holds what is typed: the faint suggestion does not blink on every
+ * letter, and an answer for "ja" never shows under "sam".
+ */
+export function peopleForTyped(typed: string, term: string, answered: readonly SuggestPerson[] | undefined, waiting: boolean, min = 2): { people: SuggestPerson[]; fresh: boolean } {
+  const wanted = squash(splitTyped(typed).name);
+  if (wanted.length < min) return { people: [], fresh: false };
+  const fresh = squash(term) === wanted && !waiting;
+  return { people: (answered ?? []).filter((person) => fresh || squash(person.name).includes(wanted)), fresh };
+}

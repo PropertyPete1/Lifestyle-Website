@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { trpc } from "@/lib/trpc";
-import { lastFour, onEnter, personLine, splitTyped, suggestFor, type SuggestPerson } from "@shared/clientSuggest";
+import { lastFour, onEnter, peopleForTyped, personLine, splitTyped, suggestFor, type SuggestPerson } from "@shared/clientSuggest";
 
 /**
  * The client name box.
@@ -18,11 +18,17 @@ import { lastFour, onEnter, personLine, splitTyped, suggestFor, type SuggestPers
  */
 export type PickedClient = { id: string | null; name: string; email: string; phone: string };
 
-type Search = { people: SuggestPerson[]; note: string | null; failed: boolean };
+export type ClientSearch = { people: SuggestPerson[]; note: string | null; failed: boolean };
+type Search = ClientSearch;
 
-/** The box itself, with the search handed in, so Builder Deals can use the same box with its own search. */
-export function ClientNameBox({ value, onChange, search, onTerm, idPrefix = "client", required = true, label = "Client name" }: {
+/**
+ * The box itself, with the search handed in, so Builder Deals can use the same box with its own search.
+ * `compact` is for a one-line form (Builder Deals' agent bar): the label is for screen readers only and the hint
+ * sits at the top of the list instead of under the box, so the row keeps its height.
+ */
+export function ClientNameBox({ value, onChange, search, onTerm, idPrefix = "client", required = true, label = "Client name", compact = false, placeholder = "Start typing a name", maxLength, inputClassName = "relative min-h-12 text-base", className = "relative" }: {
   value: PickedClient; onChange: (client: PickedClient) => void; search: Search; onTerm: (term: string) => void; idPrefix?: string; required?: boolean; label?: string;
+  compact?: boolean; placeholder?: string; maxLength?: number; inputClassName?: string; className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState<number | null>(null);
@@ -45,14 +51,19 @@ export function ClientNameBox({ value, onChange, search, onTerm, idPrefix = "cli
   const fill = (person: SuggestPerson) => { onChange({ id: person.id, name: person.name, email: person.email ?? "", phone: person.phone ?? "" }); setOpen(false); setActive(null); setChoose(false); };
   const listId = `${idPrefix}-matches`;
   const showList = searching && (people.length > 0 || Boolean(search.note) || search.failed);
+  const hint = choose
+    ? <p className="text-xs font-medium text-foreground" role="alert" data-client-choose="true">More than one person has this name, so nothing was filled in. Pick the right one below by the last 4 of the phone.</p>
+    : suggestion && active === null
+      ? <p className="text-xs text-muted-foreground" data-client-hint={suggestion.needsChoice ? "choose" : "enter"}>{suggestion.needsChoice ? "More than one person has this name. Pick the right one below, or type the last 4 of their phone." : "Press Enter to fill this client in. Keep typing for someone else."}</p>
+      : null;
 
-  return <div className="relative" data-client-name-box="true">
-    <Label htmlFor={`${idPrefix}-name`}>{label}</Label>
-    <div className="relative mt-1 rounded-md bg-card">
+  return <div className={className} data-client-name-box="true">
+    <Label htmlFor={`${idPrefix}-name`} className={compact ? "sr-only" : undefined}>{label}</Label>
+    <div className={`relative rounded-md ${compact ? "bg-background" : "mt-1 bg-card"}`}>
       {suggestion && active === null && <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center overflow-hidden whitespace-pre border border-transparent px-3 text-base md:text-sm" data-client-ghost={`${suggestion.ghost}${suggestion.tag ? ` · ${suggestion.tag}` : ""}`}>
         <span className="invisible">{value.name}</span><span className="text-muted-foreground/70">{typedDigits ? `  ·  ${suggestion.person.name}` : suggestion.ghost}{suggestion.tag ? `  ·  ${suggestion.tag}` : ""}</span>
       </div>}
-      <Input id={`${idPrefix}-name`} required={required} autoComplete="off" spellCheck={false} value={value.name} placeholder="Start typing a name" className="relative min-h-12 text-base"
+      <Input id={`${idPrefix}-name`} required={required} autoComplete="off" spellCheck={false} value={value.name} placeholder={placeholder} maxLength={maxLength} className={inputClassName}
         role="combobox" aria-expanded={showList} aria-controls={listId} aria-autocomplete="both" aria-activedescendant={highlighted ? `${listId}-${highlighted.id}` : undefined}
         onFocus={() => setOpen(true)}
         onBlur={() => { blurTimer.current = window.setTimeout(() => { setOpen(false); setActive(null); setChoose(false); }, 150); }}
@@ -73,9 +84,9 @@ export function ClientNameBox({ value, onChange, search, onTerm, idPrefix = "cli
           }
         }} />
     </div>
-    {suggestion && active === null && !choose && <p className="mt-1 text-xs text-muted-foreground" data-client-hint={suggestion.needsChoice ? "choose" : "enter"}>{suggestion.needsChoice ? "More than one person has this name. Pick the right one below, or type the last 4 of their phone." : "Press Enter to fill this client in. Keep typing for someone else."}</p>}
-    {choose && <p className="mt-1 text-xs font-medium text-foreground" role="alert" data-client-choose="true">More than one person has this name, so nothing was filled in. Pick the right one below by the last 4 of the phone.</p>}
-    {showList && <ul id={listId} role="listbox" className="absolute left-0 right-0 top-full z-20 mt-1 max-h-64 overflow-y-auto rounded-xl border border-border bg-card shadow-lg" data-client-matches={people.length}>
+    {!compact && hint && <div className="mt-1">{hint}</div>}
+    {showList && <ul id={listId} role="listbox" className={`absolute left-0 top-full z-20 mt-1 max-h-64 overflow-y-auto rounded-xl border border-border bg-card shadow-lg ${compact ? "w-[min(22rem,calc(100vw-2.5rem))] sm:right-0 sm:w-auto" : "right-0"}`} data-client-matches={people.length}>
+      {compact && hint && <li role="presentation" className="border-b border-border px-4 py-2">{hint}</li>}
       {people.map((person, index) => <li key={person.id}>
         <button type="button" id={`${listId}-${person.id}`} role="option" aria-selected={active === index} className={`flex min-h-12 w-full flex-col items-start px-4 py-2 text-left hover:bg-secondary ${active === index ? "bg-secondary" : ""}`} onMouseDown={(event) => event.preventDefault()} onClick={() => fill(person)}>
           <span className="text-base font-medium text-foreground">{person.name}</span>
@@ -84,23 +95,16 @@ export function ClientNameBox({ value, onChange, search, onTerm, idPrefix = "cli
       </li>)}
       {people.length === 0 && (search.note || search.failed) && <li className="px-4 py-3 text-sm text-muted-foreground">{search.note ?? "Client search is unavailable. Type the client's details in."}</li>}
     </ul>}
-    {value.id && <p className="mt-1 text-xs text-gold" data-client-linked="true">From Follow Up Boss{lastFour(value.phone) ? ` · phone ends ${lastFour(value.phone)}` : ""}</p>}
+    {value.id && !compact && <p className="mt-1 text-xs text-gold" data-client-linked="true">From Follow Up Boss{lastFour(value.phone) ? ` · phone ends ${lastFour(value.phone)}` : ""}</p>}
   </div>;
 }
 
 export function ClientPicker({ value, onChange, idPrefix = "client", required = true }: { value: PickedClient; onChange: (client: PickedClient) => void; idPrefix?: string; required?: boolean }) {
   const [term, setTerm] = useState("");
   const search = trpc.apartments.locator.searchClients.useQuery({ query: term }, { enabled: term.length >= 2 && !value.id, staleTime: 30_000, retry: false, placeholderData: (previous) => previous });
-  /*
-   * While the next answer is on its way the last one stays up, cut down to the people who still fit what is typed
-   * now. So the faint suggestion does not blink on every letter, and an answer for "ja" never shows under "sam".
-   */
-  const typed = splitTyped(value.name).name.trim().toLowerCase().replace(/\s+/g, " ");
-  const fresh = term.toLowerCase().replace(/\s+/g, " ") === typed && !search.isPlaceholderData;
-  const usable = typed.length >= 2 && !value.id;
-  const people = usable ? (search.data?.people ?? []).filter((person) => fresh || person.name.toLowerCase().replace(/\s+/g, " ").includes(typed)) : [];
+  const { people, fresh } = value.id ? { people: [], fresh: false } : peopleForTyped(value.name, term, search.data?.people, search.isPlaceholderData || search.isFetching);
   return <div className="space-y-3" data-client-picker="true">
-    <ClientNameBox value={value} onChange={onChange} idPrefix={idPrefix} required={required} onTerm={setTerm} search={{ people, note: usable && fresh ? search.data?.note ?? null : null, failed: usable && fresh && search.isError }} />
+    <ClientNameBox value={value} onChange={onChange} idPrefix={idPrefix} required={required} onTerm={setTerm} search={{ people, note: fresh ? search.data?.note ?? null : null, failed: fresh && search.isError }} />
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div><Label htmlFor={`${idPrefix}-phone`}>Client mobile</Label><Input id={`${idPrefix}-phone`} type="tel" inputMode="tel" value={value.phone} onChange={(event) => onChange({ ...value, phone: event.target.value })} className="mt-1 min-h-12 text-base" /></div>
       <div><Label htmlFor={`${idPrefix}-email`}>Client email</Label><Input id={`${idPrefix}-email`} type="email" inputMode="email" value={value.email} onChange={(event) => onChange({ ...value, email: event.target.value })} className="mt-1 min-h-12 text-base" /></div>

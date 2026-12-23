@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lastFour, onEnter, personLine, sharedNames, splitTyped, suggestFor, tellApart, type SuggestPerson } from "../shared/clientSuggest";
+import { lastFour, onEnter, peopleForTyped, personLine, sharedNames, splitTyped, suggestFor, tellApart, type SuggestPerson } from "../shared/clientSuggest";
 
 const person = (id: string, name: string, phone: string | null = null, email: string | null = null): SuggestPerson => ({ id, name, phone, email });
 const janeA = person("1", "Jane Doe", "(210) 555-1234", "jane@a.com");
@@ -78,5 +78,23 @@ describe("client name box: Enter", () => {
     expect(onEnter("Brand New", [janet, sam], null)).toEqual({ kind: "nothing" });
     expect(onEnter("J", [janet], null)).toEqual({ kind: "nothing" });
     expect(onEnter("Jane", [], null)).toEqual({ kind: "nothing" });
+  });
+});
+
+describe("client name box: which people may show", () => {
+  it("shows a fresh answer whole", () => {
+    expect(peopleForTyped("ja", "ja", [janeA, janet, sam], false)).toEqual({ people: [janeA, janet, sam], fresh: true });
+  });
+
+  it("keeps only the people who still fit while a newer answer is on its way", () => {
+    expect(peopleForTyped("jane d", "ja", [janeA, janet, sam], false)).toEqual({ people: [janeA], fresh: false });
+    expect(peopleForTyped("ja", "ja", [janeA, janet, sam], true)).toEqual({ people: [janeA, janet], fresh: false });
+    expect(peopleForTyped("sam", "ja", [janeA, janet], false).people).toEqual([]); // an answer for "ja" never shows under "sam"
+  });
+
+  it("ignores digits typed after the name and shows nobody for one letter or no answer", () => {
+    expect(peopleForTyped("jane doe 98", "jane doe", [janeA, janeB], false)).toEqual({ people: [janeA, janeB], fresh: true });
+    expect(peopleForTyped("j", "j", [janeA], false).people).toEqual([]);
+    expect(peopleForTyped("jane", "jane", undefined, true).people).toEqual([]);
   });
 });

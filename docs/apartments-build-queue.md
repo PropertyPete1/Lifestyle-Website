@@ -40,8 +40,12 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
    - List tray at the bottom (`PickTray`): names of what is ticked with an x on each, Clear, and "Send N to a client".
    - Checked in a test browser with made-up rows at 1440, 1024 and 390 wide: nothing cut off, nothing runs off the side. NOT checked: real data and the signed-in page (the daily run has no sign-in), and ChatGPT's eyes (do that at the finish step).
    - Left as is on purpose: the tab is still called "Communities"; the cards view is unchanged.
-3. **Client name box** — NOT STARTED
-   - Faint suggestion while typing, fills only on Enter, same-name people told apart by the last four of the phone. Use it on the apartment agent side and on Builder Deals. Builder Deals also gets tick-homes-then-send (layout unchanged).
+3. **Client name box** — DONE (commits 378811b and a5ad01f, Dec 23 2026 evening)
+   - Rules live in `shared/clientSuggest.ts` (tests: `server/clientSuggest.test.ts`): the rest of the best-matching name shows faint after what is typed; nothing fills until Enter (or a tap on the list); Tab and clicking away fill nothing. When two matches share a name, the faint text and the list show "ends 1234" (last four of the phone, the email when there is no phone) and Enter fills NOBODY: it says to pick one. Arrow keys, a tap, or typing the last four after the name ("jane doe 1234") pick the person. A new name is left alone and Enter goes to the form.
+   - Apartment side: `ClientPicker` (list sheet and all leasing tools) uses it. After a fill the line under the box reads "From Follow Up Boss · phone ends 1234".
+   - Builder Deals: the "Client name" box on the agent bar uses the same box in a one-line form (`ClientNameBox compact`); the bar's height and layout are unchanged, the hint sits at the top of the list. A fill also puts the phone in and opens the extra fields so the agent sees it. New read-only route `deals.team.searchClients` (agent's own Follow Up Boss contacts through the site's stored connection; a team lead finds anyone's).
+   - Tick-homes-then-send on Builder Deals was already there (Pick on each home, the pick tray, "Create link with N picks", "Put N picks on this link"); nothing to add, layout untouched.
+   - Checked in a test browser with made-up people on both pages, desktop and phone. NOT checked against the real Follow Up Boss (the daily run never signs in): after the deploy, type a real client's first letters on both pages.
 4. **Lease flow into Follow Up Boss** — NOT STARTED
    - Lease signed: create a deal in "Application Approved - Not moved in yet". Lease confirmation sent: "Lease Complete - Tenant Moved In". Rent, commission and move-in date all filled: "Ready To Invoice - All Info Confirmed". Invoice sent to the complex: "Invoice outstanding - Tenant Moved - In". Payment recorded: "Invoice Paid". "Entered in QB": a button on Steven's screen only. Agents never open Follow Up Boss.
 5. **Money** — NOT STARTED
@@ -60,3 +64,4 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
 - 2026-12-23: Renter page live but unlinked. Map fix and robots line committed. Websites loaded for 107 of 150 paying complexes. Queue written.
 - 2026-12-23 (afternoon): Item 1 done. Full suite 2,177 passed, the 3 known unrelated failures only; build clean.
 - 2026-12-23 (evening, daily run): Item 2 done: agent office home with dashboard, sortable pay grid and list tray. 10 new tests; full suite 2,187 passed, the 3 known unrelated failures only; build clean. Nothing deployed.
+- 2026-12-23 (evening, daily run): Item 3 done: client name box (faint suggestion, Enter to fill, same-name people told apart by the last four) on the apartment side and on the Builder Deals agent bar. 14 new tests; full suite 2,201 passed, the 3 known unrelated failures only; build clean. Next: item 4, lease flow into Follow Up Boss. Nothing deployed.

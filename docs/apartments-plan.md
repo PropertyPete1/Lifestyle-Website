@@ -107,7 +107,7 @@ Deploying needs Peter's yes (Manus is used for deploy only).
   from peter@lifestyledesignrealty.com to treyguessrealtor@gmail.com and
   treyguess@guessrealtygroup.com, subject "Apartment commissions sheet for
   you to fill in". Sheet "Apartment Commissions - LDR", Drive id
-  1EsBaM9Z3t6q_7uPv86Vi2JC7ak9sEiQAK-1EjWDcSCo, owner Peter, Trey editor on
+  1RkNbuU_7Hp6kLsnTouQGS-u-8UvsR8dBOqyMbhDoIkk, owner Peter, Trey editor on
   his Gmail, private. Tab "Commissions", row 1 headers, about 4,905
   complexes from OpenStreetMap (show "© OpenStreetMap contributors" where
   the list is used; check the ODbL terms before launch). Columns: Metro,
@@ -471,3 +471,5 @@ Not verified:
 - The map in the split layout was not seen with a real map (the preview blocks Google Maps).
 - One Builder Deals test fails with or without these changes (dealsSync.offerAutopublish: a fixture
   with a December 15 close-by date, which has now passed).
+
+- Dec 23 2026, 1:15 PM: Peter asked for a new link to the sheet. It was copied to a new file (id `1RkNbuU_7Hp6kLsnTouQGS-u-8UvsR8dBOqyMbhDoIkk`, anyone with the link can view, Peter owns it). The old file (`1EsBaM9Z3t6q...`) is renamed "OLD - do not use", link viewing off, only Peter can open it. The sync reads the new file.

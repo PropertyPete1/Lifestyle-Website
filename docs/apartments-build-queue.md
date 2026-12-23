@@ -33,8 +33,13 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
    - Renters' default order: free-movers communities first, then photos, then a rent, then name (`renterOrder`). A sent list keeps the locator's order.
    - Scheduler: the Builder Deals photo queue was checked on the live site (154,571 photos, 0 pending), so the four extra photo jobs (-d to -g) are retired and deleted on startup (`DEALS_RETIRED_JOB_NAMES`). Three photo jobs remain, the set that ran before the October backlog. The catalog refresh was LEFT at every 2 minutes on purpose: it reads builder pages and spends idle time on photos, so slowing it could make Builder Deals stale. Do not change it without measuring.
    - Map fix and robots line were already on this branch. None of this is deployed.
-2. **Agent side home ("Lifestyle Design Locators")** — NOT STARTED
-   - Office feel, modern ivory and gold like Builder Deals. Dashboard on top (my clients, new leads, lists sent), dense grid below as the default view. Tick box per row adds to a list, then send to a client. Cards/Table switch, "Send N to a client", client lists and the Follow Up Boss `ClientPicker` already exist; build on them.
+2. **Agent side home ("Lifestyle Design Locators")** — DONE (commits a14ee0d and 9c20b8a, Dec 23 2026 evening)
+   - Title "Lifestyle Design Locators · Agent office" on `/apartments/team` and on its sign-in card.
+   - Dashboard on the Communities tab (`OfficeDashboard`, `client/src/components/apartments/Office.tsx`): My clients, New leads (7 days), Lists sent, Loved, and a "Needs you" list (hearts first, then fresh leads, then lists nobody opened after 2 days; 6 at most). Each number opens its tab. A team lead gets a Mine / Whole team switch. Numbers come from `apartments.locator.office`, counted by `officeSummary` in `shared/apartmentsOffice.ts`.
+   - Grid (`OfficeGrid`) is the default view from laptop width up; phones keep the cards. One fixed column with the tick box and the name, then Send, Escort, Bonus, About (dollars at the lowest rent), Special, Rent, Beds, Open, Area, Built, Management, Leasing contact, Pay confirmed (with "call first" when over 30 days), and Pay / Edit / Guest card. Click a column name to sort; blanks always go to the bottom; "Best pay first" puts the server order back. A tick box in the header ticks every row shown, up to 30.
+   - List tray at the bottom (`PickTray`): names of what is ticked with an x on each, Clear, and "Send N to a client".
+   - Checked in a test browser with made-up rows at 1440, 1024 and 390 wide: nothing cut off, nothing runs off the side. NOT checked: real data and the signed-in page (the daily run has no sign-in), and ChatGPT's eyes (do that at the finish step).
+   - Left as is on purpose: the tab is still called "Communities"; the cards view is unchanged.
 3. **Client name box** — NOT STARTED
    - Faint suggestion while typing, fills only on Enter, same-name people told apart by the last four of the phone. Use it on the apartment agent side and on Builder Deals. Builder Deals also gets tick-homes-then-send (layout unchanged).
 4. **Lease flow into Follow Up Boss** — NOT STARTED
@@ -54,3 +59,4 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
 
 - 2026-12-23: Renter page live but unlinked. Map fix and robots line committed. Websites loaded for 107 of 150 paying complexes. Queue written.
 - 2026-12-23 (afternoon): Item 1 done. Full suite 2,177 passed, the 3 known unrelated failures only; build clean.
+- 2026-12-23 (evening, daily run): Item 2 done: agent office home with dashboard, sortable pay grid and list tray. 10 new tests; full suite 2,187 passed, the 3 known unrelated failures only; build clean. Nothing deployed.

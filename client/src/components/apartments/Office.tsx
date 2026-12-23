@@ -17,9 +17,9 @@ const shortDay = (iso: string | null) => (iso ? new Date(`${iso}T12:00:00Z`).toL
 type OfficeTab = "Lists" | "Leads";
 
 function Tile({ icon, label, value, sub, onClick, name }: { icon: React.ReactNode; label: string; value: number | null; sub: string; onClick: () => void; name: string }) {
-  return <button type="button" onClick={onClick} className="group flex min-h-[5.5rem] flex-col justify-between rounded-2xl border border-border bg-card px-4 py-3 text-left transition-colors hover:border-gold/70" data-office-tile={name}>
+  return <button type="button" onClick={onClick} className="group flex min-h-[5.5rem] min-w-0 flex-col justify-center gap-1.5 rounded-2xl border border-border bg-card px-4 py-3 text-left transition-colors hover:border-gold/70" data-office-tile={name}>
     <span className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{icon}{label}</span>
-    <span className="mt-1 flex items-baseline gap-2">
+    <span className="flex min-w-0 items-baseline gap-2">
       <span className="font-serif text-3xl font-semibold leading-none text-foreground tabular-nums" data-office-value={name}>{value === null ? "–" : value.toLocaleString("en-US")}</span>
       <span className="min-w-0 truncate text-xs text-muted-foreground">{sub}</span>
     </span>
@@ -40,19 +40,19 @@ export function OfficeDashboard({ teamLead, everyone, onEveryone, onOpen, paying
         {([false, true] as const).map((value) => <button key={String(value)} type="button" aria-pressed={everyone === value} onClick={() => onEveryone(value)} className={`min-h-8 rounded-md px-3 text-xs font-medium ${everyone === value ? "bg-gold text-primary-foreground" : "text-foreground"}`} data-office-scope={value ? "everyone" : "mine"}>{value ? "Whole team" : "Mine"}</button>)}
       </div>}
     </div>
-    <div className="mt-2 grid gap-3 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    <div className="mt-2 grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile name="clients" icon={<Users className="h-3.5 w-3.5 text-gold" />} label={everyone ? "Clients" : "My clients"} value={data?.clients ?? null} sub="with a list" onClick={() => onOpen("Lists")} />
         <Tile name="leads" icon={<Inbox className="h-3.5 w-3.5 text-gold" />} label="New leads" value={data?.newLeads ?? null} sub={data ? (data.leadsToday > 0 ? `${data.leadsToday} today` : "last 7 days") : ""} onClick={() => onOpen("Leads")} />
         <Tile name="lists" icon={<ClipboardList className="h-3.5 w-3.5 text-gold" />} label="Lists sent" value={data?.listsSent ?? null} sub={data ? `${data.listsOpened} opened` : ""} onClick={() => onOpen("Lists")} />
         <Tile name="hearts" icon={<Heart className="h-3.5 w-3.5 text-gold" />} label="Loved" value={data?.hearts ?? null} sub={data ? (data.listsLoved === 1 ? "on 1 list" : `on ${data.listsLoved} lists`) : ""} onClick={() => onOpen("Lists")} />
       </div>
-      <div className="rounded-2xl border border-border bg-card px-4 py-3" data-office-needs={data?.needsYou.length ?? 0}>
+      <div className="min-w-0 rounded-2xl border border-border bg-card px-4 py-3" data-office-needs={data?.needsYou.length ?? 0}>
         <h3 className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Needs you</h3>
         {office.isError && <p className="mt-2 text-sm text-muted-foreground">The dashboard didn't load. The grid below still works.</p>}
         {data && data.needsYou.length === 0 && <p className="mt-2 text-sm text-muted-foreground">Nothing is waiting on {whose} side. Tick a few communities below and send a list.</p>}
-        {data && data.needsYou.length > 0 && <ul className="mt-1 divide-y divide-border/60">{data.needsYou.map((need) => <li key={`${need.kind}-${"listId" in need ? need.listId : need.leadId}`}>
-          <button type="button" onClick={() => onOpen(need.kind === "new_lead" ? "Leads" : "Lists")} className="flex min-h-9 w-full items-center gap-2 py-1.5 text-left text-sm text-foreground hover:text-gold" data-office-need={need.kind}>{needIcon(need)}<span className="min-w-0 truncate">{needLine(need)}</span></button>
+        {data && data.needsYou.length > 0 && <ul className="mt-1 grid grid-cols-1 gap-x-8 lg:grid-cols-2 xl:grid-cols-1">{data.needsYou.map((need) => <li key={`${need.kind}-${"listId" in need ? need.listId : need.leadId}`} className="border-b border-border/60 last:border-b-0">
+          <button type="button" onClick={() => onOpen(need.kind === "new_lead" ? "Leads" : "Lists")} className="flex min-h-9 w-full items-center gap-2 py-1.5 text-left text-sm text-foreground hover:text-gold" data-office-need={need.kind}>{needIcon(need)}<span className="min-w-0 xl:truncate">{needLine(need)}</span></button>
         </li>)}</ul>}
       </div>
     </div>
@@ -91,10 +91,10 @@ export function OfficeGrid({ apartments, picked, sort, onSort, onPick, onPickAll
   return <div className="mt-3 max-h-[calc(100vh-11rem)] min-h-[20rem] overflow-auto rounded-2xl border border-border bg-card" data-locator-table={apartments.length} data-office-grid="true">
     <table className="w-full min-w-[1560px] border-separate border-spacing-0 text-[13px] leading-snug tabular-nums">
       <thead><tr>
-        <th className={`${head} left-0 z-30 w-10`}><input type="checkbox" aria-label={allPicked ? "Untick every row shown" : "Tick every row shown"} className="h-4 w-4 accent-[var(--gold)]" checked={allPicked} onChange={() => (allPicked ? onClearShown() : onPickAll())} data-pick-all="true" /></th>
         {COLUMNS.map((column, index) => {
           const active = column.key !== null && sort.key === column.key;
-          return <th key={column.label} title={column.title} aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : undefined} className={`${head} ${index === 0 ? "left-10 z-30 min-w-[17rem] shadow-[1px_0_0_var(--border)]" : ""} ${column.align === "right" ? "text-right" : ""}`}>
+          return <th key={column.label} title={column.title} aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : undefined} className={`${head} ${index === 0 ? "left-0 z-30 min-w-[19rem] shadow-[1px_0_0_var(--border)]" : ""} ${column.align === "right" ? "text-right" : ""}`}>
+            {index === 0 && <input type="checkbox" aria-label={allPicked ? "Untick every row shown" : "Tick every row shown"} className="mr-3 h-4 w-4 align-middle accent-[var(--gold)]" checked={allPicked} onChange={() => (allPicked ? onClearShown() : onPickAll())} data-pick-all="true" />}
             {column.key === null ? column.label : <button type="button" onClick={() => onSort(nextSort(sort, column.key!))} className={`inline-flex items-center gap-1 uppercase tracking-wide ${active ? "text-gold" : "hover:text-foreground"}`} data-sort={column.key}>{column.label}{active && (sort.dir === "asc" ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}</button>}
           </th>;
         })}
@@ -108,10 +108,14 @@ export function OfficeGrid({ apartments, picked, sort, onSort, onPick, onPickAll
         const contact = apartment.leasingContact;
         const phone = contact.phone || apartment.named.phone;
         return <tr key={apartment.handle} className={solid} data-locator-row={apartment.handle} data-picked={isPicked ? "true" : undefined}>
-          <td className={`${cell} sticky left-0 z-10 w-10 ${solid}`}><input type="checkbox" aria-label={`Add ${apartment.named.name} to the list`} className="h-4 w-4 accent-[var(--gold)]" checked={isPicked} onChange={() => onPick(apartment.handle)} /></td>
-          <td className={`${cell} sticky left-10 z-10 min-w-[17rem] max-w-[22rem] shadow-[1px_0_0_var(--border)] ${solid}`}>
-            <div className="flex items-center gap-1.5"><span className="truncate font-semibold text-foreground">{apartment.named.name}</span>{apartment.commission.freeMovers && <span title="Client gets free movers or cleaning"><Truck aria-label="Client gets free movers or cleaning" className="h-3.5 w-3.5 shrink-0 text-gold" /></span>}{apartment.status !== "live" && <span className="shrink-0 rounded bg-secondary px-1.5 text-[10px] font-medium uppercase text-muted-foreground">{apartment.status}</span>}</div>
-            <div className="truncate text-xs text-muted-foreground">{[apartment.named.address, apartment.city].filter(Boolean).join(", ")}</div>
+          <td className={`${cell} sticky left-0 z-10 min-w-[19rem] max-w-[24rem] shadow-[1px_0_0_var(--border)] ${solid}`}>
+            <label className="flex cursor-pointer items-center gap-3">
+              <input type="checkbox" aria-label={`Add ${apartment.named.name} to the list`} className="h-4 w-4 shrink-0 accent-[var(--gold)]" checked={isPicked} onChange={() => onPick(apartment.handle)} />
+              <span className="min-w-0">
+                <span className="flex items-center gap-1.5"><span className="truncate font-semibold text-foreground">{apartment.named.name}</span>{apartment.commission.freeMovers && <span title="Client gets free movers or cleaning"><Truck aria-label="Client gets free movers or cleaning" className="h-3.5 w-3.5 shrink-0 text-gold" /></span>}{apartment.status !== "live" && <span className="shrink-0 rounded bg-secondary px-1.5 text-[10px] font-medium uppercase text-muted-foreground">{apartment.status}</span>}</span>
+                <span className="block truncate text-xs text-muted-foreground">{[apartment.named.address, apartment.city].filter(Boolean).join(", ")}</span>
+              </span>
+            </label>
           </td>
           {pay.state === "on_file" ? <>
             <td className={`${cell} text-right font-semibold text-foreground`} data-cell="send">{pay.flat !== null ? `${money(pay.flat)} flat` : pct(pay.send)}</td>

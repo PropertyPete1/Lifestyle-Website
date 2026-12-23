@@ -356,12 +356,12 @@ export default function ApartmentsTeam() {
 
     <section className="mx-auto max-w-[1600px] px-4 pt-5 sm:px-6">
       <p className="text-sm text-muted-foreground">Hi {me.data.firstName}. {me.data.teamLead ? "Team lead: you see everyone's lists and leads." : "Put your link on your socials. Whoever inquires through it is your lead."} <Link href="/apartments" className="text-gold underline">What renters see</Link></p>
-      {tab === "Communities" && <OfficeDashboard teamLead={me.data.teamLead} everyone={everyone} onEveryone={setEveryone} onOpen={setTab} paying={catalog.data && include === "paying" ? all.length : null} />}
       <div className="mt-4 flex gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1" role="tablist">
         {TABS.map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => { setTab(name); if (name === "Tools") setToolsOpened(true); }} className={`min-h-11 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium ${tab === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name}</button>)}
       </div>
 
       {tab === "Communities" && <>
+        <OfficeDashboard teamLead={me.data.teamLead} everyone={everyone} onEveryone={setEveryone} onOpen={setTab} paying={catalog.data && include === "paying" ? all.length : null} />
         <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Input aria-label="Search by name or street" placeholder="Search name, street or management" value={search} onChange={(event) => { setSearch(event.target.value); setShown(PAGE); }} className="col-span-2 min-h-12 text-base" />
           <select aria-label="Market" className={selectClass} value={filters.market ?? ""} onChange={(event) => setFilters({ ...filters, market: (event.target.value || null) as ApartmentMarket | null })}><option value="">All areas</option>{APARTMENT_MARKETS.map((market) => <option key={market} value={market}>{APARTMENT_MARKET_LABELS[market]}</option>)}</select>

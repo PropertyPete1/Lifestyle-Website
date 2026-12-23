@@ -27,6 +27,7 @@ import {
   renterOrder,
 } from "../shared/apartments";
 import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, validateAnswers, STARTER_FIELDS } from "../shared/apartmentsForms";
+import { officeSummary } from "../shared/apartmentsOffice";
 import { LEASING_KINDS, LEASING_PAYLOAD_MAX, leasingSummary, nextInvoiceNumber, parseLeasingPayload, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { normalizeUsPhone, sanitizeSourceCode } from "../shared/deals";
 import { isAdminEmail } from "../shared/site";
@@ -534,6 +535,30 @@ export const apartmentsRouter = router({
       await db.insert(apartmentClientLists).values({ token, locatorTeamId: agent.teamId, clientName: input.clientName, clientPhoneE164: phone?.ok ? phone.e164 : null, clientEmail: input.clientEmail?.toLowerCase() ?? null, fubPersonId: input.fubPersonId ?? null, note: input.note ?? null, picks: JSON.stringify(live) });
       const path = listPath(token);
       return { path, count: live.length, dropped: picks.length - live.length, clientName: input.clientName, clientPhoneDigits: phone?.ok ? phone.e164.replace(/^\+1/, "") : null, message: listTextMessage({ clientName: input.clientName, locatorFirstName: agent.firstName ?? agent.name, url: `{link}`, count: live.length }) };
+    }),
+
+    /**
+     * The numbers on the office dashboard: this locator's clients, new leads and lists, and what needs them first.
+     * A locator's own only; a team lead may ask for everyone's with `everyone`. Counted by officeSummary, nothing else.
+     */
+    office: publicProcedure.input(z.object({ everyone: z.boolean().default(false) }).optional()).query(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const everyone = teamLead && Boolean(input?.everyone);
+      const listBase = db.select({
+        id: apartmentClientLists.id, clientName: apartmentClientLists.clientName, clientPhoneE164: apartmentClientLists.clientPhoneE164, picks: apartmentClientLists.picks, loved: apartmentClientLists.loved,
+        openCount: apartmentClientLists.openCount, lastLovedAt: apartmentClientLists.lastLovedAt, revokedAt: apartmentClientLists.revokedAt, createdAt: apartmentClientLists.createdAt,
+      }).from(apartmentClientLists);
+      const leadBase = db.select({ id: apartmentInquiries.id, name: apartmentInquiries.name, phoneE164: apartmentInquiries.phoneE164, createdAt: apartmentInquiries.createdAt }).from(apartmentInquiries);
+      const [lists, leads] = await Promise.all([
+        (everyone ? listBase : listBase.where(eq(apartmentClientLists.locatorTeamId, agent.teamId))).orderBy(desc(apartmentClientLists.createdAt)).limit(2000),
+        (everyone ? leadBase : leadBase.where(eq(apartmentInquiries.locatorTeamId, agent.teamId))).orderBy(desc(apartmentInquiries.createdAt)).limit(2000),
+      ]);
+      return {
+        scope: everyone ? "everyone" as const : "mine" as const,
+        ...officeSummary({ lists: lists.map((row) => ({ ...row, picks: parseHandles(row.picks).length, loved: parseHandles(row.loved).length })), leads }),
+      };
     }),
 
     /** The lists this locator sent, with what the client opened and loved; a team lead sees everyone's. */

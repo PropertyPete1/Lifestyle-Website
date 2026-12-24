@@ -172,10 +172,10 @@ function leaseDeps(db: Db): LeaseDeps {
 }
 
 /** A lease as the agent office shows it. Locator-only: it carries the commission. */
-function presentLease(row: ApartmentLease, extra: { mine: boolean; locatorName: string | null }) {
+function presentLease(row: ApartmentLease, extra: { mine: boolean; locatorName: string | null; communityHandle?: string | null }) {
   const stage = leaseStage(row);
   return {
-    id: row.id, clientName: row.clientName, clientPhone: row.clientPhone, communityName: row.communityName, unit: row.unit, moveInDate: row.moveInDate,
+    id: row.id, clientName: row.clientName, clientPhone: row.clientPhone, clientEmail: row.clientEmail, clientId: row.fubPersonId, communityName: row.communityName, communityHandle: extra.communityHandle ?? null, unit: row.unit, moveInDate: row.moveInDate,
     rentCents: row.rentCents, commissionCents: row.commissionCents, invoiceNumber: row.invoiceNumber, paidCents: row.paidCents,
     stage, stageLabel: LEASE_STAGE_LABELS[stage], nextStep: LEASE_NEXT_STEP[stage], missing: stage === "moved_in" ? leaseMissing(row) : [],
     signedAt: row.signedAt.toISOString(), confirmationSentAt: row.confirmationSentAt?.toISOString() ?? null, invoiceSentAt: row.invoiceSentAt?.toISOString() ?? null,
@@ -783,7 +783,9 @@ export const apartmentsRouter = router({
       const retry = leasesToRetry(rows);
       if (retry.length) { const deps = leaseDeps(db); for (const id of retry) await syncLease(deps, id); rows = await load(); }
       const owners = everyone ? new Map(await Promise.all(Array.from(new Set(rows.map((row) => row.locatorTeamId))).map(async (teamId) => [teamId, (await agentForTeamId(teamId))?.name ?? null] as const))) : null;
-      return rows.map((row) => presentLease(row, { mine: row.locatorTeamId === agent.teamId, locatorName: owners ? owners.get(row.locatorTeamId) ?? null : null }));
+      const communityIds = Array.from(new Set(rows.map((row) => row.communityId).filter((id): id is number => id !== null)));
+      const handles = communityIds.length ? await db.select({ id: apartmentCommunities.id, handle: apartmentCommunities.handle }).from(apartmentCommunities).where(inArray(apartmentCommunities.id, communityIds)) : [];
+      return rows.map((row) => presentLease(row, { mine: row.locatorTeamId === agent.teamId, locatorName: owners ? owners.get(row.locatorTeamId) ?? null : null, communityHandle: handles.find((entry) => entry.id === row.communityId)?.handle ?? null }));
     }),
 
     /** "Client signed a lease": the lease is saved and its deal is made in "Application Approved - Not moved in yet". */

@@ -9,6 +9,7 @@ import { Sheet } from "@/components/apartments/Sheet";
 import { ClientPicker, type PickedClient } from "@/components/apartments/ClientPicker";
 import { LeasingTools, type LeasingStart } from "@/components/apartments/LeasingTools";
 import { LeadForms } from "@/components/apartments/LeadForms";
+import { Leases } from "@/components/apartments/Leases";
 import { OfficeDashboard, OfficeGrid, PickTray } from "@/components/apartments/Office";
 import { GRID_DEFAULT_SORT, LIST_MAX_PICKS, OFFICE_NAME, pickAllShown, sortGrid, type GridSort } from "@shared/apartmentsOffice";
 import { embedSnippet } from "@shared/apartmentsForms";
@@ -24,7 +25,7 @@ import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondCh
 
 /** Rows shown before "Show more". */
 const PAGE = 50;
-const TABS = ["Communities", "Tools", "Lists", "Leads", "Forms", "Load pay"] as const;
+const TABS = ["Communities", "Tools", "Leases", "Lists", "Leads", "Forms", "Load pay"] as const;
 type Tab = (typeof TABS)[number];
 const selectClass = "min-h-12 w-full rounded-xl border border-input bg-card px-3 text-base text-foreground";
 const money = (n: number) => `$${n.toLocaleString("en-US")}`;
@@ -381,6 +382,7 @@ export default function ApartmentsTeam() {
         {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8" onClick={() => setShown((current) => current + PAGE)}>Show more ({(matches.length - shown).toLocaleString("en-US")} left)</Button></div>}
       </>}
       {toolsOpened && <div hidden={tab !== "Tools"}><LeasingTools me={{ name: me.data.name, email: me.data.email, phoneE164: me.data.phoneE164 }} communities={all} start={toolStart} onStarted={() => setToolStart(null)} /></div>}
+      {tab === "Leases" && <Leases communities={all} broker={me.data.broker} onTool={(start) => { setToolStart(start); setToolsOpened(true); setTab("Tools"); }} />}
       {tab === "Lists" && <Lists />}
       {tab === "Leads" && <Leads />}
       {tab === "Forms" && <LeadForms />}

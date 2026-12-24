@@ -25,7 +25,8 @@ import {
  * locator fill themselves in, and sending is one big button.
  */
 
-export type LeasingStart = { kind: LeasingKind; handle: string | null };
+/** Where a tool starts from. `lease` fills the client and the lease details when the tool is opened from the Leases tab. */
+export type LeasingStart = { kind: LeasingKind; handle: string | null; lease?: { client: LeasingClient; community: string; unit: string; moveIn: string; rent: string; amount: string } };
 type Me = { name: string; email: string | null; phoneE164: string | null };
 
 const selectClass = "mt-1 min-h-12 w-full rounded-xl border border-input bg-card px-3 text-base text-foreground";
@@ -51,7 +52,7 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
 }
 
 /** Type a community's name and pick it: the leasing contact, management and pay fill in. Typing one that is not listed works too. */
-function CommunityField({ id, value, communities, onType, onPick }: { id: string; value: string; communities: LocatorApartment[]; onType: (name: string) => void; onPick: (apartment: LocatorApartment) => void }) {
+export function CommunityField({ id, value, communities, onType, onPick }: { id: string; value: string; communities: LocatorApartment[]; onType: (name: string) => void; onPick: (apartment: LocatorApartment) => void }) {
   const [open, setOpen] = useState(false);
   const term = value.trim().toLowerCase();
   const matches = useMemo(() => (term.length < 2 ? [] : communities.filter((apartment) => `${apartment.named.name} ${apartment.named.address}`.toLowerCase().includes(term)).slice(0, 6)), [communities, term]);
@@ -229,6 +230,14 @@ export function LeasingTools({ me, communities, start, onStarted }: { me: Me; co
     setKind(start.kind);
     const apartment = start.handle ? communities.find((entry) => entry.handle === start.handle) : null;
     if (apartment) pickCommunity(apartment);
+    const from = start.lease;
+    if (from) {
+      setClient(from.client);
+      if (!apartment) typeCommunity(from.community);
+      // What the lease already has wins over the pay on file: it is what was agreed for this client.
+      setLease((current) => ({ ...current, community: current.community || from.community, unit: from.unit || current.unit, moveIn: from.moveIn || current.moveIn, rent: from.rent || current.rent, amount: from.amount || current.amount }));
+      if (start.kind === "apartment_invoice") { setDocIds((current) => ({ ...current, apartment_invoice: undefined })); setInvoice((current) => ({ ...blankApartmentInvoice(today), sendTo: current.sendTo })); }
+    }
     onStarted();
     window.scrollTo({ top: 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -248,6 +257,10 @@ export function LeasingTools({ me, communities, start, onStarted }: { me: Me; co
       const result = await save.mutateAsync({ id: docIds[kind] ?? null, kind, communityHandle: kind === "listing_invoice" ? null : handle, payload: slim as unknown as Record<string, unknown>, sentTo: sendTo || null, markSent });
       setDocIds((current) => ({ ...current, [kind]: result.id }));
       void utils.apartments.locator.docs.invalidate();
+      if (result.lease) {
+        void utils.apartments.locator.leases.invalidate();
+        if (markSent) toast.success(result.lease.inFollowUpBoss ? `Lease: ${result.lease.stageLabel}. Follow Up Boss is up to date.` : `Lease: ${result.lease.stageLabel}. Follow Up Boss will catch up; see the Leases tab.`);
+      }
       return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "That did not save. Try again.");

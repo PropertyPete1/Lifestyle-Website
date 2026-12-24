@@ -225,6 +225,13 @@
       "when": 1798139047821,
       "tag": "0031_apartment_pay_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "5",
+      "when": 1798140590584,
+      "tag": "0032_apartment_subscribers",
+      "breakpoints": true
     }
   ]
 }

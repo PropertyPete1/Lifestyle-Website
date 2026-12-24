@@ -1059,3 +1059,44 @@ export const apartmentLeases = mysqlTable(
 );
 export type ApartmentLease = typeof apartmentLeases.$inferSelect;
 export type InsertApartmentLease = typeof apartmentLeases.$inferInsert;
+
+/**
+ * An agent outside the brokerage on the $19.99 a month subscription (Dec 24, 2026). One row per subscriber: who
+ * they are, their own broker's details for the guest card, how the subscription stands, and their own CRM
+ * connection. No card or bank detail is ever stored here: only the payment company's ids for the customer and
+ * the subscription. The CRM key is stored encrypted (server/apartmentsSecrets.ts) and never sent to a browser.
+ */
+export const apartmentSubscribers = mysqlTable(
+  "apartment_subscribers",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    name: varchar("name", { length: 190 }).notNull(),
+    email: varchar("email", { length: 320 }).notNull(),
+    /** The mobile they sign in with. */
+    phoneE164: varchar("phone_e164", { length: 20 }).notNull(),
+    brokerageName: varchar("brokerage_name", { length: 120 }),
+    brokerageLicense: varchar("brokerage_license", { length: 10 }),
+    brokerName: varchar("broker_name", { length: 120 }),
+    brokerPhone: varchar("broker_phone", { length: 20 }),
+    brokerEmail: varchar("broker_email", { length: 320 }),
+    brokerAddressLine: varchar("broker_address_line", { length: 160 }),
+    brokerCityLine: varchar("broker_city_line", { length: 120 }),
+    status: mysqlEnum("status", ["none", "trialing", "active", "past_due", "canceled"]).default("none").notNull(),
+    /** The end of what has been paid for, or of the trial. */
+    periodEndsAt: timestamp("period_ends_at"),
+    pastDueSince: timestamp("past_due_since"),
+    billingCustomerId: varchar("billing_customer_id", { length: 120 }),
+    billingSubscriptionId: varchar("billing_subscription_id", { length: 120 }),
+    crmKind: mysqlEnum("crm_kind", ["none", "follow_up_boss"]).default("none").notNull(),
+    /** The subscriber's own CRM key, encrypted. Never selected into anything a browser receives. */
+    crmKeyCipher: text("crm_key_cipher"),
+    /** The last four characters, so they can tell which key is connected. */
+    crmKeyLast4: varchar("crm_key_last4", { length: 4 }),
+    crmConnectedAt: timestamp("crm_connected_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [uniqueIndex("idx_apartment_subscribers_phone").on(t.phoneE164), uniqueIndex("idx_apartment_subscribers_email").on(t.email), index("idx_apartment_subscribers_billing").on(t.billingCustomerId)]
+);
+export type ApartmentSubscriber = typeof apartmentSubscribers.$inferSelect;
+export type InsertApartmentSubscriber = typeof apartmentSubscribers.$inferInsert;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LDR_GUEST_CARD, blankGuestCard, guestCardText } from "../shared/apartmentsLeasing";
-import { SUBSCRIPTION_GRACE_DAYS, SUBSCRIPTION_PLAN, blankBrokerProfile, brokerProfileProblems, cleanBrokerProfile, guestCardBrokerage, subscriptionAccess, tidyLicense, tidyPhone, type BrokerProfile } from "../shared/apartmentsSubscription";
+import { crmKeyLast4, openCrmKey, sealCrmKey } from "./apartmentsSecrets";
+import { applySubscriptionEvent, subscriptionStatusFrom, SUBSCRIPTION_GRACE_DAYS, SUBSCRIPTION_PLAN, blankBrokerProfile, brokerProfileProblems, cleanBrokerProfile, guestCardBrokerage, subscriptionAccess, tidyLicense, tidyPhone, type BrokerProfile } from "../shared/apartmentsSubscription";
 
 const NOW = new Date("2026-12-24T18:00:00Z");
 const inDays = (days: number) => new Date(NOW.getTime() + days * 24 * 60 * 60 * 1000);
@@ -95,5 +96,73 @@ describe("the guest card for an outside agent", () => {
     expect(ours).toContain("Registered By: LDR");
     expect(ours).toContain("Lifestyle Design Realty • TX Licensed Brokerage");
     expect(ours.trimEnd().endsWith("Lifestyle Design Realty, LLC • EIN 99-1495874 • Riley Park")).toBe(true);
+  });
+});
+
+describe("the payment company's words", () => {
+  it("maps onto ours, and an unknown word lets nobody in", () => {
+    expect(subscriptionStatusFrom("active")).toBe("active");
+    expect(subscriptionStatusFrom(" Trialing ")).toBe("trialing");
+    expect(subscriptionStatusFrom("past_due")).toBe("past_due");
+    expect(subscriptionStatusFrom("unpaid")).toBe("past_due");
+    expect(subscriptionStatusFrom("canceled")).toBe("canceled");
+    expect(subscriptionStatusFrom("incomplete_expired")).toBe("canceled");
+    for (const word of ["incomplete", "paused", "", "something_new", null, undefined]) expect(subscriptionStatusFrom(word)).toBe("none");
+    expect(subscriptionAccess({ status: subscriptionStatusFrom("something_new"), periodEndsAt: inDays(30) }, NOW).open).toBe(false);
+  });
+
+  it("starts the grace clock at the first failed payment and clears it when one goes through", () => {
+    const paid = { status: "active" as const, periodEndsAt: inDays(-1), pastDueSince: null };
+    const failed = applySubscriptionEvent(paid, { providerStatus: "past_due", periodEndsAt: null, at: NOW });
+    expect(failed).toEqual({ status: "past_due", periodEndsAt: inDays(-1), pastDueSince: NOW });
+    // A second failure three days later does not restart the week.
+    const again = applySubscriptionEvent(failed, { providerStatus: "past_due", periodEndsAt: null, at: inDays(3) });
+    expect(again.pastDueSince).toEqual(NOW);
+    expect(subscriptionAccess(again, inDays(6)).open).toBe(true);
+    expect(subscriptionAccess(again, inDays(7.1)).open).toBe(false);
+    const fixed = applySubscriptionEvent(again, { providerStatus: "active", periodEndsAt: inDays(30), at: inDays(4) });
+    expect(fixed).toEqual({ status: "active", periodEndsAt: inDays(30), pastDueSince: null });
+  });
+
+  it("keeps the paid-through date when a subscription is canceled", () => {
+    const canceled = applySubscriptionEvent({ status: "active", periodEndsAt: inDays(12), pastDueSince: null }, { providerStatus: "canceled", periodEndsAt: null, at: NOW });
+    expect(canceled).toEqual({ status: "canceled", periodEndsAt: inDays(12), pastDueSince: null });
+    expect(subscriptionAccess(canceled, NOW)).toMatchObject({ open: true, reason: "paid_through" });
+  });
+});
+
+describe("a subscriber's CRM key at rest", () => {
+  const SECRET = "test-secret-for-sealing-0123456789";
+  const KEY = "made_up_key_for_tests_ab12";
+
+  it("seals and opens, and never stores the key itself", () => {
+    const sealed = sealCrmKey(`  ${KEY} `, SECRET);
+    expect(sealed).not.toContain(KEY);
+    expect(sealed.startsWith("v1.")).toBe(true);
+    expect(openCrmKey(sealed, SECRET)).toBe(KEY);
+    // The same key sealed twice looks different each time.
+    expect(sealCrmKey(KEY, SECRET)).not.toBe(sealed);
+  });
+
+  it("opens nothing that was changed, cut short or sealed under another secret", () => {
+    const sealed = sealCrmKey(KEY, SECRET);
+    const parts = sealed.split(".");
+    expect(openCrmKey(sealed, "another-secret-0123456789abcdef")).toBeNull();
+    expect(openCrmKey([parts[0], parts[1], parts[2], `${parts[3].slice(0, -2)}AA`].join("."), SECRET)).toBeNull();
+    expect(openCrmKey(parts.slice(0, 3).join("."), SECRET)).toBeNull();
+    expect(openCrmKey(`v2.${parts.slice(1).join(".")}`, SECRET)).toBeNull();
+    expect(openCrmKey(null, SECRET)).toBeNull();
+    expect(openCrmKey("", SECRET)).toBeNull();
+  });
+
+  it("refuses to seal without a server secret or without a key", () => {
+    expect(() => sealCrmKey(KEY, "")).toThrow(/server secret/);
+    expect(() => sealCrmKey("   ", SECRET)).toThrow(/no key/);
+    expect(openCrmKey(sealCrmKey(KEY, SECRET), "")).toBeNull();
+  });
+
+  it("shows only the last four characters, and nothing of a key too short to hide", () => {
+    expect(crmKeyLast4(KEY)).toBe("ab12");
+    expect(crmKeyLast4("short")).toBeNull();
   });
 });

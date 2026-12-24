@@ -58,6 +58,33 @@ export function subscriptionAccess(facts: SubscriptionFacts, now: Date = new Dat
   }
 }
 
+/**
+ * The payment company's word for a subscription, as ours. These are the words Stripe uses; they are mapped here
+ * so the rest of the site never depends on them. An unknown word is "none": nobody is let in on a word we do
+ * not understand.
+ */
+export function subscriptionStatusFrom(providerStatus: string | null | undefined): SubscriptionStatus {
+  switch ((providerStatus ?? "").trim().toLowerCase()) {
+    case "trialing": return "trialing";
+    case "active": return "active";
+    case "past_due": case "unpaid": return "past_due";
+    case "canceled": case "incomplete_expired": return "canceled";
+    // "incomplete" (the first payment has not gone through) and "paused" are not access.
+    default: return "none";
+  }
+}
+
+/** What a payment event changes on a subscriber's row. `pastDueSince` is set the first time a payment fails and cleared when one goes through. */
+export function applySubscriptionEvent(row: { status: SubscriptionStatus; periodEndsAt: Date | null; pastDueSince: Date | null }, event: { providerStatus: string; periodEndsAt: Date | null; at: Date }): { status: SubscriptionStatus; periodEndsAt: Date | null; pastDueSince: Date | null } {
+  const status = subscriptionStatusFrom(event.providerStatus);
+  return {
+    status,
+    // A canceled or failed subscription keeps the paid-through date it already had when the event carries none.
+    periodEndsAt: event.periodEndsAt ?? row.periodEndsAt,
+    pastDueSince: status === "past_due" ? row.pastDueSince ?? event.at : null,
+  };
+}
+
 /* ── the subscriber's own broker, as it prints on a guest card ─────── */
 
 export type BrokerProfile = {

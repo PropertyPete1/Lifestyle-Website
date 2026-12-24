@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, BellRing, ClipboardList, Heart, Inbox, Pencil, TriangleAlert, Truck, Users, X } from "lucide-react";
+import { ArrowDown, ArrowUp, BellRing, CalendarClock, ClipboardList, Heart, Inbox, Pencil, TriangleAlert, Truck, Users, X } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import type { LocatorApartment } from "@shared/apartments";
 import { gridPay, needLine, nextSort, type GridSort, type GridSortKey, type OfficeNeed } from "@shared/apartmentsOffice";
@@ -14,7 +14,10 @@ const money = (n: number) => `$${n.toLocaleString("en-US")}`;
 const pct = (n: number | null) => (n === null ? "" : `${n}%`);
 const shortDay = (iso: string | null) => (iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : "");
 
-type OfficeTab = "Lists" | "Leads";
+type OfficeTab = "Lists" | "Leads" | "Leases";
+
+const needKey = (need: OfficeNeed) => `${need.kind}-${"leaseId" in need ? need.leaseId : "listId" in need ? need.listId : need.leadId}`;
+const needTab = (need: OfficeNeed): OfficeTab => need.kind === "move_passed" || need.kind === "move_soon" ? "Leases" : need.kind === "new_lead" || need.kind === "lead_move" ? "Leads" : "Lists";
 
 function Tile({ icon, label, value, sub, onClick, name }: { icon: React.ReactNode; label: string; value: number | null; sub: string; onClick: () => void; name: string }) {
   return <button type="button" onClick={onClick} className="group flex min-h-[5.5rem] min-w-0 flex-col justify-center gap-1.5 rounded-2xl border border-border bg-card px-4 py-3 text-left transition-colors hover:border-gold/70" data-office-tile={name}>
@@ -26,7 +29,7 @@ function Tile({ icon, label, value, sub, onClick, name }: { icon: React.ReactNod
   </button>;
 }
 
-const needIcon = (need: OfficeNeed) => need.kind === "loved" ? <Heart className="h-4 w-4 shrink-0 fill-current text-gold" /> : need.kind === "new_lead" ? <Inbox className="h-4 w-4 shrink-0 text-gold" /> : <BellRing className="h-4 w-4 shrink-0 text-muted-foreground" />;
+const needIcon = (need: OfficeNeed) => need.kind === "move_passed" ? <CalendarClock className="h-4 w-4 shrink-0 text-destructive" /> : need.kind === "move_soon" || need.kind === "lead_move" ? <CalendarClock className="h-4 w-4 shrink-0 text-gold" /> : need.kind === "loved" ? <Heart className="h-4 w-4 shrink-0 fill-current text-gold" /> : need.kind === "new_lead" ? <Inbox className="h-4 w-4 shrink-0 text-gold" /> : <BellRing className="h-4 w-4 shrink-0 text-muted-foreground" />;
 
 /** The top of the office: my clients, new leads, lists sent, hearts, and what to do first. Each number opens its tab. */
 export function OfficeDashboard({ teamLead, everyone, onEveryone, onOpen, paying }: { teamLead: boolean; everyone: boolean; onEveryone: (everyone: boolean) => void; onOpen: (tab: OfficeTab) => void; paying: number | null }) {
@@ -51,8 +54,8 @@ export function OfficeDashboard({ teamLead, everyone, onEveryone, onOpen, paying
         <h3 className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Needs you</h3>
         {office.isError && <p className="mt-2 text-sm text-muted-foreground">The dashboard didn't load. The grid below still works.</p>}
         {data && data.needsYou.length === 0 && <p className="mt-2 text-sm text-muted-foreground">Nothing is waiting on {whose} side. Tick a few communities below and send a list.</p>}
-        {data && data.needsYou.length > 0 && <ul className="mt-1 grid grid-cols-1 gap-x-8 lg:grid-cols-2 xl:grid-cols-1">{data.needsYou.map((need) => <li key={`${need.kind}-${"listId" in need ? need.listId : need.leadId}`} className="border-b border-border/60 last:border-b-0">
-          <button type="button" onClick={() => onOpen(need.kind === "new_lead" ? "Leads" : "Lists")} className="flex min-h-9 w-full items-center gap-2 py-1.5 text-left text-sm text-foreground hover:text-gold" data-office-need={need.kind}>{needIcon(need)}<span className="min-w-0 xl:truncate">{needLine(need)}</span></button>
+        {data && data.needsYou.length > 0 && <ul className="mt-1 grid grid-cols-1 gap-x-8 lg:grid-cols-2 xl:grid-cols-1">{data.needsYou.map((need) => <li key={needKey(need)} className="border-b border-border/60 last:border-b-0">
+          <button type="button" onClick={() => onOpen(needTab(need))} className="flex min-h-9 w-full items-start gap-2 py-1.5 text-left text-sm text-foreground hover:text-gold [&>svg]:mt-0.5" data-office-need={need.kind}>{needIcon(need)}<span className="min-w-0 xl:line-clamp-2" title={needLine(need)}>{needLine(need)}</span></button>
         </li>)}</ul>}
       </div>
     </div>

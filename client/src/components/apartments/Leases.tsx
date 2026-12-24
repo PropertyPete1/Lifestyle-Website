@@ -7,12 +7,14 @@ import { Label } from "@/components/ui/label";
 import { Sheet } from "@/components/apartments/Sheet";
 import { ClientPicker, type PickedClient } from "@/components/apartments/ClientPicker";
 import { CommunityField, type LeasingStart } from "@/components/apartments/LeasingTools";
+import type { ReportPayStart } from "@/components/apartments/ReportPay";
 import { trpc } from "@/lib/trpc";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
 import type { LocatorApartment } from "@shared/apartments";
 import { LEASE_STAGES, LEASE_STAGE_LABELS, centsLabel, type LeaseStage } from "@shared/apartmentsLeaseFlow";
 import { invoiceDaysOut, invoiceOverdue, moneyBoard } from "@shared/apartmentsMoney";
+import { percentFromLease } from "@shared/apartmentsPayReport";
 
 /**
  * Leases (Dec 24, 2026). Peter, Dec 23: "As soon as a client signs the lease, it should go automatically in Follow
@@ -97,8 +99,8 @@ function PaidSheet({ lease, onClose, onSaved }: { lease: Lease; onClose: () => v
   </Sheet>;
 }
 
-function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQb, onRetry }: {
-  lease: Lease; broker: boolean; busy: boolean; onTool: (kind: "lease_confirmation" | "apartment_invoice") => void; onDetails: () => void; onPaid: () => void;
+function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQb, onRetry, onReportPay }: {
+  lease: Lease; broker: boolean; busy: boolean; onTool: (kind: "lease_confirmation" | "apartment_invoice") => void; onDetails: () => void; onPaid: () => void; onReportPay: (() => void) | null;
   onStep: (step: "confirmation_sent" | "invoice_sent" | "paid", done: boolean) => void; onQb: (done: boolean) => void; onRetry: () => void;
 }) {
   const gold = "min-h-11 bg-gold text-primary-foreground hover:bg-gold/90";
@@ -142,12 +144,15 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
         ? <span className="text-muted-foreground" data-lease-fub="in-step">In Follow Up Boss: {lease.followUpBoss.stageName}</span>
         : <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground" data-lease-fub="behind"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gold" /><span className="min-w-0 break-words">Not in Follow Up Boss yet{lease.followUpBoss.problem ? `: ${lease.followUpBoss.problem}` : "."}</span>
           <button type="button" disabled={busy} onClick={onRetry} className="inline-flex min-h-8 shrink-0 items-center gap-1 text-gold underline"><RotateCw className="h-3.5 w-3.5" />Try again</button></span>}
-      {undo && <button type="button" disabled={busy} onClick={() => { if (window.confirm(`${undo.label}? This moves the lease back one step.`)) undo.run(); }} className="min-h-8 text-muted-foreground underline">{undo.label}</button>}
+      <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        {onReportPay && <button type="button" onClick={onReportPay} className="min-h-8 text-gold underline" data-lease-report-pay="true">Report this pay</button>}
+        {undo && <button type="button" disabled={busy} onClick={() => { if (window.confirm(`${undo.label}? This moves the lease back one step.`)) undo.run(); }} className="min-h-8 text-muted-foreground underline">{undo.label}</button>}
+      </span>
     </div>
   </li>;
 }
 
-export function Leases({ communities, broker, onTool }: { communities: LocatorApartment[]; broker: boolean; onTool: (start: LeasingStart) => void }) {
+export function Leases({ communities, broker, onTool, onReportPay }: { communities: LocatorApartment[]; broker: boolean; onTool: (start: LeasingStart) => void; onReportPay: (start: ReportPayStart) => void }) {
   const leases = trpc.apartments.locator.leases.useQuery(undefined, { staleTime: 15_000 });
   const utils = trpc.useUtils();
   const refresh = () => { void utils.apartments.locator.leases.invalidate(); };
@@ -179,6 +184,18 @@ export function Leases({ communities, broker, onTool }: { communities: LocatorAp
     lease: { client: { id: lease.clientId, name: lease.clientName, email: lease.clientEmail ?? "", phone: lease.clientPhone ?? "" }, community: lease.communityName, unit: lease.unit ?? "", moveIn: lease.moveInDate ?? "", rent: dollars(lease.rentCents), amount: dollars(lease.commissionCents) },
   });
 
+  /* "Report this pay" on a lease at a community we have on the site. A paid lease offers the percent it worked out to; nothing is filled in until the agent taps it. */
+  const reportPay = (lease: Lease) => {
+    if (!lease.communityHandle) return null;
+    const handle = lease.communityHandle;
+    const paid = lease.paidAt ? lease.paidCents ?? lease.commissionCents : null;
+    const percent = percentFromLease(lease.rentCents, paid);
+    return () => onReportPay({
+      handle, name: lease.communityName, apartment: communities.find((apartment) => apartment.handle === handle) ?? null,
+      suggestion: percent !== null && paid ? { percent, line: `${lease.clientName}'s lease paid ${centsLabel(paid)} on ${centsLabel(lease.rentCents)} rent. That is ${percent}%.` } : null,
+    });
+  };
+
   return <div className="mt-4" data-leases="true">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <p className="min-w-0 text-sm text-muted-foreground">Tap the button when a client signs. The lease moves along as you email the lease confirmation and the invoice, and Follow Up Boss keeps up by itself.</p>
@@ -203,7 +220,7 @@ export function Leases({ communities, broker, onTool }: { communities: LocatorAp
     {leases.isError && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-6 text-center text-sm text-foreground">Leases did not load. Pull down to refresh.</p>}
     {leases.data && all.length === 0 && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-leases-empty="true">No leases yet. When a client signs, tap “Client signed a lease” and it goes into Follow Up Boss for you.</p>}
     {all.length > 0 && shown.length === 0 && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground">{show === "open" ? "Nothing open. Every lease is paid." : "Nothing paid yet."}</p>}
-    <ul className="mt-4 grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{shown.map((lease) => <LeaseCard key={lease.id} lease={lease} broker={broker} busy={busy} onTool={(kind) => openTool(lease, kind)} onDetails={() => setDetails(lease)} onPaid={() => setPaying(lease)}
+    <ul className="mt-4 grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{shown.map((lease) => <LeaseCard key={lease.id} lease={lease} broker={broker} busy={busy} onTool={(kind) => openTool(lease, kind)} onDetails={() => setDetails(lease)} onPaid={() => setPaying(lease)} onReportPay={reportPay(lease)}
       onStep={(name, value) => step.mutate({ id: lease.id, step: name, done: value })} onQb={(value) => qb.mutate({ id: lease.id, done: value })} onRetry={() => retry.mutate({ id: lease.id })} />)}</ul>
 
     {adding && <SignedSheet communities={communities} onClose={() => setAdding(false)} onSaved={refresh} />}

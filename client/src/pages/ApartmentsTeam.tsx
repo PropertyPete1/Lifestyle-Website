@@ -9,12 +9,15 @@ import { Sheet } from "@/components/apartments/Sheet";
 import { ClientPicker, type PickedClient } from "@/components/apartments/ClientPicker";
 import { LeasingTools, type LeasingStart } from "@/components/apartments/LeasingTools";
 import { LeadForms } from "@/components/apartments/LeadForms";
+import { Books } from "@/components/apartments/Books";
 import { Leases } from "@/components/apartments/Leases";
+import { ReportPaySheet, type ReportPayStart } from "@/components/apartments/ReportPay";
 import { OfficeDashboard, OfficeGrid, PickTray } from "@/components/apartments/Office";
 import { GRID_DEFAULT_SORT, LIST_MAX_PICKS, OFFICE_NAME, pickAllShown, sortGrid, type GridSort } from "@shared/apartmentsOffice";
 import { embedSnippet } from "@shared/apartmentsForms";
 import { trpc } from "@/lib/trpc";
 import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, commissionLabel, estimateCommission, matchesFilters, payIsStale, type ApartmentFilters, type ApartmentMarket, type LocatorApartment } from "@shared/apartments";
+import { dayLabel } from "@shared/apartmentsPayReport";
 import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
 
 /**
@@ -25,7 +28,8 @@ import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondCh
 
 /** Rows shown before "Show more". */
 const PAGE = 50;
-const TABS = ["Communities", "Tools", "Leases", "Lists", "Leads", "Forms", "Load pay"] as const;
+/* "Books" (every agent's invoices) is shown to the broker and team leads only; the server refuses anyone else. */
+const TABS = ["Communities", "Tools", "Leases", "Books", "Lists", "Leads", "Forms", "Load pay"] as const;
 type Tab = (typeof TABS)[number];
 const selectClass = "min-h-12 w-full rounded-xl border border-input bg-card px-3 text-base text-foreground";
 const money = (n: number) => `$${n.toLocaleString("en-US")}`;
@@ -97,13 +101,17 @@ function CommunityCard({ apartment, picked, onPick, onEditPay, onEdit, onGuestCa
   </article>;
 }
 
-function PaySheet({ apartment, onClose, onSaved }: { apartment: LocatorApartment; onClose: () => void; onSaved: () => void }) {
+function PaySheet({ apartment, onClose, onSaved, onReport }: { apartment: LocatorApartment; onClose: () => void; onSaved: () => void; onReport: () => void }) {
   const pay = apartment.commission;
   const [form, setForm] = useState({ percent: pay.percent?.toString() ?? "", escort: pay.escortPercent?.toString() ?? "", flat: pay.flat?.toString() ?? "", bonus: pay.bonus?.toString() ?? "", basis: pay.basis, notes: pay.notes ?? "", confirmed: pay.confirmed });
   const history = trpc.apartments.locator.history.useQuery({ handle: apartment.handle }, { staleTime: 10_000 });
   const save = trpc.apartments.locator.setCommission.useMutation({ onSuccess: () => { toast.success("Pay saved"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "That didn't save.") });
   const number = (value: string) => { const n = Number(value.replace(/[^0-9]/g, "")); return value.trim() && n > 0 ? n : null; };
   return <Sheet title={`Pay: ${apartment.named.name}`} onClose={onClose}>
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gold/60 bg-card px-3 py-2 text-sm text-foreground">
+      <span className="min-w-0">Did they pay or quote something else?</span>
+      <Button type="button" variant="outline" className="min-h-10 shrink-0" onClick={onReport} data-report-pay-open="true">Report this pay</Button>
+    </div>
     <form className="space-y-3" onSubmit={(event) => {
       event.preventDefault();
       const percent = number(form.percent);
@@ -128,7 +136,7 @@ function PaySheet({ apartment, onClose, onSaved }: { apartment: LocatorApartment
     {(history.data?.length ?? 0) > 0 && <div className="mt-5">
       <h3 className="text-[11px] uppercase tracking-widest text-muted-foreground">History</h3>
       <ul className="mt-2 divide-y divide-border rounded-xl border border-border text-sm">
-        {history.data!.map((entry, index) => <li key={index} className="flex flex-wrap justify-between gap-x-3 px-3 py-2"><span className="font-medium text-foreground">{commissionLabel(entry)}</span><span className="text-muted-foreground">{shortDate(entry.at)} · {entry.setByName ?? "Unknown"}{entry.via !== "edit" ? ` · ${entry.via}` : ""}</span></li>)}
+        {history.data!.map((entry, index) => <li key={index} className="flex flex-wrap justify-between gap-x-3 px-3 py-2"><span className="font-medium text-foreground">{commissionLabel(entry)}</span><span className="text-muted-foreground">{shortDate(entry.at)} · {entry.setByName ?? "Unknown"}{entry.via === "report" ? ` · reported${entry.asOf ? `, as of ${dayLabel(entry.asOf, false)}` : ""}${entry.applied ? "" : " (kept here only: newer pay was on file)"}` : entry.via !== "edit" ? ` · ${entry.via}` : ""}</span>{entry.via === "report" && entry.notes ? <span className="w-full text-xs text-muted-foreground">{entry.notes}</span> : null}</li>)}
       </ul>
     </div>}
   </Sheet>;
@@ -312,6 +320,7 @@ export default function ApartmentsTeam() {
   const [search, setSearch] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
   const [payFor, setPayFor] = useState<string | null>(null);
+  const [reporting, setReporting] = useState<ReportPayStart | null>(null);
   const [editing, setEditing] = useState<CommunityForm | null>(null);
   const [sending, setSending] = useState(false);
   const [toolStart, setToolStart] = useState<LeasingStart | null>(null);
@@ -358,7 +367,7 @@ export default function ApartmentsTeam() {
     <section className="mx-auto max-w-[1600px] px-4 pt-5 sm:px-6">
       <p className="text-sm text-muted-foreground">Hi {me.data.firstName}. {me.data.teamLead ? "Team lead: you see everyone's lists and leads." : "Put your link on your socials. Whoever inquires through it is your lead."} <Link href="/apartments" className="text-gold underline">What renters see</Link></p>
       <div className="mt-4 flex gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1" role="tablist">
-        {TABS.map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => { setTab(name); if (name === "Tools") setToolsOpened(true); }} className={`min-h-11 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium ${tab === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name}</button>)}
+        {TABS.filter((name) => name !== "Books" || me.data.books).map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => { setTab(name); if (name === "Tools") setToolsOpened(true); }} className={`min-h-11 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium ${tab === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name}</button>)}
       </div>
 
       {tab === "Communities" && <>
@@ -382,7 +391,8 @@ export default function ApartmentsTeam() {
         {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8" onClick={() => setShown((current) => current + PAGE)}>Show more ({(matches.length - shown).toLocaleString("en-US")} left)</Button></div>}
       </>}
       {toolsOpened && <div hidden={tab !== "Tools"}><LeasingTools me={{ name: me.data.name, email: me.data.email, phoneE164: me.data.phoneE164 }} communities={all} start={toolStart} onStarted={() => setToolStart(null)} /></div>}
-      {tab === "Leases" && <Leases communities={all} broker={me.data.broker} onTool={(start) => { setToolStart(start); setToolsOpened(true); setTab("Tools"); }} />}
+      {tab === "Leases" && <Leases communities={all} broker={me.data.broker} onTool={(start) => { setToolStart(start); setToolsOpened(true); setTab("Tools"); }} onReportPay={setReporting} />}
+      {tab === "Books" && me.data.books && <Books />}
       {tab === "Lists" && <Lists />}
       {tab === "Leads" && <Leads />}
       {tab === "Forms" && <LeadForms />}
@@ -391,7 +401,8 @@ export default function ApartmentsTeam() {
 
     {picked.length > 0 && tab === "Communities" && <PickTray picks={pickedApartments} onRemove={togglePick} onClear={() => setPicked([])} onSend={() => setSending(true)} />}
 
-    {payApartment && <PaySheet apartment={payApartment} onClose={() => setPayFor(null)} onSaved={refresh} />}
+    {payApartment && <PaySheet apartment={payApartment} onClose={() => setPayFor(null)} onSaved={refresh} onReport={() => { setReporting({ handle: payApartment.handle, name: payApartment.named.name, apartment: payApartment }); setPayFor(null); }} />}
+    {reporting && <ReportPaySheet start={reporting} onClose={() => setReporting(null)} onSaved={() => { refresh(); void utils.apartments.locator.history.invalidate(); }} />}
     {editing && <CommunitySheet initial={editing} onClose={() => setEditing(null)} onSaved={refresh} />}
     {sending && <SendListSheet picks={pickedApartments} firstName={me.data.firstName} onClose={() => { setSending(false); }} onSent={() => { setPicked([]); void utils.apartments.locator.lists.invalidate(); }} />}
   </main>;

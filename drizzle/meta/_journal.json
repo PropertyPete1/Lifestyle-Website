@@ -239,6 +239,13 @@
       "when": 1798149513779,
       "tag": "0033_apartment_subscriber_signin",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "5",
+      "when": 1798150927397,
+      "tag": "0034_apartment_subscriber_billing_event",
+      "breakpoints": true
     }
   ]
 }

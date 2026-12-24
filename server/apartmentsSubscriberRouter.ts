@@ -18,6 +18,8 @@ import {
   type SubscriberStore,
 } from "./apartmentsSubscribers";
 import { connectSubscriberCrm, disconnectSubscriberCrm, liveCrmDeps, searchSubscriberClients } from "./apartmentsSubscriberCrm";
+import { loadBillingKeys, openBillingPortal, openCheckout, paymentsOpen } from "./apartmentsBillingDoor";
+import { billingSettingsStore } from "./apartmentsRoutes";
 import { getDb } from "./db";
 import { checkTwilioVerify, sendTwilioVerify } from "./dealsVerification";
 import { dealsPublicHeaders, ensureDealsCookies, isTeamPhone, logDealEvent, rateLimitCount, realClientIp, reserveVerificationAttempt } from "./dealsService";
@@ -75,6 +77,8 @@ function liveDeps(store: SubscriberStore): SubscriberDeps {
   };
 }
 
+/** The site's own address, never taken from the request, so a payment page can only ever send people back here. */
+const siteOrigin = () => (process.env.DEALS_SITE_ORIGIN?.trim() || "https://lifestyledesignrealty.com").replace(/\/+$/, "");
 const cookieOptions = (maxAgeMs: number) => ({ httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/", maxAge: maxAgeMs });
 const sessionToken = (req: Request): string | null => parseCookie(req.headers.cookie || "")[SUBSCRIBER_COOKIE] ?? null;
 
@@ -110,7 +114,22 @@ export const apartmentsSubscriberRouter = router({
   me: publicProcedure.query(async ({ ctx }) => {
     dealsPublicHeaders(ctx.res);
     const row = await subscriberFromRequest(ctx.req);
-    return row ? { signedIn: true as const, account: presentSubscriber(row) } : { signedIn: false as const, account: null };
+    if (!row) return { signedIn: false as const, account: null, paymentsOpen: false, hasBilling: false };
+    return { signedIn: true as const, account: presentSubscriber(row), paymentsOpen: paymentsOpen(await loadBillingKeys(billingSettingsStore)), hasBilling: Boolean(row.billingCustomerId) };
+  }),
+
+  /** "Start my free trial" / "Subscribe": opens the payment company's own checkout page. The card is typed there, never here. */
+  startCheckout: publicProcedure.mutation(async ({ ctx }) => {
+    const { row } = await requireSubscriber(ctx.req, ctx.res);
+    const result = await openCheckout(await loadBillingKeys(billingSettingsStore), { subscriberId: row.id, email: row.email, customerId: row.billingCustomerId, trial: row.trialStartedAt === null, origin: siteOrigin() });
+    return result.ok ? { ok: true as const, url: result.url } : { ok: false as const, message: result.message };
+  }),
+
+  /** Change the card or cancel, on the payment company's own page. */
+  billingPortal: publicProcedure.mutation(async ({ ctx }) => {
+    const { row } = await requireSubscriber(ctx.req, ctx.res);
+    const result = await openBillingPortal(await loadBillingKeys(billingSettingsStore), { customerId: row.billingCustomerId, origin: siteOrigin() });
+    return result.ok ? { ok: true as const, url: result.url } : { ok: false as const, message: result.message };
   }),
 
   /** Step one of sign-up and of sign-in: text a code. */

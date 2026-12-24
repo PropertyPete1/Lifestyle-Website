@@ -170,9 +170,21 @@ function MyCrm({ account, onChanged }: { account: NonNullable<Account>; onChange
   </section>;
 }
 
-function AccountHome({ account, refresh }: { account: NonNullable<Account>; refresh: () => void }) {
+function AccountHome({ account, paymentsOpen, hasBilling, refresh }: { account: NonNullable<Account>; paymentsOpen: boolean; hasBilling: boolean; refresh: () => void }) {
   const signOut = trpc.apartments.subscriber.signOut.useMutation({ onSuccess: refresh });
+  const [problem, setProblem] = useState<string | null>(null);
+  const go = { onSuccess: (result: { ok: true; url: string } | { ok: false; message: string }) => { if (result.ok) window.location.assign(result.url); else setProblem(result.message); }, onError: () => setProblem("That did not go through. Check your connection and try again.") };
+  const checkout = trpc.apartments.subscriber.startCheckout.useMutation(go);
+  const portal = trpc.apartments.subscriber.billingPortal.useMutation(go);
   const { access } = account;
+  // Back from the payment page: the payment company tells the site a moment later, so look again a few times.
+  const justPaid = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("paid") === "1";
+  useEffect(() => {
+    if (!justPaid || access.open) return;
+    const timers = [2000, 5000, 10000, 20000].map((ms) => window.setTimeout(refresh, ms));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [justPaid, access.open]);
   return <Shell wide>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0">
@@ -184,12 +196,15 @@ function AccountHome({ account, refresh }: { account: NonNullable<Account>; refr
 
     <section className={`mt-6 rounded-2xl border p-5 ${access.open ? "border-gold/50 bg-gold/5" : "border-border bg-card"}`} data-subscription={access.reason}>
       <p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Subscription</p>
-      <p className="mt-1 text-lg font-semibold text-foreground">{access.line}</p>
-      {!access.open && <>
+      <p className="mt-1 text-lg font-semibold text-foreground">{justPaid && !access.open ? "Thank you. Setting up your office…" : access.line}</p>
+      {!access.open && !justPaid && <>
         <p className="mt-2 text-sm text-muted-foreground">{account.trialAvailable ? `${account.plan.trialDays} days free, then ${account.plan.priceLabel} a ${account.plan.every}. Your card is taken at the start and not charged until the trial ends. Cancel any time.` : `${account.plan.priceLabel} a ${account.plan.every}. Cancel any time.`}</p>
-        <Button type="button" disabled className="mt-4 min-h-12 bg-gold px-8 text-base font-semibold text-primary-foreground" data-subscribe="soon">{account.trialAvailable ? "Start my free trial" : "Subscribe"}</Button>
-        <p className="mt-2 text-xs text-muted-foreground">Payments are not open yet. Fill in your brokerage below so you are ready the day they are.</p>
+        <Button type="button" disabled={!paymentsOpen || checkout.isPending} onClick={() => { setProblem(null); checkout.mutate(); }} className="mt-4 min-h-12 bg-gold px-8 text-base font-semibold text-primary-foreground hover:bg-gold/90" data-subscribe={paymentsOpen ? "open" : "soon"}>{checkout.isPending ? "Opening…" : account.trialAvailable ? "Start my free trial" : "Subscribe"}</Button>
+        {paymentsOpen ? <p className="mt-2 text-xs text-muted-foreground">You type your card on our payment company's secure page, not here.</p>
+          : <p className="mt-2 text-xs text-muted-foreground">Payments are not open yet. Fill in your brokerage below so you are ready the day they are.</p>}
       </>}
+      {hasBilling && <button type="button" className="mt-3 block min-h-11 text-sm text-gold underline" disabled={portal.isPending} onClick={() => { setProblem(null); portal.mutate(); }} data-billing-portal="true">{portal.isPending ? "Opening…" : "Change my card or cancel"}</button>}
+      {problem && <div className="mt-3"><Problems lines={[problem]} /></div>}
     </section>
 
     <MyBrokerage account={account} onSaved={refresh} />
@@ -202,6 +217,6 @@ export default function ApartmentsAgents() {
   const me = trpc.apartments.subscriber.me.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
   const refresh = () => { void utils.apartments.subscriber.me.invalidate(); };
   if (me.isLoading) return <Shell><p className="text-sm text-muted-foreground">Loading…</p></Shell>;
-  if (me.data?.signedIn && me.data.account) return <AccountHome account={me.data.account} refresh={refresh} />;
+  if (me.data?.signedIn && me.data.account) return <AccountHome account={me.data.account} paymentsOpen={me.data.paymentsOpen} hasBilling={me.data.hasBilling} refresh={refresh} />;
   return <Door onIn={refresh} />;
 }

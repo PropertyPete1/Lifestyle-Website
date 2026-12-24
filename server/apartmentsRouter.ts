@@ -40,7 +40,8 @@ import { ENV } from "./_core/env";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { commitBulkCommissions, planBulk } from "./apartmentsBulk";
 import { changeLease, leaseFromDoc, leasesToRetry, liveLeaseFubApi, openLease, syncLease, type LeaseDeps, type LeaseStore } from "./apartmentsLeases";
-import { newImportKey } from "./apartmentsRoutes";
+import { billingKeyStatus, loadBillingKeys, saveBillingKeys } from "./apartmentsBillingDoor";
+import { billingSettingsStore, newImportKey } from "./apartmentsRoutes";
 import { apartmentsSubscriberRouter } from "./apartmentsSubscriberRouter";
 import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
@@ -978,6 +979,13 @@ export const apartmentsRouter = router({
       const db = await requireDb();
       const leads = await db.select().from(apartmentTeamLeads).orderBy(asc(apartmentTeamLeads.name));
       return { reveal: await revealMode(), teamLeads: leads.map((lead) => ({ id: lead.id, name: lead.name, email: lead.email, phoneE164: lead.phoneE164, fubUserId: lead.fubUserId, active: lead.active })) };
+    }),
+    /** The two payment keys: whether each is saved and how it ends. Never a key. */
+    billingKeys: adminProcedure.query(async () => billingKeyStatus(await loadBillingKeys(billingSettingsStore))),
+    /** Peter pastes his own keys here. They are sealed before they are saved and are never sent back. */
+    saveBillingKeys: adminProcedure.input(z.object({ secretKey: z.string().max(400).nullish(), webhookSecret: z.string().max(400).nullish() })).mutation(async ({ input }) => {
+      const saved = await saveBillingKeys(billingSettingsStore, input);
+      return saved.ok ? { ok: true as const, status: billingKeyStatus(await loadBillingKeys(billingSettingsStore)) } : { ok: false as const, message: saved.message };
     }),
     /** A key for the daily sheet task. The key is returned once and never stored; only its SHA-256 is. */
     createImportKey: adminProcedure.input(z.object({ label: z.string().trim().min(2).max(120) })).mutation(async ({ input }) => {

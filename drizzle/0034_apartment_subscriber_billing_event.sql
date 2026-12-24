@@ -1,0 +1,1 @@
+ALTER TABLE `apartment_subscribers` ADD `billing_event_at` timestamp;

@@ -30,7 +30,7 @@ for (const width of [1440, 1024, 390]) {
     const answers = paths.map((path) => {
       const ok = (data: unknown) => ({ result: { data: superjson.serialize(data) } });
       if (path === "apartments.subscriber.plan") return ok(plan);
-      if (path === "apartments.subscriber.me") return ok(signedIn ? { signedIn: true, account: { ...account(broker), crm } } : { signedIn: false, account: null });
+      if (path === "apartments.subscriber.me") return ok(signedIn ? { signedIn: true, account: { ...account(broker), crm }, paymentsOpen: width !== 1024, hasBilling: width === 1440 } : { signedIn: false, account: null, paymentsOpen: false, hasBilling: false });
       if (path === "apartments.subscriber.sendCode") return ok(body?.includes("no license") ? { ok: false, message: "x", problems: ["Add your Texas license number (digits only)."], goTo: null } : { ok: true, displayPhone: "(512) 555-0142" });
       if (path === "apartments.subscriber.checkCode") { signedIn = true; return ok({ ok: true, created: true, account: { ...account(broker), crm } }); }
       if (path === "apartments.subscriber.saveBrokerage") { broker = { brokerageName: "Hill Country Homes & Very Long Brokerage Name Realty Group of Central Texas", brokerageLicense: "9001234", brokerName: "Dana Cole", brokerPhone: "512-555-0100", brokerEmail: "dana@hillcountryhomes.example", addressLine: "100 Main St, Suite 4", cityLine: "Austin, TX 78701" }; return ok({ ok: true, broker, brokerProblems: [] }); }

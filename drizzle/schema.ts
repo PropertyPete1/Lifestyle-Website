@@ -1099,6 +1099,8 @@ export const apartmentSubscribers = mysqlTable(
     termsAgreedAt: timestamp("terms_agreed_at"),
     /** Set once, the first time a free trial starts: one trial per person. */
     trialStartedAt: timestamp("trial_started_at"),
+    /** When the newest payment message applied to this row was made, so an older one arriving late changes nothing. */
+    billingEventAt: timestamp("billing_event_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },

@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from "crypto";
 import express, { type Express, type Request, type RequestHandler, type Response } from "express";
 import { and, eq, isNull } from "drizzle-orm";
-import { apartmentCommunities, apartmentImportKeys, apartmentPhotos } from "../drizzle/schema";
+import { apartmentCommunities, apartmentImportKeys, apartmentPhotos, apartmentSubscribers } from "../drizzle/schema";
 import { APARTMENT_MARKETS, type ApartmentMarket } from "../shared/apartments";
 import { commitBulkCommissions } from "./apartmentsBulk";
 import { shownToRenters } from "./apartmentsService";
-import { getDb } from "./db";
+import { BILLING_WEBHOOK_PATH, billingWebhookHandler, loadBillingKeys, registerBillingBodyLimit, type BillingRowStore } from "./apartmentsBillingDoor";
+import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { storageGet } from "./storage";
 
 /**
@@ -148,6 +149,21 @@ async function photoHandler(req: Request, res: Response) {
 /** Mount the body reader before the app-wide JSON parser, the routes after it. */
 export function registerApartmentsBodyLimit(app: Express) {
   app.use(COMMISSIONS_IMPORT_PATH, commissionsImportBodyLimit());
+  registerBillingBodyLimit(app);
+}
+
+/** Where the two payment keys are kept: the site's settings, sealed. */
+export const billingSettingsStore = { get: (keys: string[]) => getSiteSettings(keys), set: (key: string, value: string) => setSiteSetting(key, value) };
+
+/** What the payment door needs: the signing secret and the subscribers' rows. Null while the database is away. */
+async function billingDoorDeps(): Promise<{ webhookSecret: string | null; rows: BillingRowStore } | null> {
+  const db = await getDb();
+  if (!db) return null;
+  const one = async (where: ReturnType<typeof eq>) => (await db.select().from(apartmentSubscribers).where(where).limit(1))[0] ?? null;
+  return {
+    webhookSecret: (await loadBillingKeys(billingSettingsStore)).webhookSecret,
+    rows: { byId: (id) => one(eq(apartmentSubscribers.id, id)), byCustomer: (customerId) => one(eq(apartmentSubscribers.billingCustomerId, customerId)), update: async (id, change) => { await db.update(apartmentSubscribers).set(change).where(eq(apartmentSubscribers.id, id)); } },
+  };
 }
 
 /**
@@ -170,5 +186,6 @@ async function locatorLinkHandler(req: Request, res: Response) {
 export function registerApartmentsRoutes(app: Express) {
   app.get("/apartments/u/:slug", locatorLinkHandler);
   app.post(COMMISSIONS_IMPORT_PATH, commissionsImportHandler);
+  app.post(BILLING_WEBHOOK_PATH, billingWebhookHandler(billingDoorDeps));
   app.get("/api/apartments/photo/:id", photoHandler);
 }

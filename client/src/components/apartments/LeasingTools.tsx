@@ -296,7 +296,7 @@ export function LeasingTools({ me, communities, start, onStarted }: { me: Me; co
   </div>;
 
   if (!kind) return <div className="mt-4" data-leasing-tools="picker">
-    {subscriber && <p className="mb-3 text-sm text-muted-foreground" data-leasing-subscriber-note="true">Your guest card prints {guestCard?.registeredBy}. The lease confirmation and the invoices are coming to your office next.</p>}
+    {subscriber && <p className="mb-3 text-sm text-muted-foreground" data-leasing-subscriber-note="true">Your guest card prints {guestCard?.registeredBy}. The lease confirmation and the invoices are not in your office yet; track each lease on the Leases tab.</p>}
     <div className="grid gap-3 sm:grid-cols-2">{kinds.map((entry) => { const Icon = KIND_ICONS[entry]; return <button key={entry} type="button" onClick={() => startNew(entry)} className="flex min-h-20 items-start gap-3 rounded-2xl border border-border bg-card p-4 text-left hover:border-gold" data-leasing-kind={entry}>
       <Icon className="mt-0.5 h-6 w-6 shrink-0 text-gold" /><span><span className="block font-serif text-lg font-semibold text-foreground">{LEASING_KIND_LABELS[entry]}</span><span className="mt-0.5 block text-sm text-muted-foreground">{LEASING_KIND_HELP[entry]}</span></span>
     </button>; })}</div>

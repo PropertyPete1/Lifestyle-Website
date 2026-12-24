@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { ApartmentClientList, ApartmentCommunity, ApartmentInquiry, ApartmentLeadForm, ApartmentLeasingDoc, ApartmentSubscriber } from "../drizzle/schema";
+import type { ApartmentClientList, ApartmentCommunity, ApartmentInquiry, ApartmentLeadForm, ApartmentLease, ApartmentLeasingDoc, ApartmentSubscriber } from "../drizzle/schema";
 import { sealCrmKey } from "./apartmentsSecrets";
 import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLeads";
 import {
-  OFFICE_MAX_FORMS, OfficeError, SUBSCRIBER_TEAM_ID, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLists, officeMe, ownPayHistory, revokeOfficeList,
-  saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, subscriberConsentText, subscriberListMessage, subscriberOwner, teamPayOn, type OfficeDeps, type OfficeStore, type OwnPay,
+  OFFICE_MAX_FORMS, OfficeError, SUBSCRIBER_TEAM_ID, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, ownPayHistory, revokeOfficeList,
+  saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, subscriberConsentText, subscriberListMessage, subscriberOwner, teamPayOn, type OfficeDeps, type OfficeStore, type OwnPay,
 } from "./apartmentsSubscriberOffice";
 
 /* Made-up agents, clients, communities and keys only. Nothing leaves the test. */
@@ -45,6 +45,7 @@ function world(options: { teamPay?: boolean } = {}) {
   const leads: ApartmentInquiry[] = [];
   const forms: ApartmentLeadForm[] = [];
   const docs: ApartmentLeasingDoc[] = [];
+  const leases: ApartmentLease[] = [];
   let nextId = 100;
   let tokens = 0;
   const store: OfficeStore = {
@@ -68,13 +69,21 @@ function world(options: { teamPay?: boolean } = {}) {
     doc: async (id) => docs.find((row) => row.id === id) ?? null,
     insertDoc: async (values) => { const id = nextId++; docs.push({ sentTo: null, sentAt: null, ...values, id, createdAt: NOW }); return id; },
     updateDoc: async (id, change) => { Object.assign(docs.find((row) => row.id === id)!, change); },
+    leases: async () => leases,
+    lease: async (id) => leases.find((row) => row.id === id) ?? null,
+    insertLease: async (values) => {
+      const id = nextId++;
+      leases.push({ ...values, id, signedAt: NOW, confirmationSentAt: null, invoiceSentAt: null, invoiceNumber: null, paidAt: null, paidCents: null, enteredInQbAt: null, enteredInQbByName: null, fubDealId: null, fubStage: null, fubStatus: "pending", fubError: null, fubAttempts: 0, fubSyncedAt: null, createdAt: NOW, updatedAt: NOW });
+      return id;
+    },
+    updateLease: async (id, change) => { Object.assign(leases.find((row) => row.id === id)!, change); },
   };
   const deps: OfficeDeps = { store, teamPay: async () => options.teamPay ?? false, now: () => NOW, newToken: () => (++tokens).toString(16).padStart(48, "a") };
   const lead = (id: number, subscriberId: number | null, name: string): ApartmentInquiry => ({
     id, communityId: 1, floorplanId: null, locatorTeamId: subscriberId === null ? 7 : null, subscriberId, leadFormId: null, clientListId: null, name, phoneE164: "+15125550188", email: null, moveInDate: null, budget: null, beds: null, areas: null,
     message: null, answers: null, consentText: null, sourceCode: null, fubStatus: "synced", fubPersonId: null, fubAttempts: 1, fubError: null, createdAt: NOW,
   });
-  return { deps, store, communities, pay, lists, leads, forms, docs, lead };
+  return { deps, store, communities, pay, lists, leads, forms, docs, leases, lead };
 }
 
 const jo = subscriber(1);
@@ -97,11 +106,12 @@ describe("a shut office", () => {
         () => officeMe(shut, NOW), () => officeCatalog(w.deps, shut), () => saveOwnPay(w.deps, shut, { handle: H(1), percent: 50, escortPercent: null, flat: null, bonus: null, basis: "unknown", notes: null, confirmed: false }),
         () => ownPayHistory(w.deps, shut, H(1)), () => createOfficeList(w.deps, shut, { clientName: "Ana Client", picks: [H(1)] }), () => officeLists(w.deps, shut), () => revokeOfficeList(w.deps, shut, 1), () => officeDashboard(w.deps, shut),
         () => officeLeads(w.deps, shut), () => officeForms(w.deps, shut), () => saveOfficeForm(w.deps, shut, { title: "My form", fields: [] }), () => setOfficeFormActive(w.deps, shut, { id: 1, active: false }), () => officeDocs(w.deps, shut),
-        () => saveOfficeDoc(w.deps, shut, { kind: "guest_card", payload: guestCard() }),
+        () => saveOfficeDoc(w.deps, shut, { kind: "guest_card", payload: guestCard() }), () => officeLeases(w.deps, shut), () => signOfficeLease(w.deps, shut, { clientName: "Ana Client", clientPhone: "512-555-0199", communityName: "Community A" }),
+        () => updateOfficeLease(w.deps, shut, { id: 1 }), () => stepOfficeLease(w.deps, shut, { id: 1, step: "paid", done: true }),
       ];
       for (const attempt of tries) expect(await refusal(attempt)).toBe("closed");
     }
-    expect([w.pay.length, w.lists.length, w.forms.length, w.docs.length]).toEqual([0, 0, 0, 0]);
+    expect([w.pay.length, w.lists.length, w.forms.length, w.docs.length, w.leases.length]).toEqual([0, 0, 0, 0, 0]);
   });
 
   it("stays open through a trial, the paid-for days after a cancel and the grace days", async () => {
@@ -264,6 +274,43 @@ describe("documents", () => {
   });
 });
 
+describe("leases", () => {
+  it("tracks a lease from signed to paid in their office, with no Follow Up Boss deal behind it", async () => {
+    const w = world();
+    const signed = await signOfficeLease(w.deps, jo, { clientName: "Ana Client", clientPhone: "512-555-0199", communityHandle: H(1), communityName: "Community A" });
+    expect(signed).toMatchObject({ stage: "approved", communityHandle: H(1), mine: true, locatorName: null, followUpBoss: { inStep: true, stageName: null, problem: null } });
+    expect(w.leases[0]).toMatchObject({ subscriberId: 1, locatorTeamId: SUBSCRIBER_TEAM_ID, communityId: 1, fubStatus: "pending", fubAttempts: 0, fubDealId: null });
+    expect((await stepOfficeLease(w.deps, jo, { id: signed.id, step: "confirmation_sent", done: true })).stage).toBe("moved_in");
+    expect((await updateOfficeLease(w.deps, jo, { id: signed.id, unit: "214B", moveInDate: "2027-01-15", rent: "1,800", commission: "1350.50" }))).toMatchObject({ stage: "ready_to_invoice", rentCents: 180000, commissionCents: 135050 });
+    expect((await stepOfficeLease(w.deps, jo, { id: signed.id, step: "invoice_sent", done: true })).stage).toBe("invoice_out");
+    expect(await stepOfficeLease(w.deps, jo, { id: signed.id, step: "paid", done: true })).toMatchObject({ stage: "paid", paidCents: 135050 });
+    // One step back when it was tapped by mistake.
+    expect(await stepOfficeLease(w.deps, jo, { id: signed.id, step: "paid", done: false })).toMatchObject({ stage: "invoice_out", paidCents: null });
+    // Nothing ever marks it as in the brokerage's QuickBooks or touches a deal.
+    expect(w.leases[0]).toMatchObject({ enteredInQbAt: null, fubDealId: null, fubStage: null, fubAttempts: 0 });
+  });
+
+  it("are theirs alone: not another subscriber's, not the team's", async () => {
+    const w = world();
+    const mine = await signOfficeLease(w.deps, jo, { clientName: "Ana Client", clientEmail: "ANA@example.com", communityName: "Somewhere Else" });
+    expect(w.leases[0]).toMatchObject({ clientEmail: "ana@example.com", communityId: null });
+    w.leases.push({ ...w.leases[0], id: 903, subscriberId: null, locatorTeamId: 7, clientName: "Team Client" });
+    expect((await officeLeases(w.deps, jo)).map((lease) => lease.clientName)).toEqual(["Ana Client"]);
+    expect(await officeLeases(w.deps, sam)).toEqual([]);
+    for (const id of [mine.id, 903]) {
+      expect(await refusal(() => updateOfficeLease(w.deps, sam, { id, rent: "1" }))).toBe("not_found");
+      expect(await refusal(() => stepOfficeLease(w.deps, sam, { id, step: "paid", done: true }))).toBe("not_found");
+    }
+    expect(await refusal(() => stepOfficeLease(w.deps, jo, { id: 903, step: "paid", done: true }))).toBe("not_found");
+    expect(w.leases.map((lease) => [lease.paidAt, lease.rentCents])).toEqual([[null, null], [null, null]]);
+    expect(await refusal(() => signOfficeLease(w.deps, jo, { clientName: "No Contact", communityName: "Community A" }))).toBe("bad_request");
+    // A move-in day coming up shows on their own dashboard only.
+    await updateOfficeLease(w.deps, jo, { id: mine.id, moveInDate: "2026-12-30" });
+    expect((await officeDashboard(w.deps, jo)).moves).toBe(1);
+    expect((await officeDashboard(w.deps, sam)).moves).toBe(0);
+  });
+});
+
 describe("their leads go into their own Follow Up Boss", () => {
   const connected = subscriber(1, { crmKind: "follow_up_boss", crmKeyCipher: sealCrmKey(KEY, SECRET), crmKeyLast4: "wxyz" });
   const lead = { name: "Ana Maria Client", phone: "+15125550199", email: "ana@example.com", note: "Community A, San Antonio" };
@@ -336,13 +383,13 @@ describe("the two sides stay apart in the code", () => {
   });
 
   it("the office routes never go through the team's door, its Follow Up Boss key or its pay", () => {
-    for (const word of ["requireLocator", "isLiveDealSession", "searchFubPeople(", "sendToFub", "sendFubNote", "FUB_API_KEY", "toLocatorApartment", "apartmentCommissionHistory", "apartmentLeases", "apartmentTeamLeads", "commitBulkCommissions"]) expect(officeRoutes).not.toContain(word);
+    for (const word of ["requireLocator", "isLiveDealSession", "searchFubPeople(", "sendToFub", "sendFubNote", "FUB_API_KEY", "toLocatorApartment", "apartmentCommissionHistory", "apartmentTeamLeads", "commitBulkCommissions", "liveLeaseFubApi", "syncLease", "openLease", "changeLease", "leaseFromDoc", "enteredInQb"]) expect(officeRoutes).not.toContain(word);
     expect(leadsSource).not.toContain("process.env");
     for (const word of ["sendToFub", "sendFubNote("]) expect(leadsSource).not.toContain(word);
     // Every office route starts by finding the signed-in subscriber.
     const routes = officeRoutes.slice(officeRoutes.indexOf("export const apartmentsOfficeRouter"));
     expect(count(routes, /publicProcedure/g)).toBe(count(routes, /await office\(ctx\.req, ctx\.res\)/g));
-    expect(count(routes, /publicProcedure/g)).toBeGreaterThan(12);
+    expect(count(routes, /publicProcedure/g)).toBeGreaterThan(16);
   });
 
   it("a renter on an outside agent's list or form is that agent's: never sent into our Follow Up Boss", () => {

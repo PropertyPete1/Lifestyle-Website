@@ -1,6 +1,7 @@
-import type { ApartmentClientList, ApartmentCommunity, ApartmentFloorplan, ApartmentInquiry, ApartmentLeadForm, ApartmentLeasingDoc, ApartmentSubscriberPay } from "../drizzle/schema";
+import type { ApartmentClientList, ApartmentCommunity, ApartmentFloorplan, ApartmentInquiry, ApartmentLeadForm, ApartmentLease, ApartmentLeasingDoc, ApartmentSubscriberPay } from "../drizzle/schema";
 import { matchesFilters, toPublicApartment, type ApartmentCommission, type ApartmentFilters, type LocatorApartment, type PublicApartment, type PublicPhoto } from "../shared/apartments";
 import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, STARTER_FIELDS } from "../shared/apartmentsForms";
+import { LEASE_NEXT_STEP, LEASE_STAGE_LABELS, isIsoDay, leaseMissing, leaseStage, toCents } from "../shared/apartmentsLeaseFlow";
 import { LEASING_PAYLOAD_MAX, leasingSummary, parseLeasingPayload, type LeasingKind, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { officeSummary } from "../shared/apartmentsOffice";
 import { brokerProfileFromRow, brokerProfileProblems, guestCardBrokerage, subscriptionAccess } from "../shared/apartmentsSubscription";
@@ -131,6 +132,8 @@ export function toSubscriberApartment(row: ApartmentCommunity, extras: Extras, p
 export type ListInsert = Pick<ApartmentClientList, "token" | "locatorTeamId" | "subscriberId" | "clientName" | "clientPhoneE164" | "clientEmail" | "fubPersonId" | "note" | "picks">;
 export type FormInsert = Pick<ApartmentLeadForm, "token" | "ownerTeamId" | "subscriberId" | "title" | "intro" | "fields">;
 export type DocInsert = Pick<ApartmentLeasingDoc, "kind" | "locatorTeamId" | "subscriberId" | "communityId" | "clientName" | "clientEmail" | "clientPhone" | "fubPersonId" | "invoiceNumber" | "payload"> & { sentTo?: string | null; sentAt?: Date | null };
+export type LeaseValues = Pick<ApartmentLease, "locatorTeamId" | "subscriberId" | "communityId" | "communityName" | "clientName" | "clientEmail" | "clientPhone" | "fubPersonId" | "unit" | "moveInDate" | "rentCents" | "commissionCents">;
+export type LeaseEdit = Partial<Pick<ApartmentLease, "unit" | "moveInDate" | "rentCents" | "commissionCents" | "confirmationSentAt" | "invoiceSentAt" | "paidAt" | "paidCents">>;
 export type PayValues = Pick<ApartmentSubscriberPay, "commissionPercent" | "commissionEscortPercent" | "commissionFlat" | "commissionBonus" | "commissionBasis" | "commissionNotes" | "confirmedOn">;
 
 /** Every read that takes a subscriber id returns that subscriber's rows and nobody else's. */
@@ -156,6 +159,10 @@ export interface OfficeStore {
   doc(id: number): Promise<ApartmentLeasingDoc | null>;
   insertDoc(values: DocInsert): Promise<number>;
   updateDoc(id: number, change: Partial<DocInsert>): Promise<void>;
+  leases(subscriberId: number): Promise<ApartmentLease[]>;
+  lease(id: number): Promise<ApartmentLease | null>;
+  insertLease(values: LeaseValues): Promise<number>;
+  updateLease(id: number, change: LeaseEdit): Promise<void>;
 }
 
 export type OfficeDeps = { store: OfficeStore; /** The owner's switch, read fresh on each call. */ teamPay: () => Promise<boolean>; now?: () => Date; newToken?: () => string };
@@ -263,13 +270,15 @@ export async function revokeOfficeList(deps: OfficeDeps, sub: SubscriberRow, id:
 export async function officeDashboard(deps: OfficeDeps, sub: SubscriberRow) {
   const now = nowOf(deps);
   mustBeOpen(sub, now);
-  const [lists, leads] = await Promise.all([deps.store.lists(sub.id), deps.store.leads(sub.id)]);
+  const [lists, leads, leases] = await Promise.all([deps.store.lists(sub.id), deps.store.leads(sub.id), deps.store.leases(sub.id)]);
   return {
     scope: "mine" as const,
     ...officeSummary({
       lists: lists.filter((row) => row.subscriberId === sub.id).map((row) => ({ id: row.id, clientName: row.clientName, clientPhoneE164: row.clientPhoneE164, picks: parseHandles(row.picks).length, loved: parseHandles(row.loved).length, openCount: row.openCount, lastLovedAt: row.lastLovedAt, revokedAt: row.revokedAt, createdAt: row.createdAt })),
       leads: leads.filter((row) => row.subscriberId === sub.id).map((row) => ({ id: row.id, name: row.name, phoneE164: row.phoneE164, createdAt: row.createdAt, moveInDate: row.moveInDate })),
-      leases: [], now,
+      // Move-date reminders from their own leases; nothing about pay goes in.
+      leases: leases.filter((row) => row.subscriberId === sub.id).map((row) => ({ id: row.id, clientName: row.clientName, clientPhone: row.clientPhone, communityName: row.communityName, moveInDate: row.moveInDate, confirmationSentAt: row.confirmationSentAt, invoiceSentAt: row.invoiceSentAt, paidAt: row.paidAt })),
+      now,
     }),
   };
 }
@@ -377,4 +386,77 @@ export async function saveOfficeDoc(deps: OfficeDeps, sub: SubscriberRow, input:
   }
   const id = await deps.store.insertDoc({ ...values, locatorTeamId: SUBSCRIBER_TEAM_ID, subscriberId: sub.id });
   return { id, lease: null };
+}
+
+/* ── leases ────────────────────────────────────────────────────────── */
+
+/**
+ * A subscriber's leases are kept on the site only. The team's leases follow a deal in the brokerage's own
+ * Follow Up Boss pipeline; a subscriber's never go there, and nothing here calls Follow Up Boss at all. The
+ * steps and the money board are the same: signed, moved in, ready to invoice, invoice out, paid.
+ */
+export function presentOfficeLease(row: ApartmentLease, communityHandle: string | null = null) {
+  const stage = leaseStage(row);
+  return {
+    id: row.id, clientName: row.clientName, clientPhone: row.clientPhone, clientEmail: row.clientEmail, clientId: row.fubPersonId, communityName: row.communityName, communityHandle, unit: row.unit, moveInDate: row.moveInDate,
+    rentCents: row.rentCents, commissionCents: row.commissionCents, invoiceNumber: row.invoiceNumber, paidCents: row.paidCents,
+    stage, stageLabel: LEASE_STAGE_LABELS[stage], nextStep: LEASE_NEXT_STEP[stage], missing: stage === "moved_in" ? leaseMissing(row) : [],
+    signedAt: row.signedAt.toISOString(), confirmationSentAt: row.confirmationSentAt?.toISOString() ?? null, invoiceSentAt: row.invoiceSentAt?.toISOString() ?? null, paidAt: row.paidAt?.toISOString() ?? null, enteredInQbAt: null as string | null,
+    /** Nothing to keep in step: a subscriber's lease lives here only. */
+    followUpBoss: { inStep: true, stageName: null as string | null, problem: null as string | null },
+    mine: true, locatorName: null as string | null,
+  };
+}
+
+async function ownLease(deps: OfficeDeps, sub: SubscriberRow, id: number): Promise<ApartmentLease> {
+  const row = await deps.store.lease(id);
+  if (!row || row.subscriberId !== sub.id) throw new OfficeError("not_found", "That lease is not one of yours.");
+  return row;
+}
+async function presentAfter(deps: OfficeDeps, sub: SubscriberRow, id: number) {
+  const row = await ownLease(deps, sub, id);
+  const [community] = row.communityId !== null ? await deps.store.communitiesByIds([row.communityId]) : [];
+  return presentOfficeLease(row, community?.handle ?? null);
+}
+
+export async function officeLeases(deps: OfficeDeps, sub: SubscriberRow) {
+  mustBeOpen(sub, nowOf(deps));
+  const rows = (await deps.store.leases(sub.id)).filter((row) => row.subscriberId === sub.id);
+  const ids = Array.from(new Set(rows.map((row) => row.communityId).filter((id): id is number => id !== null)));
+  const handles = ids.length ? await deps.store.communitiesByIds(ids) : [];
+  return rows.map((row) => presentOfficeLease(row, handles.find((entry) => entry.id === row.communityId)?.handle ?? null));
+}
+
+export type LeaseSignedInput = { clientName: string; clientPhone?: string | null; clientEmail?: string | null; fubPersonId?: string | null; communityHandle?: string | null; communityName: string; unit?: string | null; moveInDate?: string | null; rent?: string | number | null; commission?: string | number | null };
+
+/** "Client signed a lease". Saved as theirs; no deal is made anywhere. */
+export async function signOfficeLease(deps: OfficeDeps, sub: SubscriberRow, input: LeaseSignedInput) {
+  mustBeOpen(sub, nowOf(deps));
+  if (!input.fubPersonId && !input.clientPhone && !input.clientEmail) throw new OfficeError("bad_request", "Pick the client from the list, or add their phone or email.");
+  const community = input.communityHandle ? await deps.store.communityByHandle(input.communityHandle) : null;
+  const id = await deps.store.insertLease({
+    locatorTeamId: SUBSCRIBER_TEAM_ID, subscriberId: sub.id, communityId: community && community.status === "live" ? community.id : null, communityName: input.communityName, clientName: input.clientName,
+    clientEmail: input.clientEmail?.toLowerCase() ?? null, clientPhone: input.clientPhone || null, fubPersonId: input.fubPersonId ?? null, unit: input.unit || null, moveInDate: isIsoDay(input.moveInDate) ? input.moveInDate : null,
+    rentCents: toCents(input.rent), commissionCents: toCents(input.commission),
+  });
+  return presentAfter(deps, sub, id);
+}
+
+export async function updateOfficeLease(deps: OfficeDeps, sub: SubscriberRow, input: { id: number; unit?: string | null; moveInDate?: string | null; rent?: string | number | null; commission?: string | number | null }) {
+  mustBeOpen(sub, nowOf(deps));
+  const row = await ownLease(deps, sub, input.id);
+  await deps.store.updateLease(row.id, { unit: input.unit || null, moveInDate: isIsoDay(input.moveInDate) ? input.moveInDate : null, rentCents: toCents(input.rent), commissionCents: toCents(input.commission) });
+  return presentAfter(deps, sub, row.id);
+}
+
+/** One step by hand: the lease confirmation went out (moved in), the invoice went out, or the payment came in. `done: false` takes it back. */
+export async function stepOfficeLease(deps: OfficeDeps, sub: SubscriberRow, input: { id: number; step: "confirmation_sent" | "invoice_sent" | "paid"; done: boolean; paid?: string | number | null }) {
+  const now = nowOf(deps);
+  mustBeOpen(sub, now);
+  const row = await ownLease(deps, sub, input.id);
+  const change: LeaseEdit = input.step === "confirmation_sent" ? { confirmationSentAt: input.done ? row.confirmationSentAt ?? now : null }
+    : input.step === "invoice_sent" ? { invoiceSentAt: input.done ? row.invoiceSentAt ?? now : null }
+    : input.done ? { paidAt: row.paidAt ?? now, paidCents: toCents(input.paid) ?? row.paidCents ?? row.commissionCents } : { paidAt: null, paidCents: null };
+  await deps.store.updateLease(row.id, change);
+  return presentAfter(deps, sub, row.id);
 }

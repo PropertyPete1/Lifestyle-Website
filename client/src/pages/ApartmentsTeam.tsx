@@ -32,8 +32,8 @@ const PAGE = 50;
 /* "Books" (every agent's invoices) is shown to the broker and team leads only; the server refuses anyone else. */
 const TABS = ["Communities", "Tools", "Leases", "Books", "Lists", "Leads", "Forms", "Load pay"] as const;
 type Tab = (typeof TABS)[number];
-/* An outside agent on the subscription gets the screens that are theirs. Leases, Books and Load pay are the team's (the server has no such route for them). */
-const SUBSCRIBER_TABS: readonly Tab[] = ["Communities", "Tools", "Lists", "Leads", "Forms"];
+/* An outside agent on the subscription gets the screens that are theirs. Books and Load pay are the team's (the server has no such route for them). */
+const SUBSCRIBER_TABS: readonly Tab[] = ["Communities", "Tools", "Leases", "Lists", "Leads", "Forms"];
 const selectClass = "min-h-12 w-full rounded-xl border border-input bg-card px-3 text-base text-foreground";
 const money = (n: number) => `$${n.toLocaleString("en-US")}`;
 const shortDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" }) : null);
@@ -410,7 +410,7 @@ export function OfficeScreens() {
         {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8" onClick={() => setShown((current) => current + PAGE)}>Show more ({(matches.length - shown).toLocaleString("en-US")} left)</Button></div>}
       </>}
       {toolsOpened && <div hidden={tab !== "Tools"}><LeasingTools me={{ name: me.data.name, email: me.data.email, phoneE164: me.data.phoneE164 }} communities={all} start={toolStart} onStarted={() => setToolStart(null)} /></div>}
-      {tab === "Leases" && !subscriber && <Leases communities={all} broker={me.data.broker} onTool={(start) => { setToolStart(start); setToolsOpened(true); setTab("Tools"); }} onReportPay={setReporting} />}
+      {tab === "Leases" && <Leases communities={all} broker={me.data.broker} onTool={(start) => { setToolStart(start); setToolsOpened(true); setTab("Tools"); }} onReportPay={setReporting} />}
       {tab === "Books" && me.data.books && <Books />}
       {tab === "Lists" && <Lists />}
       {tab === "Leads" && <Leads />}

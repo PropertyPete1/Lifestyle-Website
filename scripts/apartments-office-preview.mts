@@ -6,9 +6,9 @@
  */
 import { chromium } from "playwright";
 import superjson from "superjson";
-import type { ApartmentClientList, ApartmentCommunity, ApartmentInquiry, ApartmentLeadForm, ApartmentLeasingDoc, ApartmentSubscriber } from "../drizzle/schema";
+import type { ApartmentClientList, ApartmentCommunity, ApartmentInquiry, ApartmentLeadForm, ApartmentLease, ApartmentLeasingDoc, ApartmentSubscriber } from "../drizzle/schema";
 import {
-  OfficeError, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLists, officeMe, ownPayHistory, revokeOfficeList, saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive,
+  OfficeError, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, ownPayHistory, revokeOfficeList, saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease,
   type OfficeDeps, type OfficeStore, type OwnPay,
 } from "../server/apartmentsSubscriberOffice";
 
@@ -40,6 +40,7 @@ function memory() {
   const lists: ApartmentClientList[] = [];
   const forms: ApartmentLeadForm[] = [];
   const docs: ApartmentLeasingDoc[] = [];
+  const leases: ApartmentLease[] = [];
   const leads = [{ id: 1, communityId: 2, floorplanId: null, locatorTeamId: null, subscriberId: 1, leadFormId: null, clientListId: null, name: "Riley Renter", phoneE164: "+12105550123", email: "riley@example.com", moveInDate: null, budget: 1500, beds: "2", areas: "Stone Oak", message: "Looking to move in March with one dog.", answers: null, consentText: null, sourceCode: null, fubStatus: "skipped", fubPersonId: null, fubAttempts: 0, fubError: null, createdAt: NOW }] as ApartmentInquiry[];
   let id = 10;
   const store: OfficeStore = {
@@ -57,6 +58,9 @@ function memory() {
     docs: async () => docs, doc: async (n) => docs.find((row) => row.id === n) ?? null,
     insertDoc: async (values) => { docs.unshift({ sentTo: null, sentAt: null, ...values, id: ++id, createdAt: new Date() }); return id; },
     updateDoc: async (n, change) => { Object.assign(docs.find((row) => row.id === n)!, change); },
+    leases: async () => leases, lease: async (n) => leases.find((row) => row.id === n) ?? null,
+    insertLease: async (values) => { leases.unshift({ ...values, id: ++id, signedAt: new Date(), confirmationSentAt: null, invoiceSentAt: null, invoiceNumber: null, paidAt: null, paidCents: null, enteredInQbAt: null, enteredInQbByName: null, fubDealId: null, fubStage: null, fubStatus: "pending", fubError: null, fubAttempts: 0, fubSyncedAt: null, createdAt: new Date(), updatedAt: new Date() }); return id; },
+    updateLease: async (n, change) => { Object.assign(leases.find((row) => row.id === n)!, change); },
   };
   return store;
 }
@@ -83,6 +87,10 @@ async function serve(page: import("playwright").Page, width: number, who: Apartm
       case "apartments.office.setFormActive": return setOfficeFormActive(deps, who, input);
       case "apartments.office.docs": return officeDocs(deps, who);
       case "apartments.office.saveDoc": return saveOfficeDoc(deps, who, input);
+      case "apartments.office.leases": return officeLeases(deps, who);
+      case "apartments.office.leaseSigned": return signOfficeLease(deps, who, input);
+      case "apartments.office.updateLease": return updateOfficeLease(deps, who, input);
+      case "apartments.office.leaseStep": return stepOfficeLease(deps, who, input);
       default: throw new Error(`no such route for a subscriber: ${path}`);
     }
   };
@@ -135,7 +143,7 @@ for (const width of [1440, 1024, 390]) {
   await page.waitForSelector(width >= 1024 ? "[data-locator-row]" : "[data-locator-card]");
   await shot("home");
   const tabs = await page.locator('[role="tab"]').allInnerTexts();
-  if (tabs.join(",") !== "Communities,Tools,Lists,Leads,Forms") note(width, "tabs", `got ${tabs.join(",")}`);
+  if (tabs.join(",") !== "Communities,Tools,Leases,Lists,Leads,Forms") note(width, "tabs", `got ${tabs.join(",")}`);
   await absent("home", '[data-locator-link="true"]'); await absent("home", '[data-embed-code="true"]'); await absent("home", "[data-office-scope]"); await absent("home", "[data-free-movers]");
   if (/\bEdit\b|Add\b.*community|Load pay|Books|Whole team/.test((await page.locator("section").first().innerText()))) note(width, "home", "a team-only control is showing");
   const home = await text();
@@ -178,6 +186,33 @@ for (const width of [1440, 1024, 390]) {
   await page.getByRole("tab", { name: "Forms" }).click();
   await page.waitForFunction(() => /form/i.test(document.body.innerText));
   await shot("forms");
+
+  // Leases: signed, moved in, details, invoiced, paid. Kept in their office; no Follow Up Boss line, no team-only button.
+  await page.getByRole("tab", { name: "Leases" }).click();
+  await page.waitForSelector('[data-leases-empty="true"]');
+  await page.click('[data-lease-add="true"]');
+  await page.waitForSelector('[data-lease-signed-form="true"]');
+  await page.locator("[id^=lease-client] input, input[id^=lease-client]").first().fill("Ana Client");
+  await page.keyboard.press("Tab");
+  const phone = page.locator('[data-lease-signed-form="true"] input[type=tel]').first();
+  if (await phone.count()) await phone.fill("512-555-0199"); else note(width, "leases", "no phone box on the signed sheet");
+  await page.fill("#lease-community", "Casa Bonita");
+  await page.getByRole("button", { name: "Save the lease" }).click();
+  await page.waitForSelector('[data-lease-stage="approved"]', { timeout: 8000 }).catch(async () => note(width, "leases", `the lease did not save: ${(await text()).slice(-300)}`));
+  await shot("lease-signed");
+  await page.click('[data-lease-step="moved-in"]');
+  await page.waitForSelector('[data-lease-stage="moved_in"]');
+  await page.getByRole("button", { name: "Fill in the details" }).click();
+  await page.locator('input[type=date]').last().fill("2027-01-15");
+  for (const [label, value] of [["rent", "1800"], ["commission", "1350"]] as const) await page.locator(`input[id*=${label}]`).last().fill(value);
+  await page.getByRole("button", { name: /^Save/ }).last().click();
+  await page.waitForSelector('[data-lease-stage="ready_to_invoice"]', { timeout: 8000 }).catch(async () => note(width, "leases", `details did not move it on: ${(await text()).slice(-300)}`));
+  await page.click('[data-lease-step="invoiced"]');
+  await page.waitForSelector('[data-lease-stage="invoice_out"]');
+  await shot("lease-owed");
+  const leasesText = await text();
+  if (/Follow Up Boss|Entered in QB|Report this pay|Whole team|Lease confirmation|Invoice it/.test(leasesText.slice(leasesText.indexOf("Client signed a lease")))) note(width, "leases", "a team-only line or button is on a subscriber's lease");
+  if (!/\$1,350/.test(leasesText)) note(width, "leases", "the money board should show what they are owed");
 
   // Tools: the guest card only, printed for their brokerage.
   await page.getByRole("tab", { name: "Tools" }).click();

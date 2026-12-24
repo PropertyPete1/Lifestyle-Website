@@ -44,12 +44,12 @@ function Track({ stage }: { stage: LeaseStage }) {
 }
 
 function SignedSheet({ communities, onClose, onSaved }: { communities: LocatorApartment[]; onClose: () => void; onSaved: () => void }) {
-  const { api } = useOffice();
+  const { api, subscriber } = useOffice();
   const [client, setClient] = useState<PickedClient>({ id: null, name: "", email: "", phone: "" });
   const [community, setCommunity] = useState<{ name: string; handle: string | null }>({ name: "", handle: null });
   const [form, setForm] = useState({ unit: "", moveIn: "", rent: "", commission: "" });
   const save = api.leaseSigned.useMutation({
-    onSuccess: (lease) => { toast.success(lease.followUpBoss.inStep ? "Lease saved. It is in Follow Up Boss." : "Lease saved. Follow Up Boss will catch up."); onSaved(); onClose(); },
+    onSuccess: (lease) => { toast.success(subscriber ? "Lease saved." : lease.followUpBoss.inStep ? "Lease saved. It is in Follow Up Boss." : "Lease saved. Follow Up Boss will catch up."); onSaved(); onClose(); },
     onError: (error) => toast.error(error.message || "That did not save."),
   });
   return <Sheet title="Client signed a lease" onClose={onClose}>
@@ -107,6 +107,8 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
   lease: Lease; broker: boolean; busy: boolean; onTool: (kind: "lease_confirmation" | "apartment_invoice") => void; onDetails: () => void; onPaid: () => void; onReportPay: (() => void) | null;
   onStep: (step: "confirmation_sent" | "invoice_sent" | "paid", done: boolean) => void; onQb: (done: boolean) => void; onRetry: () => void;
 }) {
+  /* An outside agent's lease lives here only: no Follow Up Boss line, and the steps are marked by hand (their lease confirmation and invoice are not made here yet). */
+  const { subscriber } = useOffice();
   const gold = "min-h-11 bg-gold text-primary-foreground hover:bg-gold/90";
   const facts = [lease.unit ? `Unit ${lease.unit}` : null, moveInLabel(lease.moveInDate) ? `Move-in ${moveInLabel(lease.moveInDate)}` : null, lease.rentCents ? `${centsLabel(lease.rentCents)}/mo` : null, lease.commissionCents ? `Commission ${centsLabel(lease.commissionCents)}` : null].filter(Boolean);
   /* The last step taken, so a wrong tap can be taken back. */
@@ -129,12 +131,14 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
     {(lease.stage === "paid" || lease.stage === "entered_qb") && <p className="mt-3 text-sm text-foreground">{centsLabel(lease.paidCents)} received {day(lease.paidAt)}.{lease.stage === "entered_qb" ? " In QuickBooks." : ""}</p>}
 
     <div className="mt-3 flex flex-wrap gap-2">
-      {lease.stage === "approved" && <>
+      {lease.stage === "approved" && subscriber && <Button type="button" className={gold} disabled={busy} onClick={() => onStep("confirmation_sent", true)} data-lease-step="moved-in"><Check className="mr-1.5 h-4 w-4" />They moved in</Button>}
+      {lease.stage === "approved" && !subscriber && <>
         <Button type="button" className={gold} onClick={() => onTool("lease_confirmation")}><FileText className="mr-1.5 h-4 w-4" />Lease confirmation</Button>
         <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={() => onStep("confirmation_sent", true)}>Already sent it</Button>
       </>}
       {lease.stage === "moved_in" && <Button type="button" className={gold} onClick={onDetails}>Fill in the details</Button>}
-      {lease.stage === "ready_to_invoice" && <>
+      {lease.stage === "ready_to_invoice" && subscriber && <Button type="button" className={gold} disabled={busy} onClick={() => onStep("invoice_sent", true)} data-lease-step="invoiced"><Receipt className="mr-1.5 h-4 w-4" />I sent the invoice</Button>}
+      {lease.stage === "ready_to_invoice" && !subscriber && <>
         <Button type="button" className={gold} onClick={() => onTool("apartment_invoice")}><Receipt className="mr-1.5 h-4 w-4" />Invoice it</Button>
         <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={() => onStep("invoice_sent", true)}>Already sent it</Button>
       </>}
@@ -144,7 +148,7 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
     </div>
 
     <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border pt-2 text-xs">
-      {lease.followUpBoss.inStep
+      {subscriber ? <span className="text-muted-foreground" data-lease-fub="none">Kept in your office</span> : lease.followUpBoss.inStep
         ? <span className="text-muted-foreground" data-lease-fub="in-step">In Follow Up Boss: {lease.followUpBoss.stageName}</span>
         : <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground" data-lease-fub="behind"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gold" /><span className="min-w-0 break-words">Not in Follow Up Boss yet{lease.followUpBoss.problem ? `: ${lease.followUpBoss.problem}` : "."}</span>
           <button type="button" disabled={busy} onClick={onRetry} className="inline-flex min-h-8 shrink-0 items-center gap-1 text-gold underline"><RotateCw className="h-3.5 w-3.5" />Try again</button></span>}
@@ -157,7 +161,7 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
 }
 
 export function Leases({ communities, broker, onTool, onReportPay }: { communities: LocatorApartment[]; broker: boolean; onTool: (start: LeasingStart) => void; onReportPay: (start: ReportPayStart) => void }) {
-  const { api, officeUtils } = useOffice();
+  const { api, officeUtils, subscriber } = useOffice();
   const leases = api.leases.useQuery(undefined, { staleTime: 15_000 });
   const refresh = () => { void officeUtils.leases.invalidate(); };
   const [adding, setAdding] = useState(false);
@@ -190,7 +194,7 @@ export function Leases({ communities, broker, onTool, onReportPay }: { communiti
 
   /* "Report this pay" on a lease at a community we have on the site. A paid lease offers the percent it worked out to; nothing is filled in until the agent taps it. */
   const reportPay = (lease: Lease) => {
-    if (!lease.communityHandle) return null;
+    if (!lease.communityHandle || subscriber) return null;
     const handle = lease.communityHandle;
     const paid = lease.paidAt ? lease.paidCents ?? lease.commissionCents : null;
     const percent = percentFromLease(lease.rentCents, paid);
@@ -202,7 +206,7 @@ export function Leases({ communities, broker, onTool, onReportPay }: { communiti
 
   return <div className="mt-4" data-leases="true">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <p className="min-w-0 text-sm text-muted-foreground">Tap the button when a client signs. The lease moves along as you email the lease confirmation and the invoice, and Follow Up Boss keeps up by itself.</p>
+      <p className="min-w-0 text-sm text-muted-foreground">{subscriber ? "Tap the button when a client signs. Mark each step as it happens and the money board keeps count of what you are owed." : "Tap the button when a client signs. The lease moves along as you email the lease confirmation and the invoice, and Follow Up Boss keeps up by itself."}</p>
       <Button type="button" className="min-h-12 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90 sm:w-auto" onClick={() => setAdding(true)} data-lease-add="true"><Plus className="mr-1.5 h-5 w-5" />Client signed a lease</Button>
     </div>
     {all.length > 0 && <dl className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4" data-money-board={team ? "team" : "mine"}>
@@ -222,7 +226,7 @@ export function Leases({ communities, broker, onTool, onReportPay }: { communiti
     </div>}
     {leases.isLoading && <p className="mt-6 text-sm text-muted-foreground">Loading leases…</p>}
     {leases.isError && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-6 text-center text-sm text-foreground">Leases did not load. Pull down to refresh.</p>}
-    {leases.data && all.length === 0 && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-leases-empty="true">No leases yet. When a client signs, tap “Client signed a lease” and it goes into Follow Up Boss for you.</p>}
+    {leases.data && all.length === 0 && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-leases-empty="true">{subscriber ? "No leases yet. When a client signs, tap “Client signed a lease” and it is tracked here until you are paid." : "No leases yet. When a client signs, tap “Client signed a lease” and it goes into Follow Up Boss for you."}</p>}
     {all.length > 0 && shown.length === 0 && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground">{show === "open" ? "Nothing open. Every lease is paid." : "Nothing paid yet."}</p>}
     <ul className="mt-4 grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{shown.map((lease) => <LeaseCard key={lease.id} lease={lease} broker={broker} busy={busy} onTool={(kind) => openTool(lease, kind)} onDetails={() => setDetails(lease)} onPaid={() => setPaying(lease)} onReportPay={reportPay(lease)}
       onStep={(name, value) => step.mutate({ id: lease.id, step: name, done: value })} onQb={(value) => qb.mutate({ id: lease.id, done: value })} onRetry={() => retry.mutate({ id: lease.id })} />)}</ul>

@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import {
-  apartmentClientLists, apartmentCommunities, apartmentFloorplans, apartmentInquiries, apartmentLeadForms, apartmentLeasingDocs, apartmentPhotos, apartmentSubscriberPay, apartmentSubscribers,
+  apartmentClientLists, apartmentCommunities, apartmentFloorplans, apartmentInquiries, apartmentLeadForms, apartmentLeases, apartmentLeasingDocs, apartmentPhotos, apartmentSubscriberPay, apartmentSubscribers,
   type ApartmentFloorplan,
 } from "../drizzle/schema";
 import { APARTMENT_MARKETS, type PublicPhoto } from "../shared/apartments";
@@ -11,8 +11,8 @@ import { LEASING_KINDS } from "../shared/apartmentsLeasing";
 import { publicProcedure, router } from "./_core/trpc";
 import { searchSubscriberClients } from "./apartmentsSubscriberCrm";
 import {
-  OfficeError, SUBSCRIBER_TEAM_PAY_SETTING, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLists, officeMe, officeOpen, ownPayHistory, revokeOfficeList,
-  saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, teamPayOn, type OfficeDeps, type OfficeStore,
+  OfficeError, SUBSCRIBER_TEAM_PAY_SETTING, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, officeOpen, ownPayHistory, revokeOfficeList,
+  saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, teamPayOn, type OfficeDeps, type OfficeStore,
 } from "./apartmentsSubscriberOffice";
 import { subscriberFromRequest } from "./apartmentsSubscriberRouter";
 import type { SubscriberRow } from "./apartmentsSubscribers";
@@ -27,8 +27,9 @@ import { searchFubPeopleWithKey } from "./fub";
  * everything it reads is scoped to that subscriber in server/apartmentsSubscriberOffice.ts.
  *
  * Not here on purpose: Books, the whole-team switch, Load pay, adding or editing a community, the team's pay
- * history, Report this pay (it changes the team's pay), leases and the three documents that still print
- * Lifestyle Design Realty's own details.
+ * history, Report this pay (it changes the team's pay), "Entered in QB" and the three documents that still print
+ * Lifestyle Design Realty's own details. A subscriber's leases are kept on the site only: nothing here makes
+ * or moves a deal in anyone's Follow Up Boss.
  */
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -68,6 +69,10 @@ function officeStore(db: Db): OfficeStore {
     doc: async (id) => (await db.select().from(apartmentLeasingDocs).where(eq(apartmentLeasingDocs.id, id)).limit(1))[0] ?? null,
     insertDoc: async (values) => (await db.insert(apartmentLeasingDocs).values(values).$returningId())[0].id,
     updateDoc: async (id, change) => { await db.update(apartmentLeasingDocs).set(change).where(eq(apartmentLeasingDocs.id, id)); },
+    leases: async (subscriberId) => mine(await db.select().from(apartmentLeases).where(eq(apartmentLeases.subscriberId, subscriberId)).orderBy(desc(apartmentLeases.id)).limit(500), subscriberId),
+    lease: async (id) => (await db.select().from(apartmentLeases).where(eq(apartmentLeases.id, id)).limit(1))[0] ?? null,
+    insertLease: async (values) => (await db.insert(apartmentLeases).values(values).$returningId())[0].id,
+    updateLease: async (id, change) => { await db.update(apartmentLeases).set(change).where(eq(apartmentLeases.id, id)); },
   };
 }
 
@@ -103,6 +108,8 @@ async function run<T>(work: () => Promise<T> | T): Promise<T> {
 }
 
 const handleInput = z.string().regex(/^[a-f0-9]{16}$/);
+const moneyInput = z.union([z.string().trim().max(20), z.number()]).nullish();
+const dayInput = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish();
 const filtersInput = z.object({
   market: z.enum(APARTMENT_MARKETS).nullish(), city: z.string().trim().max(120).nullish(), beds: z.number().int().min(0).max(6).nullish(), maxRent: z.number().int().min(200).max(20000).nullish(),
   brokenLease: z.boolean().optional(), eviction: z.boolean().optional(), felony: z.boolean().optional(), misdemeanor: z.boolean().optional(), foreclosure: z.boolean().optional(), bankruptcy: z.boolean().optional(),
@@ -154,4 +161,15 @@ export const apartmentsOfficeRouter = router({
   saveDoc: publicProcedure.input(z.object({
     id: z.number().int().positive().nullish(), kind: z.enum(LEASING_KINDS), communityHandle: handleInput.nullish(), payload: z.record(z.string(), z.unknown()), sentTo: z.string().trim().max(320).nullish(), markSent: z.boolean().default(false),
   })).mutation(async ({ input, ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => saveOfficeDoc(deps, sub, input)); }),
+
+  /** Their own leases, kept here only. Same steps and money board as the team's, with no Follow Up Boss deal behind them. */
+  leases: publicProcedure.query(async ({ ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => officeLeases(deps, sub)); }),
+  leaseSigned: publicProcedure.input(z.object({
+    clientName: z.string().trim().min(2).max(190), clientPhone: z.string().trim().max(40).nullish(), clientEmail: z.string().trim().email().max(320).nullish(), fubPersonId: z.string().regex(/^\d{1,20}$/).nullish(),
+    communityHandle: handleInput.nullish(), communityName: z.string().trim().min(2).max(190), unit: z.string().trim().max(40).nullish(), moveInDate: dayInput, rent: moneyInput, commission: moneyInput,
+  })).mutation(async ({ input, ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => signOfficeLease(deps, sub, input)); }),
+  updateLease: publicProcedure.input(z.object({ id: z.number().int().positive(), unit: z.string().trim().max(40).nullish(), moveInDate: dayInput, rent: moneyInput, commission: moneyInput }))
+    .mutation(async ({ input, ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => updateOfficeLease(deps, sub, input)); }),
+  leaseStep: publicProcedure.input(z.object({ id: z.number().int().positive(), step: z.enum(["confirmation_sent", "invoice_sent", "paid"]), done: z.boolean().default(true), paid: moneyInput }))
+    .mutation(async ({ input, ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => stepOfficeLease(deps, sub, input)); }),
 });

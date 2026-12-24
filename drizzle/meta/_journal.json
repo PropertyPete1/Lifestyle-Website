@@ -218,6 +218,13 @@
       "when": 1798105334811,
       "tag": "0030_apartment_leases",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "5",
+      "when": 1798139047821,
+      "tag": "0031_apartment_pay_reports",
+      "breakpoints": true
     }
   ]
 }

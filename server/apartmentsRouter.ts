@@ -30,6 +30,8 @@ import {
 } from "../shared/apartments";
 import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, validateAnswers, STARTER_FIELDS } from "../shared/apartmentsForms";
 import { officeSummary } from "../shared/apartmentsOffice";
+import { pipelineReport } from "../shared/apartmentsBroker";
+import { centralToday, payReportProblems, planPayReport } from "../shared/apartmentsPayReport";
 import { LEASE_NEXT_STEP, LEASE_STAGE_FUB_NAMES, LEASE_STAGE_LABELS, isBrokerEmail, isIsoDay, leaseMissing, leaseStage, toCents } from "../shared/apartmentsLeaseFlow";
 import { LEASING_KINDS, LEASING_PAYLOAD_MAX, leasingSummary, nextInvoiceNumber, parseLeasingPayload, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { normalizeUsPhone, sanitizeSourceCode } from "../shared/deals";
@@ -422,6 +424,8 @@ export const apartmentsRouter = router({
         teamLead,
         /** Steven: the only one with the "Entered in QB" button. */
         broker: isBrokerEmail(agent.email),
+        /** Who gets the Books tab (every agent's invoices in one table): the broker and team leads. */
+        books: teamLead || isBrokerEmail(agent.email),
         /** The locator's own apartment link for their socials: /apartments/u/<name>. */
         linkPath: page ? `/apartments/u/${page.slug}` : null,
       };
@@ -470,7 +474,46 @@ export const apartmentsRouter = router({
       const [row] = await db.select({ id: apartmentCommunities.id }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
       if (!row) throw new TRPCError({ code: "NOT_FOUND" });
       const rows = await db.select().from(apartmentCommissionHistory).where(eq(apartmentCommissionHistory.communityId, row.id)).orderBy(desc(apartmentCommissionHistory.createdAt)).limit(50);
-      return rows.map((entry) => ({ percent: entry.commissionPercent, escortPercent: entry.commissionEscortPercent, flat: entry.commissionFlat, bonus: entry.commissionBonus, basis: entry.commissionBasis, notes: entry.commissionNotes, confirmed: entry.confirmed, setByName: entry.setByName, via: entry.via, at: entry.createdAt.toISOString() }));
+      return rows.map((entry) => ({ percent: entry.commissionPercent, escortPercent: entry.commissionEscortPercent, flat: entry.commissionFlat, bonus: entry.commissionBonus, basis: entry.commissionBasis, notes: entry.commissionNotes, confirmed: entry.confirmed, setByName: entry.setByName, via: entry.via, asOf: entry.asOf, applied: entry.applied, at: entry.createdAt.toISOString() }));
+    }),
+
+    /**
+     * "Report this pay": an agent learned what a community really pays and says so, with the day they learned it.
+     * A report dated on or after the day the pay on file was confirmed becomes the pay on file; an older one is
+     * kept in the history and changes nothing. Either way the history gets a line with who reported it.
+     */
+    reportPay: publicProcedure.input(z.object({
+      handle: handleInput,
+      percent: z.number().int().min(1).max(300).nullable().default(null),
+      escortPercent: z.number().int().min(1).max(300).nullable().default(null),
+      flat: z.number().int().min(1).max(50000).nullable().default(null),
+      bonus: z.number().int().min(1).max(50000).nullable().default(null),
+      stopped: z.boolean().default(false),
+      asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      note: z.string().trim().max(500).nullish(),
+    })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+      const report = { percent: input.percent, escortPercent: input.escortPercent, flat: input.flat, bonus: input.bonus, stopped: input.stopped, asOf: input.asOf, note: input.note || null };
+      const problems = payReportProblems(report, centralToday());
+      if (problems.length) throw new TRPCError({ code: "BAD_REQUEST", message: problems[0] });
+      const plan = planPayReport({ percent: row.commissionPercent, escortPercent: row.commissionEscortPercent, flat: row.commissionFlat, bonus: row.commissionBonus, basis: row.commissionBasis, paysLocators: row.paysLocators ?? null, confirmedOn: row.commissionConfirmedOn ?? null }, report);
+      const now = new Date();
+      await db.transaction(async (tx) => {
+        if (plan.applies) await tx.update(apartmentCommunities).set({
+          commissionPercent: plan.pay.percent, commissionEscortPercent: plan.pay.escortPercent, commissionFlat: plan.pay.flat, commissionBonus: plan.pay.bonus, commissionBasis: plan.pay.basis,
+          paysLocators: plan.pay.paysLocators, commissionConfirmed: true, commissionConfirmedOn: plan.pay.confirmedOn, commissionSetByTeamId: agent.teamId, commissionSetByName: agent.name, commissionSetAt: now,
+        }).where(eq(apartmentCommunities.id, row.id));
+        await tx.insert(apartmentCommissionHistory).values({
+          communityId: row.id, commissionPercent: plan.pay.percent, commissionEscortPercent: plan.pay.escortPercent, commissionFlat: plan.pay.flat, commissionBonus: plan.pay.bonus, commissionBasis: plan.pay.basis,
+          commissionNotes: [input.stopped ? "Stopped paying locators." : null, report.note].filter(Boolean).join(" ") || null, confirmed: true, setByTeamId: agent.teamId, setByName: agent.name, via: "report", asOf: input.asOf, applied: plan.applies,
+        });
+      });
+      const [fresh] = await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.id, row.id)).limit(1);
+      return { applied: plan.applies, changes: plan.changes, onFileConfirmedOn: row.commissionConfirmedOn ?? null, apartment: toLocatorApartment(fresh) };
     }),
 
     /** Step one of the bulk load: read the pasted sheet and show what would happen. Changes nothing. */
@@ -594,14 +637,20 @@ export const apartmentsRouter = router({
         id: apartmentClientLists.id, clientName: apartmentClientLists.clientName, clientPhoneE164: apartmentClientLists.clientPhoneE164, picks: apartmentClientLists.picks, loved: apartmentClientLists.loved,
         openCount: apartmentClientLists.openCount, lastLovedAt: apartmentClientLists.lastLovedAt, revokedAt: apartmentClientLists.revokedAt, createdAt: apartmentClientLists.createdAt,
       }).from(apartmentClientLists);
-      const leadBase = db.select({ id: apartmentInquiries.id, name: apartmentInquiries.name, phoneE164: apartmentInquiries.phoneE164, createdAt: apartmentInquiries.createdAt }).from(apartmentInquiries);
-      const [lists, leads] = await Promise.all([
+      const leadBase = db.select({ id: apartmentInquiries.id, name: apartmentInquiries.name, phoneE164: apartmentInquiries.phoneE164, createdAt: apartmentInquiries.createdAt, moveInDate: apartmentInquiries.moveInDate }).from(apartmentInquiries);
+      // Move-date reminders read the leases; nothing about pay is selected.
+      const leaseBase = db.select({
+        id: apartmentLeases.id, clientName: apartmentLeases.clientName, clientPhone: apartmentLeases.clientPhone, communityName: apartmentLeases.communityName, moveInDate: apartmentLeases.moveInDate,
+        confirmationSentAt: apartmentLeases.confirmationSentAt, invoiceSentAt: apartmentLeases.invoiceSentAt, paidAt: apartmentLeases.paidAt,
+      }).from(apartmentLeases);
+      const [lists, leads, leases] = await Promise.all([
         (everyone ? listBase : listBase.where(eq(apartmentClientLists.locatorTeamId, agent.teamId))).orderBy(desc(apartmentClientLists.createdAt)).limit(2000),
         (everyone ? leadBase : leadBase.where(eq(apartmentInquiries.locatorTeamId, agent.teamId))).orderBy(desc(apartmentInquiries.createdAt)).limit(2000),
+        (everyone ? leaseBase : leaseBase.where(eq(apartmentLeases.locatorTeamId, agent.teamId))).orderBy(desc(apartmentLeases.id)).limit(500),
       ]);
       return {
         scope: everyone ? "everyone" as const : "mine" as const,
-        ...officeSummary({ lists: lists.map((row) => ({ ...row, picks: parseHandles(row.picks).length, loved: parseHandles(row.loved).length })), leads }),
+        ...officeSummary({ lists: lists.map((row) => ({ ...row, picks: parseHandles(row.picks).length, loved: parseHandles(row.loved).length })), leads, leases }),
       };
     }),
 
@@ -850,6 +899,34 @@ export const apartmentsRouter = router({
       if (!row.paidAt) throw new TRPCError({ code: "BAD_REQUEST", message: "Record the payment first." });
       const lease = await changeLease(leaseDeps(db), row.id, input.done ? { enteredInQbAt: row.enteredInQbAt ?? new Date(), enteredInQbByName: agent.name } : { enteredInQbAt: null, enteredInQbByName: null });
       return presentLease(lease ?? row, { mine: row.locatorTeamId === agent.teamId, locatorName: null });
+    }),
+
+    /**
+     * The Books tab: every agent's leases and invoices in one table, for the broker and team leads only.
+     * An agent who is neither is refused here, so they only ever see their own on the Leases tab.
+     */
+    books: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const broker = isBrokerEmail(agent.email);
+      if (!teamLead && !broker) throw new TRPCError({ code: "FORBIDDEN", message: "The books are for the broker and team leads. Your own leases are on the Leases tab." });
+      const db = await requireDb();
+      const rows = await db.select().from(apartmentLeases).orderBy(desc(apartmentLeases.id)).limit(2000);
+      const owners = new Map(await Promise.all(Array.from(new Set(rows.map((row) => row.locatorTeamId))).map(async (teamId) => [teamId, (await agentForTeamId(teamId))?.name ?? null] as const)));
+      return { canEnterQb: broker, leases: rows.map((row) => ({ ...presentLease(row, { mine: row.locatorTeamId === agent.teamId, locatorName: owners.get(row.locatorTeamId) ?? null }), locatorId: row.locatorTeamId, enteredInQbByName: row.enteredInQbByName })) };
+    }),
+
+    /** Which Follow Up Boss pipeline the lease sync is using, looked up by name through the site's own connection. It only looks; nothing is created. */
+    leasePipeline: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      if (!teamLead && !isBrokerEmail(agent.email)) throw new TRPCError({ code: "FORBIDDEN" });
+      try {
+        return { reached: true as const, ...pipelineReport(await liveLeaseFubApi.pipelines()) };
+      } catch (error) {
+        const reason = error instanceof Error && /not connected|answered \d{3}/.test(error.message) ? error.message : "Follow Up Boss did not answer.";
+        return { reached: false as const, ...pipelineReport([]), ok: false, line: `Could not check Follow Up Boss just now (${reason.replace(/\.$/, "")}). Leases are still saved here and go in when it is back.` };
+      }
     }),
 
     /** "Try again" on a lease whose Follow Up Boss deal did not go through. */

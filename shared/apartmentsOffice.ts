@@ -16,6 +16,18 @@ export const OFFICE_NEW_LEAD_DAYS = 7;
 /** A list nobody opened after this many days is worth a nudge. */
 export const OFFICE_UNOPENED_DAYS = 2;
 export const OFFICE_NEEDS_YOU_MAX = 6;
+/**
+ * Move-date reminders (Dec 24, 2026; Peter, Dec 23: "move-date reminders to the agent"). They show in "Needs you"
+ * only: nothing is texted or emailed to anyone.
+ */
+/** A signed lease shows up this many days before its move-in day. */
+export const OFFICE_MOVE_SOON_DAYS = 21;
+/** A move-in day that passed with no lease confirmation keeps showing for this long, then stops nagging. */
+export const OFFICE_MOVE_PASSED_DAYS = 60;
+/** A lead's own move date shows up this many days out. */
+export const OFFICE_LEAD_MOVE_DAYS = 28;
+/** Lease reminders never take more than this many of the "Needs you" lines, so hearts and new leads still show. */
+export const OFFICE_MOVE_MAX = 3;
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -33,9 +45,28 @@ export type OfficeListRow = {
   createdAt: Date;
 };
 
-export type OfficeLeadRow = { id: number; name: string; phoneE164: string | null; createdAt: Date };
+export type OfficeLeadRow = { id: number; name: string; phoneE164: string | null; createdAt: Date; /** The day the renter said they want to move, YYYY-MM-DD. */ moveInDate?: string | null };
+
+/** A lease, as far as a move-date reminder needs it. */
+export type OfficeLeaseRow = {
+  id: number;
+  clientName: string;
+  clientPhone: string | null;
+  communityName: string;
+  /** YYYY-MM-DD. */
+  moveInDate: string | null;
+  confirmationSentAt: Date | null;
+  invoiceSentAt: Date | null;
+  paidAt: Date | null;
+};
 
 export type OfficeNeed =
+  /** A signed lease whose move-in day has passed with no lease confirmation sent: the invoice is waiting on it. */
+  | { kind: "move_passed"; leaseId: number; clientName: string; communityName: string; days: number; on: string; at: string }
+  /** A signed lease with the move-in day coming up. */
+  | { kind: "move_soon"; leaseId: number; clientName: string; communityName: string; days: number; on: string; at: string }
+  /** A lead who gave a move date that is a few weeks out and has no lease yet. */
+  | { kind: "lead_move"; leadId: number; name: string; days: number; on: string; at: string }
   | { kind: "loved"; listId: number; clientName: string; count: number; at: string }
   | { kind: "new_lead"; leadId: number; name: string; at: string }
   | { kind: "unopened"; listId: number; clientName: string; days: number; at: string };
@@ -52,8 +83,10 @@ export type OfficeSummary = {
   /** Lists where the client loved at least one place, and the hearts in all. */
   listsLoved: number;
   hearts: number;
-  /** What to do first: hearts, then fresh leads, then lists nobody opened. Newest first inside each. */
+  /** What to do first: lease move dates (three at most), hearts, fresh leads, leads with a move date coming, then lists nobody opened. */
   needsYou: OfficeNeed[];
+  /** Signed leases with a move-in day coming up or just passed, all of them (the list above shows three at most). */
+  moves: number;
 };
 
 /** Two lists for the same person count once: same phone, or the same name when neither has a phone. */
@@ -67,7 +100,40 @@ function centralDay(at: Date): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 }
 
-export function officeSummary(input: { lists: readonly OfficeListRow[]; leads: readonly OfficeLeadRow[]; now?: Date }): OfficeSummary {
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const dayMs = (day: string) => Date.parse(`${day}T12:00:00Z`);
+const validDay = (day: string | null | undefined): day is string => Boolean(day && ISO_DAY.test(day) && !Number.isNaN(dayMs(day)));
+/** Whole days from today (Central) to a YYYY-MM-DD day; negative when the day has passed. */
+export function daysUntil(day: string, now: Date = new Date()): number {
+  return Math.round((dayMs(day) - dayMs(centralDay(now))) / DAY);
+}
+const personKey = (name: string, phone: string | null) => clientKey({ clientName: name, clientPhoneE164: phone });
+
+/**
+ * The move-date reminders: leases first (a move-in day that passed with no lease confirmation, oldest first,
+ * then the moves coming up, soonest first), then leads who gave a move date and have no lease.
+ */
+export function moveReminders(input: { leases: readonly OfficeLeaseRow[]; leads: readonly OfficeLeadRow[]; now?: Date }): { leases: OfficeNeed[]; leads: OfficeNeed[] } {
+  const now = input.now ?? new Date();
+  const waiting = input.leases.filter((lease) => validDay(lease.moveInDate) && !lease.confirmationSentAt && !lease.invoiceSentAt && !lease.paidAt)
+    .map((lease) => ({ lease, on: lease.moveInDate as string, days: daysUntil(lease.moveInDate as string, now) }));
+  const passed: OfficeNeed[] = waiting.filter((entry) => entry.days < 0 && -entry.days <= OFFICE_MOVE_PASSED_DAYS).sort((a, b) => a.days - b.days || a.lease.id - b.lease.id)
+    .map(({ lease, on, days }) => ({ kind: "move_passed", leaseId: lease.id, clientName: lease.clientName, communityName: lease.communityName, days: -days, on, at: new Date(dayMs(on)).toISOString() }));
+  const soon: OfficeNeed[] = waiting.filter((entry) => entry.days >= 0 && entry.days <= OFFICE_MOVE_SOON_DAYS).sort((a, b) => a.days - b.days || a.lease.id - b.lease.id)
+    .map(({ lease, on, days }) => ({ kind: "move_soon", leaseId: lease.id, clientName: lease.clientName, communityName: lease.communityName, days, on, at: new Date(dayMs(on)).toISOString() }));
+  // A lead who already has a lease (same phone, or same name when there is no phone) is on the lease's reminder, not here.
+  const leased = new Set(input.leases.flatMap((lease) => [personKey(lease.clientName, lease.clientPhone), personKey(lease.clientName, null)]));
+  const seen = new Set<string>();
+  const leads: OfficeNeed[] = input.leads.filter((lead) => validDay(lead.moveInDate)).map((lead) => ({ lead, on: lead.moveInDate as string, days: daysUntil(lead.moveInDate as string, now) }))
+    .filter((entry) => entry.days >= 0 && entry.days <= OFFICE_LEAD_MOVE_DAYS && !leased.has(personKey(entry.lead.name, entry.lead.phoneE164)) && !leased.has(personKey(entry.lead.name, null)))
+    .sort((a, b) => a.days - b.days || b.lead.createdAt.getTime() - a.lead.createdAt.getTime())
+    // The same person who filled two forms gets one reminder.
+    .filter((entry) => { const key = personKey(entry.lead.name, entry.lead.phoneE164); if (seen.has(key)) return false; seen.add(key); return true; })
+    .map(({ lead, on, days }) => ({ kind: "lead_move", leadId: lead.id, name: lead.name, days, on, at: new Date(dayMs(on)).toISOString() }));
+  return { leases: [...passed, ...soon], leads };
+}
+
+export function officeSummary(input: { lists: readonly OfficeListRow[]; leads: readonly OfficeLeadRow[]; leases?: readonly OfficeLeaseRow[]; now?: Date }): OfficeSummary {
   const now = input.now ?? new Date();
   const live = input.lists.filter((list) => !list.revokedAt);
   const weekAgo = now.getTime() - OFFICE_NEW_LEAD_DAYS * DAY;
@@ -83,6 +149,10 @@ export function officeSummary(input: { lists: readonly OfficeListRow[]; leads: r
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
     .map((list) => ({ kind: "unopened", listId: list.id, clientName: list.clientName, days: Math.floor((now.getTime() - list.createdAt.getTime()) / DAY), at: list.createdAt.toISOString() }));
 
+  const moves = moveReminders({ leases: input.leases ?? [], leads: input.leads, now });
+  // A fresh lead with a move date coming up gets the one line that says more (the move date), not two.
+  const movingLeadIds = new Set(moves.leads.flatMap((need) => (need.kind === "lead_move" ? [need.leadId] : [])));
+
   return {
     clients: new Set(live.map(clientKey)).size,
     newLeads: fresh.length,
@@ -93,12 +163,19 @@ export function officeSummary(input: { lists: readonly OfficeListRow[]; leads: r
     listsOpened: live.filter((list) => list.openCount > 0).length,
     listsLoved: live.filter((list) => list.loved > 0).length,
     hearts: live.reduce((sum, list) => sum + list.loved, 0),
-    needsYou: [...loved, ...newLeads, ...unopened].slice(0, OFFICE_NEEDS_YOU_MAX),
+    needsYou: [...moves.leases.slice(0, OFFICE_MOVE_MAX), ...loved, ...newLeads.filter((need) => !(need.kind === "new_lead" && movingLeadIds.has(need.leadId))), ...moves.leads, ...unopened].slice(0, OFFICE_NEEDS_YOU_MAX),
+    moves: moves.leases.length,
   };
 }
 
 /** One line for a "needs you" row, in plain words. */
+const shortDay = (day: string) => new Date(dayMs(day)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+const inDays = (days: number) => (days === 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`);
+
 export function needLine(need: OfficeNeed): string {
+  if (need.kind === "move_passed") return `${need.clientName}'s move-in day at ${need.communityName} was ${shortDay(need.on)}. Send the lease confirmation so you can invoice.`;
+  if (need.kind === "move_soon") return `${need.clientName} moves into ${need.communityName} ${inDays(need.days)} (${shortDay(need.on)}). Check in with them.`;
+  if (need.kind === "lead_move") return `${need.name} wants to move ${inDays(need.days)} (${shortDay(need.on)}). Make sure they have a list.`;
   if (need.kind === "loved") return `${need.clientName} loved ${need.count} ${need.count === 1 ? "place" : "places"}. Call them.`;
   if (need.kind === "new_lead") return `New lead: ${need.name}. Reach out today.`;
   return `${need.clientName} has not opened their list (${need.days} days). Send a nudge.`;

@@ -868,8 +868,12 @@ export const apartmentCommissionHistory = mysqlTable(
     confirmed: boolean("confirmed").default(false).notNull(),
     setByTeamId: int("set_by_team_id"),
     setByName: varchar("set_by_name", { length: 190 }),
-    /** edit = one community changed in the app, bulk = the paste box, sheet = the daily read of the team's commission sheet. */
-    via: mysqlEnum("via", ["edit", "bulk", "sheet"]).default("edit").notNull(),
+    /** edit = one community changed in the app, bulk = the paste box, sheet = the daily read of the team's commission sheet, report = "Report this pay". */
+    via: mysqlEnum("via", ["edit", "bulk", "sheet", "report"]).default("edit").notNull(),
+    /** A report's own day (YYYY-MM-DD): when the agent learned this pay. Null for everything that is not a report. */
+    asOf: varchar("as_of", { length: 10 }),
+    /** False when a report was older than the pay on file, so it was kept here and changed nothing. */
+    applied: boolean("applied").default(true).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (t) => [index("idx_apartment_commission_history").on(t.communityId, t.createdAt)]

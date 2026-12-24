@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LocatorApartment } from "../shared/apartments";
-import { clientKey, gridPay, LIST_MAX_PICKS, needLine, nextSort, OFFICE_NEEDS_YOU_MAX, officeSummary, pickAllShown, sortGrid, GRID_DEFAULT_SORT, type OfficeLeadRow, type OfficeListRow } from "../shared/apartmentsOffice";
+import { daysUntil, moveReminders, OFFICE_LEAD_MOVE_DAYS, OFFICE_MOVE_MAX, OFFICE_MOVE_PASSED_DAYS, OFFICE_MOVE_SOON_DAYS, type OfficeLeaseRow, clientKey, gridPay, LIST_MAX_PICKS, needLine, nextSort, OFFICE_NEEDS_YOU_MAX, officeSummary, pickAllShown, sortGrid, GRID_DEFAULT_SORT, type OfficeLeadRow, type OfficeListRow } from "../shared/apartmentsOffice";
 
 const NOW = new Date("2026-12-23T18:00:00Z"); // noon Central
 const daysAgo = (days: number) => new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000);
@@ -70,7 +70,7 @@ describe("office dashboard numbers", () => {
   });
 
   it("is all zeros for a new agent", () => {
-    expect(officeSummary({ lists: [], leads: [], now: NOW })).toEqual({ clients: 0, newLeads: 0, leadsToday: 0, leadsTotal: 0, listsSent: 0, listsThisWeek: 0, listsOpened: 0, listsLoved: 0, hearts: 0, needsYou: [] });
+    expect(officeSummary({ lists: [], leads: [], now: NOW })).toEqual({ clients: 0, newLeads: 0, leadsToday: 0, leadsTotal: 0, listsSent: 0, listsThisWeek: 0, listsOpened: 0, listsLoved: 0, hearts: 0, needsYou: [], moves: 0 });
   });
 });
 
@@ -120,5 +120,94 @@ describe("the grid", () => {
     expect(result.picks).toHaveLength(LIST_MAX_PICKS);
     expect(result.picks[0]).toBe("x");
     expect(result.leftOut).toBe(11);
+  });
+});
+
+/* Move-date reminders (Dec 24, 2026). NOW is noon Central on Dec 23, 2026. */
+const signed = (over: Partial<OfficeLeaseRow> & { id: number }): OfficeLeaseRow => ({ clientName: "Jane Doe", clientPhone: null, communityName: "The Abbey", moveInDate: null, confirmationSentAt: null, invoiceSentAt: null, paidAt: null, ...over });
+const movingLead = (id: number, name: string, moveInDate: string | null, over: Partial<OfficeLeadRow> = {}): OfficeLeadRow => ({ id, name, phoneE164: null, createdAt: daysAgo(30), moveInDate, ...over });
+
+describe("move-date reminders", () => {
+  it("counts days in Central time, not UTC", () => {
+    expect(daysUntil("2026-12-23", NOW)).toBe(0);
+    expect(daysUntil("2027-01-02", NOW)).toBe(10);
+    expect(daysUntil("2026-12-20", NOW)).toBe(-3);
+    // 11 PM Central on Dec 23 is already Dec 24 in UTC; the office's day is still the 23rd.
+    expect(daysUntil("2026-12-24", new Date("2026-12-24T05:00:00Z"))).toBe(1);
+  });
+
+  it("reminds about a signed lease from three weeks before the move, soonest first", () => {
+    expect(OFFICE_MOVE_SOON_DAYS).toBe(21);
+    const { leases } = moveReminders({ now: NOW, leads: [], leases: [
+      signed({ id: 1, moveInDate: "2027-01-13" }), // 21 days out: in
+      signed({ id: 2, moveInDate: "2027-01-14" }), // 22 days out: not yet
+      signed({ id: 3, clientName: "Sam Lee", moveInDate: "2026-12-24" }),
+      signed({ id: 4, clientName: "Today Mover", moveInDate: "2026-12-23" }),
+      signed({ id: 5, moveInDate: null }),
+      signed({ id: 6, moveInDate: "not a day" }),
+    ] });
+    expect(leases.map((need) => [need.kind, "leaseId" in need ? need.leaseId : null, "days" in need ? need.days : null])).toEqual([["move_soon", 4, 0], ["move_soon", 3, 1], ["move_soon", 1, 21]]);
+    expect(needLine(leases[0])).toBe("Today Mover moves into The Abbey today (Dec 23). Check in with them.");
+    expect(needLine(leases[1])).toBe("Sam Lee moves into The Abbey tomorrow (Dec 24). Check in with them.");
+    expect(needLine(leases[2])).toBe("Jane Doe moves into The Abbey in 21 days (Jan 13). Check in with them.");
+  });
+
+  it("chases a move-in day that passed with no lease confirmation, oldest first, and lets go after 60 days", () => {
+    expect(OFFICE_MOVE_PASSED_DAYS).toBe(60);
+    const { leases } = moveReminders({ now: NOW, leads: [], leases: [
+      signed({ id: 1, moveInDate: "2026-12-20" }),
+      signed({ id: 2, clientName: "Old One", moveInDate: "2026-11-01" }),
+      signed({ id: 3, moveInDate: "2026-10-23" }), // 61 days ago: dropped
+      signed({ id: 4, moveInDate: "2026-12-30" }),
+    ] });
+    expect(leases.map((need) => [need.kind, "leaseId" in need ? need.leaseId : null])).toEqual([["move_passed", 2], ["move_passed", 1], ["move_soon", 4]]);
+    expect(needLine(leases[1])).toBe("Jane Doe's move-in day at The Abbey was Dec 20. Send the lease confirmation so you can invoice.");
+  });
+
+  it("stops reminding once the lease confirmation is out, or the lease is invoiced or paid", () => {
+    const { leases } = moveReminders({ now: NOW, leads: [], leases: [
+      signed({ id: 1, moveInDate: "2026-12-20", confirmationSentAt: daysAgo(1) }),
+      signed({ id: 2, moveInDate: "2026-12-30", invoiceSentAt: daysAgo(1) }),
+      signed({ id: 3, moveInDate: "2026-12-30", paidAt: daysAgo(1) }),
+    ] });
+    expect(leases).toEqual([]);
+  });
+
+  it("reminds about a lead's own move date four weeks out, once per person, and not when they already have a lease", () => {
+    expect(OFFICE_LEAD_MOVE_DAYS).toBe(28);
+    const { leads } = moveReminders({ now: NOW, leases: [signed({ id: 1, clientName: "Has Lease", clientPhone: "(210) 555-0001", moveInDate: "2027-02-01" }), signed({ id: 2, clientName: "Named Only", moveInDate: null })], leads: [
+      movingLead(1, "Maria Lopez", "2027-01-15"),
+      movingLead(2, "Maria Lopez", "2027-01-20"), // same person, second form
+      movingLead(3, "Far Out", "2027-01-21"), // 29 days
+      movingLead(4, "Already Moved", "2026-12-22"),
+      movingLead(5, "Has Lease", "2027-01-05", { phoneE164: "+12105550001" }),
+      movingLead(6, "named only", "2027-01-05", { phoneE164: "+12105550002" }),
+      movingLead(7, "No Date", null),
+      movingLead(8, "Bo Soon", "2026-12-26", { phoneE164: "+12105550003" }),
+    ] });
+    expect(leads.map((need) => ("leadId" in need ? need.leadId : null))).toEqual([8, 1]);
+    expect(needLine(leads[0])).toBe("Bo Soon wants to move in 3 days (Dec 26). Make sure they have a list.");
+  });
+
+  it("puts lease move dates at the top of Needs you, three at most, and never crowds out the hearts", () => {
+    expect(OFFICE_MOVE_MAX).toBe(3);
+    const summary = officeSummary({
+      now: NOW,
+      lists: [list({ id: 1, loved: 1, openCount: 1, lastLovedAt: daysAgo(0.5) }), list({ id: 2, clientName: "Sam Lee", createdAt: daysAgo(4) })],
+      leads: [lead(7, "Ana", 1), { ...lead(8, "Bo", 0.2), moveInDate: "2027-01-05" }, movingLead(9, "Cy Old Lead", "2027-01-10")],
+      leases: [signed({ id: 1, moveInDate: "2026-12-20" }), signed({ id: 2, moveInDate: "2026-12-28" }), signed({ id: 3, moveInDate: "2026-12-29" }), signed({ id: 4, moveInDate: "2026-12-30" })],
+    });
+    expect(summary.moves).toBe(4);
+    expect(summary.needsYou).toHaveLength(OFFICE_NEEDS_YOU_MAX);
+    // Three lease reminders, the heart, the fresh lead without a date, then Bo once (as a move date, not also as a new lead).
+    expect(summary.needsYou.map((need) => need.kind)).toEqual(["move_passed", "move_soon", "move_soon", "loved", "new_lead", "lead_move"]);
+    expect(summary.needsYou.filter((need) => "leadId" in need && need.leadId === 8)).toHaveLength(1);
+    expect(summary.newLeads).toBe(2); // the count on the tile is unchanged
+  });
+
+  it("changes nothing for an office with no leases and no move dates", () => {
+    const summary = officeSummary({ now: NOW, lists: [], leads: [lead(1, "Ana", 1)] });
+    expect(summary.moves).toBe(0);
+    expect(summary.needsYou.map((need) => need.kind)).toEqual(["new_lead"]);
   });
 });

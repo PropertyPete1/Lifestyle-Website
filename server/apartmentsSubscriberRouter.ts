@@ -17,6 +17,7 @@ import {
   type SubscriberRow,
   type SubscriberStore,
 } from "./apartmentsSubscribers";
+import { connectSubscriberCrm, disconnectSubscriberCrm, liveCrmDeps, searchSubscriberClients } from "./apartmentsSubscriberCrm";
 import { getDb } from "./db";
 import { checkTwilioVerify, sendTwilioVerify } from "./dealsVerification";
 import { dealsPublicHeaders, ensureDealsCookies, isTeamPhone, logDealEvent, rateLimitCount, realClientIp, reserveVerificationAttempt } from "./dealsService";
@@ -34,6 +35,7 @@ const SOURCE = "apartments-office";
 /** Tries at a code: per number and per address, each hour. */
 const CHECKS_PER_PHONE_HOUR = 10;
 const CHECKS_PER_IP_HOUR = 30;
+const CRM_CONNECTS_PER_IP_HOUR = 10;
 
 function storeFor(db: Db): SubscriberStore {
   const one = async (where: ReturnType<typeof eq>) => (await db.select().from(apartmentSubscribers).where(where).limit(1))[0] ?? null;
@@ -147,5 +149,31 @@ export const apartmentsSubscriberRouter = router({
     const { row, store } = await requireSubscriber(ctx.req, ctx.res);
     const saved = await saveBrokerProfile(store, row.id, input);
     return { ok: true as const, broker: saved.profile, brokerProblems: saved.problems };
+  }),
+
+  /**
+   * Connects their own Follow Up Boss. The key is checked with one read, sealed and saved; it is never sent
+   * back. Only its last four characters are.
+   */
+  connectCrm: publicProcedure.input(z.object({ key: z.string().max(400) })).mutation(async ({ ctx, input }) => {
+    const { row, store } = await requireSubscriber(ctx.req, ctx.res);
+    const ip = realClientIp(ctx.req);
+    if ((await rateLimitCount("apt_office_crm_connect", new Date(Date.now() - 60 * 60_000), { ip })) >= CRM_CONNECTS_PER_IP_HOUR) return { ok: false as const, message: "Too many tries. Wait an hour and try again." };
+    await logDealEvent({ kind: "apt_office_crm_connect", sourceCode: SOURCE, ip });
+    const result = await connectSubscriberCrm(liveCrmDeps(store), row.id, input.key);
+    return result.ok ? { ok: true as const, last4: result.last4 } : { ok: false as const, message: result.message };
+  }),
+
+  disconnectCrm: publicProcedure.mutation(async ({ ctx }) => {
+    const { row, store } = await requireSubscriber(ctx.req, ctx.res);
+    await disconnectSubscriberCrm(store, row.id);
+    return { ok: true as const };
+  }),
+
+  /** Their own clients, from their own Follow Up Boss, while their office is open. Never the brokerage's. */
+  searchClients: publicProcedure.input(z.object({ query: z.string().trim().max(80) })).query(async ({ ctx, input }) => {
+    const { row, store } = await requireSubscriber(ctx.req, ctx.res);
+    const found = await searchSubscriberClients(liveCrmDeps(store), row, input.query);
+    return found.ok ? { ok: true as const, connected: found.connected, people: found.people } : { ok: false as const, message: found.message, connected: true, people: [] };
   }),
 });

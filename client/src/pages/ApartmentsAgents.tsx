@@ -147,6 +147,29 @@ function MyBrokerage({ account, onSaved }: { account: NonNullable<Account>; onSa
   </section>;
 }
 
+function MyCrm({ account, onChanged }: { account: NonNullable<Account>; onChanged: () => void }) {
+  const [key, setKey] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const connect = trpc.apartments.subscriber.connectCrm.useMutation({
+    onSuccess: (result) => { setKey(""); if (result.ok) { setProblem(null); toast.success("Follow Up Boss is connected."); onChanged(); } else setProblem(result.message); },
+    onError: () => { setKey(""); setProblem("That did not go through. Check your connection and try again."); },
+  });
+  const disconnect = trpc.apartments.subscriber.disconnectCrm.useMutation({ onSuccess: () => { toast.success("Disconnected. Your key is off this site."); onChanged(); } });
+  return <section className="mt-8 rounded-2xl border border-border bg-card p-5" data-my-crm={account.crm.connected ? "connected" : "none"}>
+    <h2 className="font-serif text-2xl font-semibold text-foreground">My CRM</h2>
+    <p className="mt-1 text-sm text-muted-foreground">Connect your own Follow Up Boss so your clients are already here when you type a name. Nobody else sees them.</p>
+    {account.crm.connected ? <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+      <p className="min-w-0 break-words text-base font-medium text-foreground">Follow Up Boss is connected{account.crm.last4 ? ` · key ends ${account.crm.last4}` : ""}</p>
+      <button type="button" className="min-h-11 text-sm text-muted-foreground underline" disabled={disconnect.isPending} onClick={() => disconnect.mutate()} data-crm-disconnect="true">Disconnect</button>
+    </div> : <form className="mt-4 space-y-3" onSubmit={(event) => { event.preventDefault(); connect.mutate({ key }); }}>
+      <div><Label htmlFor="crm-key">Follow Up Boss API key</Label><Input id="crm-key" required type="password" autoComplete="off" spellCheck={false} maxLength={400} value={key} onChange={(event) => setKey(event.target.value)} className={field} /></div>
+      <p className="text-xs text-muted-foreground">In Follow Up Boss: Admin, then API, then copy your key. We check it once, lock it away and never show it again. You can disconnect any time.</p>
+      {problem && <Problems lines={[problem]} />}
+      <Button type="submit" disabled={connect.isPending || !key.trim()} className="min-h-12 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90 sm:w-auto sm:px-8">{connect.isPending ? "Checking…" : "Connect"}</Button>
+    </form>}
+  </section>;
+}
+
 function AccountHome({ account, refresh }: { account: NonNullable<Account>; refresh: () => void }) {
   const signOut = trpc.apartments.subscriber.signOut.useMutation({ onSuccess: refresh });
   const { access } = account;
@@ -170,6 +193,7 @@ function AccountHome({ account, refresh }: { account: NonNullable<Account>; refr
     </section>
 
     <MyBrokerage account={account} onSaved={refresh} />
+    <MyCrm account={account} onChanged={refresh} />
   </Shell>;
 }
 

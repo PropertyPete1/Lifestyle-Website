@@ -21,6 +21,7 @@ for (const width of [1440, 1024, 390]) {
   const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
   let signedIn = false;
   let broker = blank;
+  let crm = { kind: "none", connected: false, last4: null as string | null };
   page.on("pageerror", (error) => problems.push(`${width}: ${error.message}`));
   await page.route("**/api/trpc/**", async (route) => {
     const url = new URL(route.request().url());
@@ -29,10 +30,12 @@ for (const width of [1440, 1024, 390]) {
     const answers = paths.map((path) => {
       const ok = (data: unknown) => ({ result: { data: superjson.serialize(data) } });
       if (path === "apartments.subscriber.plan") return ok(plan);
-      if (path === "apartments.subscriber.me") return ok(signedIn ? { signedIn: true, account: account(broker) } : { signedIn: false, account: null });
+      if (path === "apartments.subscriber.me") return ok(signedIn ? { signedIn: true, account: { ...account(broker), crm } } : { signedIn: false, account: null });
       if (path === "apartments.subscriber.sendCode") return ok(body?.includes("no license") ? { ok: false, message: "x", problems: ["Add your Texas license number (digits only)."], goTo: null } : { ok: true, displayPhone: "(512) 555-0142" });
-      if (path === "apartments.subscriber.checkCode") { signedIn = true; return ok({ ok: true, created: true, account: account(broker) }); }
+      if (path === "apartments.subscriber.checkCode") { signedIn = true; return ok({ ok: true, created: true, account: { ...account(broker), crm } }); }
       if (path === "apartments.subscriber.saveBrokerage") { broker = { brokerageName: "Hill Country Homes & Very Long Brokerage Name Realty Group of Central Texas", brokerageLicense: "9001234", brokerName: "Dana Cole", brokerPhone: "512-555-0100", brokerEmail: "dana@hillcountryhomes.example", addressLine: "100 Main St, Suite 4", cityLine: "Austin, TX 78701" }; return ok({ ok: true, broker, brokerProblems: [] }); }
+      if (path === "apartments.subscriber.connectCrm") { if (body?.includes("bad")) return ok({ ok: false, message: "Follow Up Boss did not accept that key. Copy it again from Admin, API and paste the whole thing." }); crm = { kind: "follow_up_boss", connected: true, last4: "wxyz" }; return ok({ ok: true, last4: "wxyz" }); }
+      if (path === "apartments.subscriber.disconnectCrm") { crm = { kind: "none", connected: false, last4: null }; return ok({ ok: true }); }
       if (path === "apartments.subscriber.signOut") { signedIn = false; return ok({ ok: true }); }
       return { error: superjson.serialize({ message: "preview", code: -32004, data: { code: "NOT_FOUND", httpStatus: 404 } }) };
     });
@@ -66,6 +69,14 @@ for (const width of [1440, 1024, 390]) {
   await page.waitForSelector('[data-card-preview="true"]');
   await page.waitForTimeout(300);
   await overflow("account-filled");
+  await page.fill("#crm-key", "bad-made-up-key-0000000000");
+  await page.click('[data-my-crm] button[type="submit"]');
+  await page.waitForSelector("[data-my-crm] [data-problems]");
+  await overflow("crm-refused");
+  await page.fill("#crm-key", "fka_madeUpKeyForTests0000000000wxyz");
+  await page.click('[data-my-crm] button[type="submit"]');
+  await page.waitForSelector('[data-my-crm="connected"]');
+  await overflow("crm-connected");
   await page.click('[data-sign-out="true"]');
   await page.waitForSelector('[data-step="details"]');
   await page.click('[data-mode="signin"]');

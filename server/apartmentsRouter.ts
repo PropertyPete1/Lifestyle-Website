@@ -9,11 +9,13 @@ import {
   apartmentImportKeys,
   apartmentInquiries,
   apartmentLeadForms,
+  apartmentLeases,
   apartmentLeasingDocs,
   apartmentPhotos,
   apartmentTeamLeads,
   type ApartmentCommunity,
   type ApartmentFloorplan,
+  type ApartmentLease,
 } from "../drizzle/schema";
 import {
   APARTMENT_MARKETS,
@@ -28,12 +30,14 @@ import {
 } from "../shared/apartments";
 import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, validateAnswers, STARTER_FIELDS } from "../shared/apartmentsForms";
 import { officeSummary } from "../shared/apartmentsOffice";
+import { LEASE_NEXT_STEP, LEASE_STAGE_FUB_NAMES, LEASE_STAGE_LABELS, isBrokerEmail, isIsoDay, leaseMissing, leaseStage, toCents } from "../shared/apartmentsLeaseFlow";
 import { LEASING_KINDS, LEASING_PAYLOAD_MAX, leasingSummary, nextInvoiceNumber, parseLeasingPayload, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { normalizeUsPhone, sanitizeSourceCode } from "../shared/deals";
 import { isAdminEmail } from "../shared/site";
 import { ENV } from "./_core/env";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { commitBulkCommissions, planBulk } from "./apartmentsBulk";
+import { changeLease, leaseFromDoc, leasesToRetry, liveLeaseFubApi, openLease, syncLease, type LeaseDeps, type LeaseStore } from "./apartmentsLeases";
 import { newImportKey } from "./apartmentsRoutes";
 import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
@@ -155,6 +159,44 @@ async function attribution(db: Db, req: Parameters<typeof isLiveDealSession>[0],
   if (agent) return { agent, via: "locator-link" as const, leadFormId: null, clientListId: null, list: null };
   return { agent: null, via: "page" as const, leadFormId: null, clientListId: null, list: null };
 }
+
+/** Leases live in apartment_leases; every change goes through server/apartmentsLeases.ts so the Follow Up Boss deal follows. */
+function leaseDeps(db: Db): LeaseDeps {
+  const store: LeaseStore = {
+    get: async (id) => (await db.select().from(apartmentLeases).where(eq(apartmentLeases.id, id)).limit(1))[0] ?? null,
+    forLocator: (teamId) => db.select().from(apartmentLeases).where(eq(apartmentLeases.locatorTeamId, teamId)).orderBy(desc(apartmentLeases.id)).limit(500),
+    insert: async (values) => (await db.insert(apartmentLeases).values(values).$returningId())[0].id,
+    update: async (id, change) => { await db.update(apartmentLeases).set(change).where(eq(apartmentLeases.id, id)); },
+  };
+  return { store, api: liveLeaseFubApi, agentFor: async (teamId) => { const agent = await agentForTeamId(teamId); return { name: agent?.name ?? null, fubUserId: agent?.fubUserId ?? null }; } };
+}
+
+/** A lease as the agent office shows it. Locator-only: it carries the commission. */
+function presentLease(row: ApartmentLease, extra: { mine: boolean; locatorName: string | null }) {
+  const stage = leaseStage(row);
+  return {
+    id: row.id, clientName: row.clientName, clientPhone: row.clientPhone, communityName: row.communityName, unit: row.unit, moveInDate: row.moveInDate,
+    rentCents: row.rentCents, commissionCents: row.commissionCents, invoiceNumber: row.invoiceNumber, paidCents: row.paidCents,
+    stage, stageLabel: LEASE_STAGE_LABELS[stage], nextStep: LEASE_NEXT_STEP[stage], missing: stage === "moved_in" ? leaseMissing(row) : [],
+    signedAt: row.signedAt.toISOString(), confirmationSentAt: row.confirmationSentAt?.toISOString() ?? null, invoiceSentAt: row.invoiceSentAt?.toISOString() ?? null,
+    paidAt: row.paidAt?.toISOString() ?? null, enteredInQbAt: row.enteredInQbAt?.toISOString() ?? null,
+    /** Where the Follow Up Boss deal stands: in step, or why not. The deal id itself stays on the server. */
+    followUpBoss: { inStep: row.fubStatus === "synced" && row.fubStage === stage, stageName: row.fubStage && row.fubStage in LEASE_STAGE_FUB_NAMES ? LEASE_STAGE_FUB_NAMES[row.fubStage as keyof typeof LEASE_STAGE_FUB_NAMES] : null, problem: row.fubStatus === "failed" ? row.fubError : null },
+    mine: extra.mine, locatorName: extra.locatorName,
+  };
+}
+
+/** The lease, for someone allowed to change it: its own locator, a team lead or the broker. */
+async function leaseForChange(db: Db, req: Parameters<typeof isLiveDealSession>[0], id: number) {
+  const who = await requireLocator(req);
+  const [row] = await db.select().from(apartmentLeases).where(eq(apartmentLeases.id, id)).limit(1);
+  const broker = isBrokerEmail(who.agent.email);
+  if (!row || (row.locatorTeamId !== who.agent.teamId && !who.teamLead && !broker)) throw new TRPCError({ code: "NOT_FOUND", message: "That lease is not one of yours." });
+  return { ...who, broker, row };
+}
+
+const moneyInput = z.union([z.string().trim().max(20), z.number()]).nullish();
+const dayInput = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish();
 
 const SECOND_CHANCE_LABELS = { brokenLease: "broken lease", eviction: "eviction", felony: "felony", misdemeanor: "misdemeanor", foreclosure: "foreclosure", bankruptcy: "bankruptcy", lowCredit: "low credit", incomeRestricted: "income-restricted housing" } as const;
 
@@ -378,6 +420,8 @@ export const apartmentsRouter = router({
         phoneE164: agent.phoneE164,
         fubLinked: Boolean(agent.fubUserId),
         teamLead,
+        /** Steven: the only one with the "Entered in QB" button. */
+        broker: isBrokerEmail(agent.email),
         /** The locator's own apartment link for their socials: /apartments/u/<name>. */
         linkPath: page ? `/apartments/u/${page.slug}` : null,
       };
@@ -674,18 +718,34 @@ export const apartmentsRouter = router({
         payload: raw,
         ...(input.markSent ? { sentTo: input.sentTo || null, sentAt: new Date() } : {}),
       };
+      /**
+       * Lease flow (Dec 24, 2026): an emailed lease confirmation means the client moved in, an emailed invoice means we are waiting
+       * on pay. The lease and its Follow Up Boss deal move on from here. A problem there never stops the document from saving.
+       */
+      const docLease = async () => {
+        if (input.kind !== "lease_confirmation" && input.kind !== "apartment_invoice") return null;
+        const lease = payload.confirmation;
+        if (!lease) return null;
+        try {
+          const row = await leaseFromDoc(leaseDeps(db), {
+            kind: input.kind, locatorTeamId: agent.teamId, sent: input.markSent, client: payload.client, communityId: community?.id ?? null, communityName: lease.community ?? "",
+            unit: lease.unit ?? "", moveInDate: lease.moveIn ?? "", rentCents: toCents(lease.rent), commissionCents: toCents(lease.amount), invoiceNumber: input.kind === "apartment_invoice" ? invoiceNumber : null,
+          });
+          return row ? { id: row.id, stageLabel: LEASE_STAGE_LABELS[leaseStage(row)], inFollowUpBoss: row.fubStatus === "synced" } : null;
+        } catch { return null; }
+      };
       if (input.id) {
         const [existing] = await db.select({ id: apartmentLeasingDocs.id, locatorTeamId: apartmentLeasingDocs.locatorTeamId, kind: apartmentLeasingDocs.kind }).from(apartmentLeasingDocs).where(eq(apartmentLeasingDocs.id, input.id)).limit(1);
         if (!existing || existing.locatorTeamId !== agent.teamId || existing.kind !== input.kind) throw new TRPCError({ code: "NOT_FOUND", message: "That document was not found." });
         await db.update(apartmentLeasingDocs).set(values).where(eq(apartmentLeasingDocs.id, input.id));
-        return { id: input.id };
+        return { id: input.id, lease: await docLease() };
       }
       if (input.kind === "apartment_invoice" && invoiceNumber) {
         const [taken] = await db.select({ id: apartmentLeasingDocs.id }).from(apartmentLeasingDocs).where(and(eq(apartmentLeasingDocs.kind, "apartment_invoice"), eq(apartmentLeasingDocs.invoiceNumber, invoiceNumber))).limit(1);
         if (taken) throw new TRPCError({ code: "CONFLICT", message: `Invoice ${invoiceNumber} is already used. Pick the next number.` });
       }
       const [inserted] = await db.insert(apartmentLeasingDocs).values({ ...values, locatorTeamId: agent.teamId }).$returningId();
-      return { id: inserted.id };
+      return { id: inserted.id, lease: await docLease() };
     }),
 
     docs: publicProcedure.query(async ({ ctx }) => {
@@ -707,6 +767,96 @@ export const apartmentsRouter = router({
           locatorName: owners ? owners.get(row.locatorTeamId) ?? null : null, mine: row.locatorTeamId === agent.teamId,
         }];
       });
+    }),
+
+    /**
+     * Leases (Dec 24, 2026). One row per signed lease; its deal in Follow Up Boss's "Lease Applications" pipeline follows it on its own.
+     * A locator sees their own; a team lead and the broker see everyone's. Opening the list also retries a few deals that did not go through.
+     */
+    leases: publicProcedure.query(async ({ ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent, teamLead } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      const everyone = teamLead || isBrokerEmail(agent.email);
+      const load = () => { const base = db.select().from(apartmentLeases); return (everyone ? base : base.where(eq(apartmentLeases.locatorTeamId, agent.teamId))).orderBy(desc(apartmentLeases.id)).limit(500); };
+      let rows = await load();
+      const retry = leasesToRetry(rows);
+      if (retry.length) { const deps = leaseDeps(db); for (const id of retry) await syncLease(deps, id); rows = await load(); }
+      const owners = everyone ? new Map(await Promise.all(Array.from(new Set(rows.map((row) => row.locatorTeamId))).map(async (teamId) => [teamId, (await agentForTeamId(teamId))?.name ?? null] as const))) : null;
+      return rows.map((row) => presentLease(row, { mine: row.locatorTeamId === agent.teamId, locatorName: owners ? owners.get(row.locatorTeamId) ?? null : null }));
+    }),
+
+    /** "Client signed a lease": the lease is saved and its deal is made in "Application Approved - Not moved in yet". */
+    leaseSigned: publicProcedure.input(z.object({
+      clientName: z.string().trim().min(2).max(190),
+      clientPhone: z.string().trim().max(40).nullish(),
+      clientEmail: z.string().trim().email().max(320).nullish(),
+      fubPersonId: z.string().regex(/^\d{1,20}$/).nullish(),
+      communityHandle: handleInput.nullish(),
+      communityName: z.string().trim().min(2).max(190),
+      unit: z.string().trim().max(40).nullish(),
+      moveInDate: dayInput,
+      rent: moneyInput,
+      commission: moneyInput,
+    })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const { agent } = await requireLocator(ctx.req);
+      const db = await requireDb();
+      if (!input.fubPersonId && !input.clientPhone && !input.clientEmail) throw new TRPCError({ code: "BAD_REQUEST", message: "Pick the client from the list, or add their phone or email." });
+      const [community] = input.communityHandle ? await db.select({ id: apartmentCommunities.id }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.communityHandle)).limit(1) : [];
+      const lease = await openLease(leaseDeps(db), {
+        locatorTeamId: agent.teamId, communityId: community?.id ?? null, communityName: input.communityName, clientName: input.clientName, clientEmail: input.clientEmail?.toLowerCase() ?? null,
+        clientPhone: input.clientPhone || null, fubPersonId: input.fubPersonId ?? null, unit: input.unit || null, moveInDate: isIsoDay(input.moveInDate) ? input.moveInDate : null,
+        rentCents: toCents(input.rent), commissionCents: toCents(input.commission),
+      });
+      return presentLease(lease, { mine: true, locatorName: null });
+    }),
+
+    /** The details on a lease. Rent, commission and move-in date all filled on a moved-in lease makes it "Ready To Invoice". */
+    updateLease: publicProcedure.input(z.object({ id: z.number().int().positive(), unit: z.string().trim().max(40).nullish(), moveInDate: dayInput, rent: moneyInput, commission: moneyInput })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const db = await requireDb();
+      const { row, agent } = await leaseForChange(db, ctx.req, input.id);
+      const lease = await changeLease(leaseDeps(db), row.id, { unit: input.unit || null, moveInDate: isIsoDay(input.moveInDate) ? input.moveInDate : null, rentCents: toCents(input.rent), commissionCents: toCents(input.commission) });
+      return presentLease(lease ?? row, { mine: row.locatorTeamId === agent.teamId, locatorName: null });
+    }),
+
+    /**
+     * One step of a lease, by hand: the lease confirmation went out (moved in), the invoice went out, or the payment came in.
+     * `done: false` takes a step back when it was tapped by mistake. Emailing the document from Tools does the first two on its own.
+     */
+    leaseStep: publicProcedure.input(z.object({ id: z.number().int().positive(), step: z.enum(["confirmation_sent", "invoice_sent", "paid"]), done: z.boolean().default(true), paid: moneyInput })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const db = await requireDb();
+      const { row, agent } = await leaseForChange(db, ctx.req, input.id);
+      const now = new Date();
+      const change = input.step === "confirmation_sent" ? { confirmationSentAt: input.done ? row.confirmationSentAt ?? now : null }
+        : input.step === "invoice_sent" ? { invoiceSentAt: input.done ? row.invoiceSentAt ?? now : null }
+        : input.done ? { paidAt: row.paidAt ?? now, paidCents: toCents(input.paid) ?? row.paidCents ?? row.commissionCents }
+        // Taking a payment back also takes back "Entered in QB": it cannot be in the books unpaid.
+        : { paidAt: null, paidCents: null, enteredInQbAt: null, enteredInQbByName: null };
+      const lease = await changeLease(leaseDeps(db), row.id, change);
+      return presentLease(lease ?? row, { mine: row.locatorTeamId === agent.teamId, locatorName: null });
+    }),
+
+    /** "Entered in QB": Steven's button only, and only on a lease that is paid. */
+    leaseEnteredInQb: publicProcedure.input(z.object({ id: z.number().int().positive(), done: z.boolean().default(true) })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const db = await requireDb();
+      const { row, agent, broker } = await leaseForChange(db, ctx.req, input.id);
+      if (!broker) throw new TRPCError({ code: "FORBIDDEN", message: "Only the broker marks a lease as entered in QuickBooks." });
+      if (!row.paidAt) throw new TRPCError({ code: "BAD_REQUEST", message: "Record the payment first." });
+      const lease = await changeLease(leaseDeps(db), row.id, input.done ? { enteredInQbAt: row.enteredInQbAt ?? new Date(), enteredInQbByName: agent.name } : { enteredInQbAt: null, enteredInQbByName: null });
+      return presentLease(lease ?? row, { mine: row.locatorTeamId === agent.teamId, locatorName: null });
+    }),
+
+    /** "Try again" on a lease whose Follow Up Boss deal did not go through. */
+    retryLease: publicProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const db = await requireDb();
+      const { row, agent } = await leaseForChange(db, ctx.req, input.id);
+      const lease = await syncLease(leaseDeps(db), row.id);
+      return presentLease(lease ?? row, { mine: row.locatorTeamId === agent.teamId, locatorName: null });
     }),
 
     revokeList: publicProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {

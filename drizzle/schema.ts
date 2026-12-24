@@ -1011,3 +1011,47 @@ export const apartmentImportKeys = mysqlTable("apartment_import_keys", {
   revokedAt: timestamp("revoked_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+/**
+ * One row per signed apartment lease (Dec 24, 2026). It is the site's side of a deal in Follow Up Boss's
+ * existing "Lease Applications" pipeline: the stage is worked out from the timestamps here
+ * (shared/apartmentsLeaseFlow.ts) and pushed to the deal. Locator-only; money is whole cents.
+ */
+export const apartmentLeases = mysqlTable(
+  "apartment_leases",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    locatorTeamId: int("locator_team_id").notNull(),
+    communityId: int("community_id"),
+    communityName: varchar("community_name", { length: 190 }).notNull(),
+    clientName: varchar("client_name", { length: 190 }).notNull(),
+    clientEmail: varchar("client_email", { length: 320 }),
+    clientPhone: varchar("client_phone", { length: 40 }),
+    fubPersonId: varchar("fub_person_id", { length: 80 }),
+    unit: varchar("unit", { length: 40 }),
+    /** YYYY-MM-DD. */
+    moveInDate: varchar("move_in_date", { length: 10 }),
+    rentCents: int("rent_cents"),
+    commissionCents: int("commission_cents"),
+    signedAt: timestamp("signed_at").defaultNow().notNull(),
+    confirmationSentAt: timestamp("confirmation_sent_at"),
+    invoiceSentAt: timestamp("invoice_sent_at"),
+    invoiceNumber: varchar("invoice_number", { length: 40 }),
+    paidAt: timestamp("paid_at"),
+    paidCents: int("paid_cents"),
+    enteredInQbAt: timestamp("entered_in_qb_at"),
+    enteredInQbByName: varchar("entered_in_qb_by_name", { length: 190 }),
+    fubDealId: varchar("fub_deal_id", { length: 80 }),
+    /** The stage the Follow Up Boss deal was last put in by us. */
+    fubStage: varchar("fub_stage", { length: 40 }),
+    fubStatus: mysqlEnum("fub_status", ["pending", "synced", "failed"]).default("pending").notNull(),
+    fubError: varchar("fub_error", { length: 500 }),
+    fubAttempts: int("fub_attempts").default(0).notNull(),
+    fubSyncedAt: timestamp("fub_synced_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [index("idx_apartment_leases_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_leases_fub").on(t.fubStatus, t.updatedAt)]
+);
+export type ApartmentLease = typeof apartmentLeases.$inferSelect;
+export type InsertApartmentLease = typeof apartmentLeases.$inferInsert;

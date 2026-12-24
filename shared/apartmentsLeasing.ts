@@ -279,22 +279,45 @@ const lines = (rows: Array<string | null | false | undefined>) => rows.filter((r
 const footer = (agentName: string) => `${LDR_LEASING.legalName} • ${LDR_LEASING.ein} • ${dash(agentName)}`;
 const letterhead = `${LDR_LEASING.brand}\n${LDR_LEASING.poBox} • ${LDR_LEASING.cityLine}\n${LDR_LEASING.phone} • ${LDR_LEASING.email}`;
 
-export function guestCardText(agent: LeasingAgent, client: LeasingClient, guest: GuestCardFields, today: string): string {
+/**
+ * The brokerage a guest card is printed for. Lifestyle Design Realty by default; an outside agent on the
+ * subscription gets their own broker's name and details instead (built by guestCardBrokerage in
+ * shared/apartmentsSubscription.ts), so a community never gets a card that claims the client for the wrong broker.
+ */
+export type GuestCardBrokerage = {
+  /** Three lines at the top: name, address, phone and email. */
+  letterhead: string;
+  intro: string;
+  noticeTitle: string;
+  notice: string;
+  /** Under the agent's name. */
+  agentLine: string;
+  /** "Registered By: …" */
+  registeredBy: string;
+  /** The last line, before the agent's name. */
+  footerName: string;
+};
+export const LDR_GUEST_CARD: GuestCardBrokerage = {
+  letterhead, intro: LDR_LEASING.guestCardIntro, noticeTitle: LDR_LEASING.guestCardNoticeTitle, notice: LDR_LEASING.guestCardNotice,
+  agentLine: LDR_LEASING.agentLine, registeredBy: "LDR", footerName: `${LDR_LEASING.legalName} • ${LDR_LEASING.ein}`,
+};
+
+export function guestCardText(agent: LeasingAgent, client: LeasingClient, guest: GuestCardFields, today: string, brokerage: GuestCardBrokerage = LDR_GUEST_CARD): string {
   const budget = toNumber(guest.budget);
   return lines([
-    letterhead,
+    brokerage.letterhead,
     "",
     `GUEST CARD`,
     `Community: ${dash(guest.community)}`,
     `Date: ${longDate(today)}`,
     "",
-    LDR_LEASING.guestCardIntro,
+    brokerage.intro,
     "",
     "REFERRING AGENT",
     dash(agent.name),
     agent.email.trim() || null,
     agent.phone.trim() || null,
-    LDR_LEASING.agentLine,
+    brokerage.agentLine,
     "",
     "PROSPECT / CLIENT",
     dash(client.name),
@@ -306,13 +329,13 @@ export function guestCardText(agent: LeasingAgent, client: LeasingClient, guest:
     `Unit Type: ${dash(guest.unitType)}`,
     `Desired Move-In: ${guest.moveIn ? longDate(guest.moveIn) : "—"}`,
     `Monthly Budget: ${budget !== null && budget > 0 ? `$${budget.toLocaleString("en-US")}` : "—"}`,
-    "Registered By: LDR",
+    `Registered By: ${brokerage.registeredBy}`,
     guest.notes.trim() ? `\nNotes: ${guest.notes.trim()}` : null,
     "",
-    LDR_LEASING.guestCardNoticeTitle,
-    LDR_LEASING.guestCardNotice,
+    brokerage.noticeTitle,
+    brokerage.notice,
     "",
-    footer(agent.name),
+    `${brokerage.footerName} • ${dash(agent.name)}`,
   ]);
 }
 

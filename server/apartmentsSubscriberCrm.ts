@@ -68,7 +68,7 @@ export type ClientSearch = { ok: true; people: FubPersonMatch[]; connected: bool
  * A subscriber's client search: their own Follow Up Boss, with their own key, and only while their office is
  * open. No key, a key that no longer opens, or a shut office: an empty list. It never falls back to another key.
  */
-export async function searchSubscriberClients(deps: CrmDeps, row: SubscriberRow, query: string, now: Date = deps.now?.() ?? new Date()): Promise<ClientSearch> {
+export async function searchSubscriberClients(deps: Pick<CrmDeps, "searchPeople" | "secret" | "now">, row: SubscriberRow, query: string, now: Date = deps.now?.() ?? new Date()): Promise<ClientSearch> {
   if (!subscriptionAccess({ status: row.status, periodEndsAt: row.periodEndsAt, pastDueSince: row.pastDueSince }, now).open) return { ok: false, message: "Your office is not open. Check your subscription." };
   if (row.crmKind !== "follow_up_boss") return { ok: true, people: [], connected: false };
   const key = deps.secret === undefined ? openCrmKey(row.crmKeyCipher) : openCrmKey(row.crmKeyCipher, deps.secret);

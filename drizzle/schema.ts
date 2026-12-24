@@ -887,6 +887,8 @@ export const apartmentInquiries = mysqlTable(
     communityId: int("community_id"),
     floorplanId: int("floorplan_id"),
     locatorTeamId: int("locator_team_id"),
+    /** Set on a row that belongs to an outside agent on the subscription (apartment_subscribers.id). Such a row is never the team's: its team id is 0. */
+    subscriberId: int("subscriber_id"),
     leadFormId: int("lead_form_id"),
     clientListId: int("client_list_id"),
     name: varchar("name", { length: 190 }).notNull(),
@@ -908,7 +910,7 @@ export const apartmentInquiries = mysqlTable(
     fubError: text("fub_error"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
-  (t) => [index("idx_apartment_inquiries_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_inquiries_fub").on(t.fubStatus, t.createdAt)]
+  (t) => [index("idx_apartment_inquiries_subscriber").on(t.subscriberId, t.createdAt), index("idx_apartment_inquiries_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_inquiries_fub").on(t.fubStatus, t.createdAt)]
 );
 export type ApartmentInquiry = typeof apartmentInquiries.$inferSelect;
 
@@ -919,6 +921,8 @@ export const apartmentLeadForms = mysqlTable(
     id: int("id").autoincrement().primaryKey(),
     token: varchar("token", { length: 64 }).notNull().unique(),
     ownerTeamId: int("owner_team_id").notNull(),
+    /** Set on a row that belongs to an outside agent on the subscription (apartment_subscribers.id). Such a row is never the team's: its team id is 0. */
+    subscriberId: int("subscriber_id"),
     title: varchar("title", { length: 190 }).notNull(),
     intro: varchar("intro", { length: 500 }),
     /** JSON array of field definitions (id, label, kind, required, options). */
@@ -929,7 +933,7 @@ export const apartmentLeadForms = mysqlTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },
-  (t) => [index("idx_apartment_lead_forms_owner").on(t.ownerTeamId, t.createdAt)]
+  (t) => [index("idx_apartment_lead_forms_subscriber").on(t.subscriberId, t.createdAt), index("idx_apartment_lead_forms_owner").on(t.ownerTeamId, t.createdAt)]
 );
 export type ApartmentLeadForm = typeof apartmentLeadForms.$inferSelect;
 
@@ -940,6 +944,8 @@ export const apartmentClientLists = mysqlTable(
     id: int("id").autoincrement().primaryKey(),
     token: varchar("token", { length: 64 }).notNull().unique(),
     locatorTeamId: int("locator_team_id").notNull(),
+    /** Set on a row that belongs to an outside agent on the subscription (apartment_subscribers.id). Such a row is never the team's: its team id is 0. */
+    subscriberId: int("subscriber_id"),
     clientName: varchar("client_name", { length: 190 }).notNull(),
     clientPhoneE164: varchar("client_phone_e164", { length: 20 }),
     clientEmail: varchar("client_email", { length: 320 }),
@@ -956,7 +962,7 @@ export const apartmentClientLists = mysqlTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },
-  (t) => [index("idx_apartment_client_lists_locator").on(t.locatorTeamId, t.createdAt)]
+  (t) => [index("idx_apartment_client_lists_subscriber").on(t.subscriberId, t.createdAt), index("idx_apartment_client_lists_locator").on(t.locatorTeamId, t.createdAt)]
 );
 export type ApartmentClientList = typeof apartmentClientLists.$inferSelect;
 
@@ -967,6 +973,8 @@ export const apartmentLeasingDocs = mysqlTable(
     id: int("id").autoincrement().primaryKey(),
     kind: mysqlEnum("kind", ["guest_card", "lease_confirmation", "apartment_invoice", "listing_invoice"]).notNull(),
     locatorTeamId: int("locator_team_id").notNull(),
+    /** Set on a row that belongs to an outside agent on the subscription (apartment_subscribers.id). Such a row is never the team's: its team id is 0. */
+    subscriberId: int("subscriber_id"),
     communityId: int("community_id"),
     clientName: varchar("client_name", { length: 190 }),
     clientEmail: varchar("client_email", { length: 320 }),
@@ -979,7 +987,7 @@ export const apartmentLeasingDocs = mysqlTable(
     sentAt: timestamp("sent_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
-  (t) => [index("idx_apartment_leasing_docs_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_leasing_docs_community").on(t.communityId)]
+  (t) => [index("idx_apartment_leasing_docs_subscriber").on(t.subscriberId, t.createdAt), index("idx_apartment_leasing_docs_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_leasing_docs_community").on(t.communityId)]
 );
 export type ApartmentLeasingDoc = typeof apartmentLeasingDocs.$inferSelect;
 
@@ -1026,6 +1034,8 @@ export const apartmentLeases = mysqlTable(
   {
     id: int("id").autoincrement().primaryKey(),
     locatorTeamId: int("locator_team_id").notNull(),
+    /** Set on a row that belongs to an outside agent on the subscription (apartment_subscribers.id). Such a row is never the team's: its team id is 0. */
+    subscriberId: int("subscriber_id"),
     communityId: int("community_id"),
     communityName: varchar("community_name", { length: 190 }).notNull(),
     clientName: varchar("client_name", { length: 190 }).notNull(),
@@ -1055,7 +1065,7 @@ export const apartmentLeases = mysqlTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },
-  (t) => [index("idx_apartment_leases_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_leases_fub").on(t.fubStatus, t.updatedAt)]
+  (t) => [index("idx_apartment_leases_subscriber").on(t.subscriberId, t.createdAt), index("idx_apartment_leases_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_leases_fub").on(t.fubStatus, t.updatedAt)]
 );
 export type ApartmentLease = typeof apartmentLeases.$inferSelect;
 export type InsertApartmentLease = typeof apartmentLeases.$inferInsert;
@@ -1123,6 +1133,32 @@ export const apartmentSubscriberSessions = mysqlTable(
   },
   (t) => [uniqueIndex("idx_apartment_subscriber_sessions_token").on(t.tokenHash), index("idx_apartment_subscriber_sessions_subscriber").on(t.subscriberId)]
 );
+/**
+ * What a community pays, as ONE subscriber typed it in for themselves (Dec 24, 2026). Kept apart from the pay
+ * on apartment_communities, which is the team's: a subscriber never changes that, and (unless the owner's
+ * switch is on) never sees it. One row per subscriber and community.
+ */
+export const apartmentSubscriberPay = mysqlTable(
+  "apartment_subscriber_pay",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    subscriberId: int("subscriber_id").notNull(),
+    communityId: int("community_id").notNull(),
+    commissionPercent: int("commission_percent"),
+    commissionEscortPercent: int("commission_escort_percent"),
+    commissionFlat: int("commission_flat"),
+    commissionBonus: int("commission_bonus"),
+    commissionBasis: mysqlEnum("commission_basis", ["market_rent", "net_effective", "flat", "unknown"]).default("unknown").notNull(),
+    commissionNotes: text("commission_notes"),
+    /** YYYY-MM-DD the subscriber confirmed it with the community; null when they have not. */
+    confirmedOn: varchar("confirmed_on", { length: 10 }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [uniqueIndex("idx_apartment_subscriber_pay_one").on(t.subscriberId, t.communityId)]
+);
+export type ApartmentSubscriberPay = typeof apartmentSubscriberPay.$inferSelect;
+
 export type ApartmentSubscriberSession = typeof apartmentSubscriberSessions.$inferSelect;
 export type ApartmentSubscriber = typeof apartmentSubscribers.$inferSelect;
 export type InsertApartmentSubscriber = typeof apartmentSubscribers.$inferInsert;

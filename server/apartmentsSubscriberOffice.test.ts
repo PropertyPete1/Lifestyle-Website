@@ -1,0 +1,358 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import type { ApartmentClientList, ApartmentCommunity, ApartmentInquiry, ApartmentLeadForm, ApartmentLeasingDoc, ApartmentSubscriber } from "../drizzle/schema";
+import { sealCrmKey } from "./apartmentsSecrets";
+import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLeads";
+import {
+  OFFICE_MAX_FORMS, OfficeError, SUBSCRIBER_TEAM_ID, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLists, officeMe, ownPayHistory, revokeOfficeList,
+  saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, subscriberConsentText, subscriberListMessage, subscriberOwner, teamPayOn, type OfficeDeps, type OfficeStore, type OwnPay,
+} from "./apartmentsSubscriberOffice";
+
+/* Made-up agents, clients, communities and keys only. Nothing leaves the test. */
+const NOW = new Date("2026-12-24T18:00:00Z");
+const SECRET = "a-test-server-secret-of-good-length";
+const KEY = "fka_madeUpKeyForTests0000000000wxyz";
+const inDays = (days: number) => new Date(NOW.getTime() + days * 24 * 60 * 60 * 1000);
+const H = (n: number) => n.toString(16).padStart(16, "0");
+
+function subscriber(id: number, overrides: Partial<ApartmentSubscriber> = {}): ApartmentSubscriber {
+  return {
+    id, name: id === 1 ? "Jo Rivers" : "Sam Other", email: `agent${id}@example.com`, phoneE164: `+1512555010${id}`, brokerageName: "Hill Country Homes", brokerageLicense: "9001234", brokerName: "Dana Broker", brokerPhone: "512-555-0100",
+    brokerEmail: "dana@hillcountryhomes.example", brokerAddressLine: "100 Main St", brokerCityLine: "Austin, TX 78701", status: "active", periodEndsAt: inDays(20), pastDueSince: null, billingCustomerId: null, billingSubscriptionId: null,
+    crmKind: "none", crmKeyCipher: null, crmKeyLast4: null, crmConnectedAt: null, licenseNumber: "712345", termsAgreedAt: NOW, trialStartedAt: null, billingEventAt: null, createdAt: NOW, updatedAt: NOW, ...overrides,
+  };
+}
+
+function community(id: number, overrides: Partial<ApartmentCommunity> = {}): ApartmentCommunity {
+  return {
+    id, handle: H(id), name: `Community ${String.fromCharCode(64 + id)}`, managementCompany: "Mgmt Co", address: `${id} Oak St`, city: "San Antonio", state: "TX", zip: "78201", market: "san-antonio", areaLabel: "Stone Oak", lat: null, lng: null,
+    websiteUrl: null, phone: null, yearBuilt: null, bedsMin: 1, bedsMax: 2, rentMin: 1200, rentMax: 1800, sqftMin: null, sqftMax: null, amenities: null, petPolicy: null, specials: null, specialsUpdatedAt: null,
+    acceptsBrokenLease: false, acceptsEviction: false, acceptsLowCredit: false, incomeRestricted: false, acceptsFelony: false, acceptsMisdemeanor: false, acceptsForeclosure: false, acceptsBankruptcy: false, secondChanceNotes: null,
+    leasingContactName: "Lee Leasing", leasingContactEmail: "lee@community.example", leasingContactPhone: null, commissionPercent: 137, commissionEscortPercent: null, commissionFlat: null, commissionBonus: 263, commissionBasis: "market_rent",
+    commissionNotes: "ZZTEAMNOTE", commissionSetByTeamId: 4417, commissionSetByName: "ZZSETTER", commissionSetAt: NOW, commissionConfirmed: true, paysLocators: "yes", commissionConfirmedOn: "2026-12-21", sourceKey: null, source: "bulk",
+    sourceUrl: null, lastSyncAt: null, status: "live", createdAt: NOW, updatedAt: NOW, ...overrides,
+  } as ApartmentCommunity;
+}
+
+/**
+ * A store that hands back EVERY row whoever asks, the way a sloppy query would. The office functions have to
+ * hold the line on their own: anything that is not the asking subscriber's must still never come out.
+ */
+function world(options: { teamPay?: boolean } = {}) {
+  const communities = [community(1), community(2, { commissionPercent: null, commissionBonus: null, paysLocators: null, commissionNotes: null }), community(3, { status: "draft" }), community(4, { status: "paused" })];
+  const pay: Array<OwnPay & { subscriberId: number }> = [];
+  const lists: ApartmentClientList[] = [];
+  const leads: ApartmentInquiry[] = [];
+  const forms: ApartmentLeadForm[] = [];
+  const docs: ApartmentLeasingDoc[] = [];
+  let nextId = 100;
+  let tokens = 0;
+  const store: OfficeStore = {
+    liveCommunities: async () => communities,
+    communityByHandle: async (handle) => communities.find((row) => row.handle === handle) ?? null,
+    communitiesByIds: async (ids) => communities.filter((row) => ids.includes(row.id)),
+    extras: async () => ({ floorplans: new Map(), photos: new Map() }),
+    payFor: async (subscriberId) => pay.filter((row) => row.subscriberId === subscriberId),
+    savePay: async (subscriberId, communityId, values) => { const at = pay.findIndex((row) => row.subscriberId === subscriberId && row.communityId === communityId); const row = { subscriberId, communityId, ...values, updatedAt: NOW }; if (at >= 0) pay[at] = row; else pay.push(row); },
+    clearPay: async (subscriberId, communityId) => { const at = pay.findIndex((row) => row.subscriberId === subscriberId && row.communityId === communityId); if (at >= 0) pay.splice(at, 1); },
+    insertList: async (values) => { const id = nextId++; lists.push({ ...values, id, loved: null, lastLovedAt: null, openedAt: null, openCount: 0, expiresAt: null, revokedAt: null, createdAt: NOW, updatedAt: NOW }); return id; },
+    lists: async () => lists,
+    list: async (id) => lists.find((row) => row.id === id) ?? null,
+    revokeList: async (id, at) => { lists.find((row) => row.id === id)!.revokedAt = at; },
+    leads: async () => leads,
+    forms: async () => forms,
+    form: async (id) => forms.find((row) => row.id === id) ?? null,
+    insertForm: async (values) => { const id = nextId++; forms.push({ ...values, id, active: true, openCount: 0, submitCount: 0, createdAt: NOW, updatedAt: NOW }); return id; },
+    updateForm: async (id, change) => { Object.assign(forms.find((row) => row.id === id)!, change); },
+    docs: async () => docs,
+    doc: async (id) => docs.find((row) => row.id === id) ?? null,
+    insertDoc: async (values) => { const id = nextId++; docs.push({ sentTo: null, sentAt: null, ...values, id, createdAt: NOW }); return id; },
+    updateDoc: async (id, change) => { Object.assign(docs.find((row) => row.id === id)!, change); },
+  };
+  const deps: OfficeDeps = { store, teamPay: async () => options.teamPay ?? false, now: () => NOW, newToken: () => (++tokens).toString(16).padStart(48, "a") };
+  const lead = (id: number, subscriberId: number | null, name: string): ApartmentInquiry => ({
+    id, communityId: 1, floorplanId: null, locatorTeamId: subscriberId === null ? 7 : null, subscriberId, leadFormId: null, clientListId: null, name, phoneE164: "+15125550188", email: null, moveInDate: null, budget: null, beds: null, areas: null,
+    message: null, answers: null, consentText: null, sourceCode: null, fubStatus: "synced", fubPersonId: null, fubAttempts: 1, fubError: null, createdAt: NOW,
+  });
+  return { deps, store, communities, pay, lists, leads, forms, docs, lead };
+}
+
+const jo = subscriber(1);
+const sam = subscriber(2);
+const refusal = async (work: () => Promise<unknown> | unknown) => { try { await work(); return null; } catch (error) { return error instanceof OfficeError ? error.kind : "other"; } };
+const guestCard = (name = "Ana Client") => ({ agent: { name: "Jo Rivers", email: "agent1@example.com", phone: "512-555-0101" }, client: { id: null, name, email: "ana@example.com", phone: "512-555-0199" }, guest: { community: "Community A", leasingContact: "", leasingEmail: "", moveIn: "", budget: "", unitType: "", notes: "" } });
+
+describe("the owner's switch", () => {
+  it("is off unless the setting says on", () => {
+    expect([undefined, null, "", "off", "ON", "true", "1"].map(teamPayOn)).toEqual([false, false, false, false, false, false, false]);
+    expect(teamPayOn("on")).toBe(true);
+  });
+});
+
+describe("a shut office", () => {
+  it("opens nothing: every office function refuses a subscriber whose subscription has run out", async () => {
+    const w = world();
+    for (const shut of [subscriber(1, { status: "none", periodEndsAt: null }), subscriber(1, { status: "canceled", periodEndsAt: inDays(-1) }), subscriber(1, { status: "trialing", periodEndsAt: inDays(-1) }), subscriber(1, { status: "past_due", pastDueSince: inDays(-8) })]) {
+      const tries = [
+        () => officeMe(shut, NOW), () => officeCatalog(w.deps, shut), () => saveOwnPay(w.deps, shut, { handle: H(1), percent: 50, escortPercent: null, flat: null, bonus: null, basis: "unknown", notes: null, confirmed: false }),
+        () => ownPayHistory(w.deps, shut, H(1)), () => createOfficeList(w.deps, shut, { clientName: "Ana Client", picks: [H(1)] }), () => officeLists(w.deps, shut), () => revokeOfficeList(w.deps, shut, 1), () => officeDashboard(w.deps, shut),
+        () => officeLeads(w.deps, shut), () => officeForms(w.deps, shut), () => saveOfficeForm(w.deps, shut, { title: "My form", fields: [] }), () => setOfficeFormActive(w.deps, shut, { id: 1, active: false }), () => officeDocs(w.deps, shut),
+        () => saveOfficeDoc(w.deps, shut, { kind: "guest_card", payload: guestCard() }),
+      ];
+      for (const attempt of tries) expect(await refusal(attempt)).toBe("closed");
+    }
+    expect([w.pay.length, w.lists.length, w.forms.length, w.docs.length]).toEqual([0, 0, 0, 0]);
+  });
+
+  it("stays open through a trial, the paid-for days after a cancel and the grace days", async () => {
+    const w = world();
+    for (const open of [subscriber(1, { status: "trialing", periodEndsAt: inDays(3) }), subscriber(1, { status: "canceled", periodEndsAt: inDays(3) }), subscriber(1, { status: "past_due", pastDueSince: inDays(-2) })]) expect((await officeCatalog(w.deps, open, { include: "all" })).apartments.length).toBe(2);
+  });
+});
+
+describe("communities and pay", () => {
+  it("shows live communities only, and with the switch off no pay but their own", async () => {
+    const w = world();
+    const all = await officeCatalog(w.deps, jo, { include: "all" });
+    expect(all.apartments.map((apartment) => apartment.named.name)).toEqual(["Community A", "Community B"]);
+    expect(all).toMatchObject({ total: 2, withoutPay: 2, teamPay: false });
+    const json = JSON.stringify(all);
+    for (const value of ["137", "263", "ZZTEAMNOTE", "ZZSETTER", "4417", "2026-12-21"]) expect(json).not.toContain(value);
+    // "Pay on file" is their own pay: none yet, so the short list is empty rather than a hint at who pays the team.
+    expect((await officeCatalog(w.deps, jo)).apartments).toEqual([]);
+  });
+
+  it("with the switch on, the team's numbers show and the short list is the paying ones", async () => {
+    const w = world({ teamPay: true });
+    const paying = await officeCatalog(w.deps, jo);
+    expect(paying.apartments.map((apartment) => [apartment.named.name, apartment.payFrom, apartment.commission.percent])).toEqual([["Community A", "team", 137]]);
+    expect(paying).toMatchObject({ total: 2, withoutPay: 1, teamPay: true });
+    expect(JSON.stringify(paying)).not.toContain("ZZSETTER");
+  });
+
+  it("saves pay they typed in on their own row, shows it to them alone and never touches the team's", async () => {
+    const w = world();
+    const before = JSON.stringify(w.communities);
+    const saved = await saveOwnPay(w.deps, jo, { handle: H(2), percent: 80, escortPercent: 100, flat: null, bonus: 50, basis: "market_rent", notes: " Ask for Kim ", confirmed: true });
+    expect(saved).toMatchObject({ payFrom: "mine", commission: { percent: 80, escortPercent: 100, bonus: 50, notes: "Ask for Kim", confirmedOn: "2026-12-24", setByName: "You" } });
+    expect(JSON.stringify(w.communities)).toBe(before);
+    expect(w.pay).toHaveLength(1);
+    expect(w.pay[0]).toMatchObject({ subscriberId: 1, communityId: 2 });
+    expect((await officeCatalog(w.deps, jo)).apartments.map((apartment) => apartment.named.name)).toEqual(["Community B"]);
+    expect((await ownPayHistory(w.deps, jo, H(2))).map((entry) => [entry.percent, entry.setByName])).toEqual([[80, "You"]]);
+    // Another subscriber sees none of it.
+    expect((await officeCatalog(w.deps, sam)).apartments).toEqual([]);
+    expect(await ownPayHistory(w.deps, sam, H(2))).toEqual([]);
+    // All blank takes their row away again.
+    await saveOwnPay(w.deps, jo, { handle: H(2), percent: null, escortPercent: null, flat: null, bonus: null, basis: "unknown", notes: "  ", confirmed: false });
+    expect(w.pay).toHaveLength(0);
+  });
+
+  it("refuses pay on a draft, a paused community or one that is not there", async () => {
+    const w = world();
+    for (const handle of [H(3), H(4), H(99)]) expect(await refusal(() => saveOwnPay(w.deps, jo, { handle, percent: 50, escortPercent: null, flat: null, bonus: null, basis: "unknown", notes: null, confirmed: false }))).toBe("not_found");
+    expect(await refusal(() => ownPayHistory(w.deps, jo, H(3)))).toBe("not_found");
+  });
+});
+
+describe("who they are", () => {
+  it("is never a team lead, the broker or someone with the books, and has their own guest card", () => {
+    expect(officeMe(jo, NOW)).toMatchObject({ name: "Jo Rivers", firstName: "Jo", teamLead: false, broker: false, books: false, linkPath: null, subscriber: true, fubLinked: false, brokerProblems: [] });
+    const card = officeMe(jo, NOW).guestCard!;
+    expect(card.registeredBy).toBe("Hill Country Homes");
+    expect(JSON.stringify(card)).not.toMatch(/Lifestyle Design|LDR/);
+    // No guest card until My brokerage is complete.
+    expect(officeMe(subscriber(1, { brokerageLicense: null }), NOW)).toMatchObject({ guestCard: null, brokerProblems: ["Add your brokerage's Texas license number (digits only)."] });
+  });
+
+  it("speaks to renters in their own name and brokerage, never ours", () => {
+    expect(subscriberOwner(jo)).toEqual({ name: "Jo Rivers", firstName: "Jo", brokerage: "Hill Country Homes" });
+    const texts = [subscriberConsentText(jo), subscriberListMessage({ clientName: "Ana Client", sub: jo, url: "{link}", count: 3 }), subscriberConsentText(subscriber(1, { brokerageName: null })), subscriberListMessage({ clientName: "", sub: subscriber(1, { brokerageName: null }), url: "{link}", count: 1 })];
+    for (const text of texts) expect(text).not.toMatch(/Lifestyle Design|LDR/);
+    expect(texts[0]).toContain("Jo Rivers of Hill Country Homes may call and text you");
+    expect(texts[1]).toBe("Hi Ana, it's Jo with Hill Country Homes. I picked 3 apartments for you. Tap the heart on the ones you like and I'll set up tours: {link}");
+    expect(texts[3]).toBe("Hi there, it's Jo. I picked an apartment for you. Tap the heart on the ones you like and I'll set up tours: {link}");
+  });
+});
+
+describe("lists", () => {
+  it("makes a list that is theirs: their id, the team id nobody has, live picks only", async () => {
+    const w = world();
+    const made = await createOfficeList(w.deps, jo, { clientName: "Ana Client", clientPhone: "512-555-0199", picks: [H(1), H(3), H(1), H(2)] });
+    expect(made).toMatchObject({ count: 2, dropped: 1, clientPhoneDigits: "5125550199" });
+    expect(made.message).toContain("Jo with Hill Country Homes");
+    expect(w.lists[0]).toMatchObject({ subscriberId: 1, locatorTeamId: SUBSCRIBER_TEAM_ID, clientName: "Ana Client", clientPhoneE164: "+15125550199", picks: JSON.stringify([H(1), H(2)]) });
+    expect(SUBSCRIBER_TEAM_ID).toBe(0);
+    expect(await refusal(() => createOfficeList(w.deps, jo, { clientName: "Ana Client", picks: [H(3)] }))).toBe("bad_request");
+    expect(await refusal(() => createOfficeList(w.deps, jo, { clientName: "Ana Client", clientPhone: "12", picks: [H(1)] }))).toBe("bad_request");
+  });
+
+  it("shows a subscriber their own lists only, and only they can turn one off", async () => {
+    const w = world();
+    await createOfficeList(w.deps, jo, { clientName: "Ana Client", picks: [H(1)] });
+    await createOfficeList(w.deps, sam, { clientName: "Sam's Client", picks: [H(2)] });
+    // A team member's list in the same table.
+    w.lists.push({ ...w.lists[0], id: 900, token: "t".repeat(48), subscriberId: null, locatorTeamId: 7, clientName: "Team Client" });
+    expect((await officeLists(w.deps, jo)).map((list) => list.clientName)).toEqual(["Ana Client"]);
+    expect((await officeLists(w.deps, sam)).map((list) => list.clientName)).toEqual(["Sam's Client"]);
+    expect(await officeDashboard(w.deps, jo)).toMatchObject({ listsSent: 1, clients: 1 });
+    for (const id of [w.lists[1].id, 900, 12345]) expect(await refusal(() => revokeOfficeList(w.deps, jo, id))).toBe("not_found");
+    expect(w.lists.every((list) => list.revokedAt === null)).toBe(true);
+    await revokeOfficeList(w.deps, jo, w.lists[0].id);
+    expect(w.lists[0].revokedAt).toEqual(NOW);
+  });
+});
+
+describe("leads", () => {
+  it("are their own: never another subscriber's, never the team's", async () => {
+    const w = world();
+    w.leads.push(w.lead(1, 1, "Jo's Renter"), w.lead(2, 2, "Sam's Renter"), w.lead(3, null, "Team Renter"));
+    expect((await officeLeads(w.deps, jo)).map((lead) => lead.name)).toEqual(["Jo's Renter"]);
+    expect((await officeLeads(w.deps, sam)).map((lead) => lead.name)).toEqual(["Sam's Renter"]);
+    const dashboard = await officeDashboard(w.deps, jo);
+    expect(dashboard).toMatchObject({ scope: "mine", newLeads: 1 });
+    expect(JSON.stringify(dashboard)).not.toMatch(/Sam's|Team Renter/);
+  });
+});
+
+describe("lead forms", () => {
+  it("are theirs alone to see, change and pause", async () => {
+    const w = world();
+    const made = await saveOfficeForm(w.deps, jo, { title: "Find my apartment", intro: "Tell me what you need.", fields: [{ id: "q1", label: "Pets?", kind: "yesno", required: false, options: [] }] });
+    expect(made.path).toMatch(/^\/apartments\/f\/[a-f0-9]{48}$/);
+    expect(w.forms[0]).toMatchObject({ subscriberId: 1, ownerTeamId: SUBSCRIBER_TEAM_ID, active: true });
+    w.forms.push({ ...w.forms[0], id: 901, token: "f".repeat(48), subscriberId: null, ownerTeamId: 7, title: "Team form" });
+    expect((await officeForms(w.deps, jo)).forms.map((form) => form.title)).toEqual(["Find my apartment"]);
+    expect((await officeForms(w.deps, sam)).forms).toEqual([]);
+    for (const id of [made.id, 901]) {
+      expect(await refusal(() => saveOfficeForm(w.deps, sam, { id, title: "Taken over", fields: [] }))).toBe("not_found");
+      expect(await refusal(() => setOfficeFormActive(w.deps, sam, { id, active: false }))).toBe("not_found");
+    }
+    expect(await refusal(() => setOfficeFormActive(w.deps, jo, { id: 901, active: false }))).toBe("not_found");
+    expect(w.forms.map((form) => [form.title, form.active])).toEqual([["Find my apartment", true], ["Team form", true]]);
+    await setOfficeFormActive(w.deps, jo, { id: made.id, active: false });
+    expect(w.forms[0].active).toBe(false);
+  });
+
+  it("stops at the form limit and refuses questions that cannot be read", async () => {
+    const w = world();
+    for (let n = 0; n < OFFICE_MAX_FORMS; n += 1) await saveOfficeForm(w.deps, jo, { title: `Form ${n}`, fields: [] });
+    expect(await refusal(() => saveOfficeForm(w.deps, jo, { title: "One more", fields: [] }))).toBe("bad_request");
+    expect(await refusal(() => saveOfficeForm(world().deps, jo, { title: "Bad", fields: [{ nonsense: true }] }))).toBe("bad_request");
+  });
+});
+
+describe("documents", () => {
+  it("saves a guest card as theirs and opens it again for them only", async () => {
+    const w = world();
+    const saved = await saveOfficeDoc(w.deps, jo, { kind: "guest_card", communityHandle: H(1), payload: guestCard(), sentTo: "lee@community.example", markSent: true });
+    expect(saved.lease).toBeNull();
+    expect(w.docs[0]).toMatchObject({ subscriberId: 1, locatorTeamId: SUBSCRIBER_TEAM_ID, kind: "guest_card", communityId: 1, clientName: "Ana Client", sentTo: "lee@community.example", sentAt: NOW, invoiceNumber: null });
+    w.docs.push({ ...w.docs[0], id: 902, subscriberId: null, locatorTeamId: 7 });
+    expect((await officeDocs(w.deps, jo)).map((doc) => [doc.id, doc.communityHandle])).toEqual([[saved.id, H(1)]]);
+    expect(await officeDocs(w.deps, sam)).toEqual([]);
+    for (const id of [saved.id, 902]) expect(await refusal(() => saveOfficeDoc(w.deps, sam, { id, kind: "guest_card", payload: guestCard("Changed") }))).toBe("not_found");
+    expect(await refusal(() => saveOfficeDoc(w.deps, jo, { id: 902, kind: "guest_card", payload: guestCard("Changed") }))).toBe("not_found");
+    expect(w.docs.map((doc) => doc.clientName)).toEqual(["Ana Client", "Ana Client"]);
+  });
+
+  it("keeps the documents that still print our brokerage shut, and needs their brokerage for a guest card", async () => {
+    const w = world();
+    for (const kind of ["lease_confirmation", "apartment_invoice", "listing_invoice"] as const) expect(await refusal(() => saveOfficeDoc(w.deps, jo, { kind, payload: guestCard() }))).toBe("bad_request");
+    expect(await refusal(() => saveOfficeDoc(w.deps, subscriber(1, { brokerName: null }), { kind: "guest_card", payload: guestCard() }))).toBe("bad_request");
+    expect(w.docs).toHaveLength(0);
+  });
+});
+
+describe("their leads go into their own Follow Up Boss", () => {
+  const connected = subscriber(1, { crmKind: "follow_up_boss", crmKeyCipher: sealCrmKey(KEY, SECRET), crmKeyLast4: "wxyz" });
+  const lead = { name: "Ana Maria Client", phone: "+15125550199", email: "ana@example.com", note: "Community A, San Antonio" };
+  const recorder = (status = 200, body: unknown = { person: { id: 5512 } }) => {
+    const calls: Array<{ url: string; auth: string; body: Record<string, unknown> }> = [];
+    const fetcher = (async (url: string, init: RequestInit) => { calls.push({ url: String(url), auth: String((init.headers as Record<string, string>).Authorization), body: JSON.parse(String(init.body)) }); return new Response(JSON.stringify(body), { status }); }) as unknown as typeof fetch;
+    return { calls, fetcher };
+  };
+  const theirAuth = `Basic ${Buffer.from(`${KEY}:`).toString("base64")}`;
+
+  it("sends with their key and never the site's", async () => {
+    const before = process.env.FUB_API_KEY;
+    process.env.FUB_API_KEY = "fka_theSitesOwnKeyMustNeverBeUsedHere";
+    try {
+      const r = recorder();
+      expect(await sendSubscriberLead(connected, lead, { secret: SECRET, fetcher: r.fetcher, now: NOW })).toEqual({ status: "synced", personId: "5512" });
+      expect(r.calls).toHaveLength(1);
+      expect(r.calls[0].url).toBe("https://api.followupboss.com/v1/events");
+      expect(r.calls[0].auth).toBe(theirAuth);
+      expect(r.calls[0].body).toMatchObject({ source: "Lifestyle Design Locators", message: "Community A, San Antonio", person: { firstName: "Ana", lastName: "Maria Client", phones: [{ value: "+15125550199" }], tags: ["Apartment Search"] } });
+      expect(JSON.stringify(r.calls)).not.toContain(Buffer.from("fka_theSitesOwnKeyMustNeverBeUsedHere:").toString("base64"));
+    } finally { if (before === undefined) delete process.env.FUB_API_KEY; else process.env.FUB_API_KEY = before; }
+  });
+
+  it("sends nothing anywhere with no key, a key that no longer opens or a shut office", async () => {
+    const r = recorder();
+    expect(await sendSubscriberLead(jo, lead, { secret: SECRET, fetcher: r.fetcher, now: NOW })).toEqual({ status: "skipped" });
+    expect(await sendSubscriberLead(connected, lead, { secret: "a-different-server-secret-entirely", fetcher: r.fetcher, now: NOW })).toEqual({ status: "skipped" });
+    expect(await sendSubscriberLead({ ...connected, status: "canceled", periodEndsAt: inDays(-1) }, lead, { secret: SECRET, fetcher: r.fetcher, now: NOW })).toEqual({ status: "skipped" });
+    expect(await sendSubscriberNote(jo, { personId: "55", subject: "Loved an apartment", body: "x" }, { secret: SECRET, fetcher: r.fetcher, now: NOW })).toEqual({ ok: false });
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("says failed, with no more than the status number, when their Follow Up Boss refuses or is down", async () => {
+    const refused = recorder(401, { errorMessage: "secret words from the other side" });
+    expect(await sendSubscriberLead(connected, lead, { secret: SECRET, fetcher: refused.fetcher, now: NOW })).toEqual({ status: "failed", error: "Follow Up Boss answered 401" });
+    const down = (async () => { throw new Error(`could not connect with ${KEY}`); }) as unknown as typeof fetch;
+    expect(await sendSubscriberLead(connected, lead, { secret: SECRET, fetcher: down, now: NOW })).toEqual({ status: "failed", error: "Follow Up Boss could not be reached" });
+  });
+
+  it("puts a loved-apartment line on their own contact, with their key", async () => {
+    const r = recorder(200, {});
+    expect(await sendSubscriberNote(connected, { personId: "5512", subject: "Loved an apartment", body: "Ana tapped Love it" }, { secret: SECRET, fetcher: r.fetcher, now: NOW })).toEqual({ ok: true });
+    expect(r.calls[0]).toMatchObject({ url: "https://api.followupboss.com/v1/notes", auth: theirAuth, body: { personId: 5512, subject: "Loved an apartment" } });
+    expect(await sendSubscriberNote(connected, { personId: "not-a-number", subject: "x", body: "y" }, { secret: SECRET, fetcher: r.fetcher, now: NOW })).toEqual({ ok: false });
+    expect(r.calls).toHaveLength(1);
+  });
+});
+
+describe("the two sides stay apart in the code", () => {
+  const team = readFileSync(new URL("./apartmentsRouter.ts", import.meta.url), "utf8");
+  const officeRoutes = readFileSync(new URL("./apartmentsSubscriberOfficeRouter.ts", import.meta.url), "utf8");
+  const leadsSource = readFileSync(new URL("./apartmentsSubscriberLeads.ts", import.meta.url), "utf8");
+  const TABLES = [["apartmentClientLists", "lists"], ["apartmentInquiries", "leads"], ["apartmentLeadForms", "forms"], ["apartmentLeasingDocs", "docs"], ["apartmentLeases", "leases"]] as const;
+  const count = (text: string, pattern: RegExp) => (text.match(pattern) ?? []).length;
+
+  it("every read of lists, leads, forms, documents and leases on the team's side leaves subscribers' rows out", () => {
+    const teamSide = team.slice(team.indexOf("  locator: router({"), team.indexOf("  admin: router({"));
+    expect(teamSide.length).toBeGreaterThan(10_000);
+    for (const [table, key] of TABLES) {
+      const reads = count(teamSide, new RegExp(`\\.from\\(${table}\\)`, "g"));
+      expect(reads).toBeGreaterThan(0);
+      // One "team's rows only" clause for every read, so a new read without one fails here.
+      expect([table, count(teamSide, new RegExp(`teamRows\\.${key}\\b`, "g"))]).toEqual([table, reads]);
+    }
+    for (const [table] of TABLES) expect(team).toMatch(new RegExp(`isNull\\(${table}\\.subscriberId\\)`));
+    // The lease helpers above the routes too.
+    const helpers = team.slice(team.indexOf("function leaseDeps"), team.indexOf("const moneyInput"));
+    expect(count(helpers, /\.from\(apartmentLeases\)/g)).toBe(count(helpers, /teamRows\.leases\b/g));
+  });
+
+  it("the office routes never go through the team's door, its Follow Up Boss key or its pay", () => {
+    for (const word of ["requireLocator", "isLiveDealSession", "searchFubPeople(", "sendToFub", "sendFubNote", "FUB_API_KEY", "toLocatorApartment", "apartmentCommissionHistory", "apartmentLeases", "apartmentTeamLeads", "commitBulkCommissions"]) expect(officeRoutes).not.toContain(word);
+    expect(leadsSource).not.toContain("process.env");
+    for (const word of ["sendToFub", "sendFubNote("]) expect(leadsSource).not.toContain(word);
+    // Every office route starts by finding the signed-in subscriber.
+    const routes = officeRoutes.slice(officeRoutes.indexOf("export const apartmentsOfficeRouter"));
+    expect(count(routes, /publicProcedure/g)).toBe(count(routes, /await office\(ctx\.req, ctx\.res\)/g));
+    expect(count(routes, /publicProcedure/g)).toBeGreaterThan(12);
+  });
+
+  it("a renter on an outside agent's list or form is that agent's: never sent into our Follow Up Boss", () => {
+    const inquire = team.slice(team.indexOf("  inquire: publicProcedure"), team.indexOf("  /** Team only: everything below"));
+    expect(inquire.indexOf("if (who.subscriber) {")).toBeGreaterThan(0);
+    // The subscriber branch returns before the site's own send is reached.
+    expect(inquire.indexOf("if (who.subscriber) {")).toBeLessThan(inquire.indexOf("await sendToFub("));
+    expect(inquire.slice(inquire.indexOf("if (who.subscriber) {"), inquire.indexOf("await sendToFub(")).includes("return { ok: true as const")).toBe(true);
+    const love = team.slice(team.indexOf("  love: publicProcedure"), team.indexOf("  inquire: publicProcedure"));
+    expect(love).toContain("list.subscriberId !== null");
+    expect(love).toContain("sendSubscriberNote(");
+  });
+});

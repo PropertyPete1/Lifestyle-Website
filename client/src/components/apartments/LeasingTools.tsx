@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Sheet } from "@/components/apartments/Sheet";
 import { ClientPicker } from "@/components/apartments/ClientPicker";
 import { trpc } from "@/lib/trpc";
+import { useOffice } from "@/components/apartments/officeApi";
 import type { LocatorApartment } from "@shared/apartments";
 import {
   LDR_LEASING, LEASING_KIND_HELP, LEASING_KIND_LABELS, LEASING_KINDS, PAY_METHODS, PAY_METHOD_LABELS, UNIT_TYPES, VENDOR_PORTALS,
@@ -15,6 +16,7 @@ import {
   confirmationPayPrefill, guestCardText, leaseConfirmationText, leasingBlockers, leasingSubject, listingInvoiceText, listingPaymentLines, longDate, mailtoHref, mdyDate,
   money2, remitLines, todayIso, toNumber, vendorNote,
   type ApartmentInvoiceFields, type GuestCardFields, type LeaseConfirmationFields, type LeasingAgent, type LeasingClient, type LeasingKind, type LeasingPayload, type ListingInvoiceFields, type PayMethod,
+  LDR_GUEST_CARD, type GuestCardBrokerage,
 } from "@shared/apartmentsLeasing";
 
 /**
@@ -75,12 +77,12 @@ const paper = "bg-white text-[#1a1a1a]";
 const kicker = "text-[9px] font-semibold uppercase tracking-[0.08em] text-[#7a7a72]";
 const shown = (value: string | null | undefined) => (value && value.trim() ? value.trim() : "—");
 
-function Letterhead({ title, children }: { title: string; children: React.ReactNode }) {
+function Letterhead({ title, children, lines }: { title: string; children: React.ReactNode; /** A subscriber's own brokerage: name, address, phone and email. Ours when left out. */ lines?: string[] }) {
+  const [brand, ...rest] = lines ?? [LDR_LEASING.brand, `${LDR_LEASING.poBox} • ${LDR_LEASING.cityLine}`, `${LDR_LEASING.phone} • ${LDR_LEASING.email}`];
   return <div className="flex items-start justify-between gap-4 border-b-2 border-[#1a1a1a] pb-3">
     <div className="min-w-0">
-      <div className="font-serif text-[15px] font-bold tracking-[0.12em]">{LDR_LEASING.brand}</div>
-      <div className="text-[10px] text-[#666]">{LDR_LEASING.poBox} • {LDR_LEASING.cityLine}</div>
-      <div className="text-[10px] text-[#666]">{LDR_LEASING.phone} • {LDR_LEASING.email}</div>
+      <div className="break-words font-serif text-[15px] font-bold tracking-[0.12em]">{brand}</div>
+      {rest.map((line) => <div key={line} className="break-words text-[10px] text-[#666]">{line}</div>)}
     </div>
     <div className="min-w-0 max-w-[58%] text-right"><div className="font-serif text-[17px] font-bold tracking-[0.06em]">{title}</div><div className="text-[10.5px] leading-relaxed text-[#444]">{children}</div></div>
   </div>;
@@ -96,25 +98,25 @@ function Line({ label, value }: { label: string; value: string }) {
 }
 const DocFooter = ({ children }: { children: React.ReactNode }) => <div className="mt-4 border-t border-[#e2dfd6] pt-2 text-center text-[9.5px] text-[#777]">{children}</div>;
 
-export function LeasingDocument({ kind, payload, today }: { kind: LeasingKind; payload: LeasingPayload; today: string }) {
+export function LeasingDocument({ kind, payload, today, brokerage }: { kind: LeasingKind; payload: LeasingPayload; today: string; /** A subscriber's own brokerage on the guest card. Ours when left out. */ brokerage?: GuestCardBrokerage | null }) {
   const { agent, client } = payload;
   if (kind === "guest_card") {
     const guest = payload.guest ?? blankGuestCard;
     const budget = toNumber(guest.budget);
     return <div className={`${paper} p-5`} data-leasing-doc="guest_card">
-      <Letterhead title="GUEST CARD">Community: <b>{shown(guest.community)}</b><br />Date: <b>{longDate(today)}</b></Letterhead>
-      <p className="mt-3 border-b border-[#e2dfd6] pb-3 text-[10px] leading-relaxed text-[#666]">{LDR_LEASING.guestCardIntro}</p>
+      <Letterhead title="GUEST CARD" lines={brokerage ? brokerage.letterhead.split("\n") : undefined}>Community: <b>{shown(guest.community)}</b><br />Date: <b>{longDate(today)}</b></Letterhead>
+      <p className="mt-3 border-b border-[#e2dfd6] pb-3 text-[10px] leading-relaxed text-[#666]">{(brokerage ?? LDR_GUEST_CARD).intro}</p>
       <div className="mt-3 grid grid-cols-2 gap-4">
-        <Block title="Referring Agent" name={agent.name} rows={[agent.email, agent.phone, LDR_LEASING.agentLine]} />
+        <Block title="Referring Agent" name={agent.name} rows={[agent.email, agent.phone, (brokerage ?? LDR_GUEST_CARD).agentLine]} />
         <Block title="Prospect / Client" name={client.name} rows={[client.email, client.phone]} />
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
         <Chip label="Community" value={guest.community} /><Chip label="Leasing Contact" value={guest.leasingContact} /><Chip label="Unit Type" value={guest.unitType} />
-        <Chip label="Desired Move-In" value={guest.moveIn ? longDate(guest.moveIn) : ""} /><Chip label="Monthly Budget" value={budget !== null && budget > 0 ? `$${budget.toLocaleString("en-US")}` : ""} /><Chip label="Registered By" value="LDR" />
+        <Chip label="Desired Move-In" value={guest.moveIn ? longDate(guest.moveIn) : ""} /><Chip label="Monthly Budget" value={budget !== null && budget > 0 ? `$${budget.toLocaleString("en-US")}` : ""} /><Chip label="Registered By" value={(brokerage ?? LDR_GUEST_CARD).registeredBy} />
       </div>
       {guest.notes.trim() && <div className="mt-3 rounded border border-[#e2dfd6] bg-[#faf9f6] px-2.5 py-2 text-[11px] text-[#444]"><div className={kicker}>Notes</div><div className="whitespace-pre-line">{guest.notes.trim()}</div></div>}
-      <div className="mt-3 rounded border border-[#c9b37a] bg-[#fbf7ea] px-3 py-2 text-[11px] leading-relaxed"><strong className="block">{LDR_LEASING.guestCardNoticeTitle}</strong>{LDR_LEASING.guestCardNotice}</div>
-      <DocFooter>{LDR_LEASING.legalName} • {LDR_LEASING.ein} • {shown(agent.name)}</DocFooter>
+      <div className="mt-3 rounded border border-[#c9b37a] bg-[#fbf7ea] px-3 py-2 text-[11px] leading-relaxed"><strong className="block">{(brokerage ?? LDR_GUEST_CARD).noticeTitle}</strong>{(brokerage ?? LDR_GUEST_CARD).notice}</div>
+      <DocFooter>{(brokerage ?? LDR_GUEST_CARD).footerName} • {shown(agent.name)}</DocFooter>
     </div>;
   }
   if (kind === "lease_confirmation") {
@@ -192,6 +194,9 @@ function PrintRoot({ children }: { children: React.ReactNode }) {
 /* ── the tool ──────────────────────────────────────────────────────── */
 
 export function LeasingTools({ me, communities, start, onStarted }: { me: Me; communities: LocatorApartment[]; start: LeasingStart | null; onStarted: () => void }) {
+  const { api, officeUtils, subscriber, guestCard } = useOffice();
+  /* An outside agent gets the guest card, printed for their own brokerage. The other three still carry our bank and tax details. */
+  const kinds: readonly LeasingKind[] = subscriber ? ["guest_card"] : LEASING_KINDS;
   const today = todayIso();
   const [kind, setKind] = useState<LeasingKind | null>(null);
   const [agent, setAgent] = useState<LeasingAgent>({ name: me.name, email: me.email ?? "", phone: prettyPhone(me.phoneE164) });
@@ -205,10 +210,9 @@ export function LeasingTools({ me, communities, start, onStarted }: { me: Me; co
   const [docIds, setDocIds] = useState<Partial<Record<LeasingKind, number>>>({});
   const [editAgent, setEditAgent] = useState(false);
   const [preview, setPreview] = useState(false);
-  const utils = trpc.useUtils();
-  const docs = trpc.apartments.locator.docs.useQuery(undefined, { staleTime: 30_000, retry: false });
-  const nextNumber = trpc.apartments.locator.nextInvoiceNumber.useQuery(undefined, { enabled: kind === "apartment_invoice" && !invoice.number, staleTime: 0, retry: false });
-  const save = trpc.apartments.locator.saveDoc.useMutation();
+  const docs = api.docs.useQuery(undefined, { staleTime: 30_000, retry: false });
+  const nextNumber = api.nextInvoiceNumber.useQuery(undefined, { enabled: kind === "apartment_invoice" && !invoice.number, staleTime: 0, retry: false });
+  const save = api.saveDoc.useMutation();
   const community = communities.find((apartment) => apartment.handle === handle) ?? null;
 
   useEffect(() => { if (kind === "apartment_invoice" && !invoice.number && nextNumber.data?.number) setInvoice((current) => (current.number ? current : { ...current, number: nextNumber.data.number })); }, [kind, invoice.number, nextNumber.data]);
@@ -246,9 +250,9 @@ export function LeasingTools({ me, communities, start, onStarted }: { me: Me; co
   const payload: LeasingPayload = { agent, client, guest, confirmation: lease, invoice, listing };
   const blockers = kind ? leasingBlockers(kind, payload) : [];
   const mismatch = commissionMismatch(lease);
-  const text = kind === "guest_card" ? guestCardText(agent, client, guest, today) : kind === "lease_confirmation" ? leaseConfirmationText(agent, client, lease, today) : kind === "apartment_invoice" ? apartmentInvoiceText(agent, client, lease, invoice) : kind === "listing_invoice" ? listingInvoiceText(listing) : "";
+  const text = kind === "guest_card" ? guestCardText(agent, client, guest, today, guestCard ?? undefined) : kind === "lease_confirmation" ? leaseConfirmationText(agent, client, lease, today) : kind === "apartment_invoice" ? apartmentInvoiceText(agent, client, lease, invoice) : kind === "listing_invoice" ? listingInvoiceText(listing) : "";
   const sendTo = kind === "guest_card" ? guest.leasingEmail : kind === "lease_confirmation" ? lease.leasingEmail : kind === "apartment_invoice" ? invoice.sendTo || lease.leasingEmail : listing.ownerEmail;
-  const subject = kind ? leasingSubject(kind, { clientName: client.name, community: kind === "guest_card" ? guest.community : lease.community, number: kind === "listing_invoice" ? listing.number : invoice.number, address: listing.address }) : "";
+  const subject = kind ? leasingSubject(kind, { clientName: client.name, community: kind === "guest_card" ? guest.community : lease.community, number: kind === "listing_invoice" ? listing.number : invoice.number, address: listing.address, brokerage: guestCard?.registeredBy }) : "";
 
   const persist = async (markSent: boolean): Promise<boolean> => {
     if (!kind) return false;
@@ -256,9 +260,9 @@ export function LeasingTools({ me, communities, start, onStarted }: { me: Me; co
     try {
       const result = await save.mutateAsync({ id: docIds[kind] ?? null, kind, communityHandle: kind === "listing_invoice" ? null : handle, payload: slim as unknown as Record<string, unknown>, sentTo: sendTo || null, markSent });
       setDocIds((current) => ({ ...current, [kind]: result.id }));
-      void utils.apartments.locator.docs.invalidate();
+      void officeUtils.docs.invalidate();
       if (result.lease) {
-        void utils.apartments.locator.leases.invalidate();
+        void officeUtils.leases.invalidate();
         if (markSent) toast.success(result.lease.inFollowUpBoss ? `Lease: ${result.lease.stageLabel}. Follow Up Boss is up to date.` : `Lease: ${result.lease.stageLabel}. Follow Up Boss will catch up; see the Leases tab.`);
       }
       return true;
@@ -285,8 +289,15 @@ export function LeasingTools({ me, communities, start, onStarted }: { me: Me; co
   };
   const startNew = (next: LeasingKind) => { setDocIds((current) => ({ ...current, [next]: undefined })); if (next === "apartment_invoice") setInvoice((current) => ({ ...blankApartmentInvoice(today), sendTo: current.sendTo })); setKind(next); window.scrollTo({ top: 0 }); };
 
+  if (subscriber && !guestCard) return <div className="mt-4 rounded-2xl border border-gold/60 bg-card px-5 py-6 text-sm text-foreground" data-leasing-tools="needs-brokerage">
+    <p className="font-serif text-lg font-semibold">Add your brokerage first</p>
+    <p className="mt-1 text-muted-foreground">Your guest card prints your own brokerage's name, license number and broker. Fill in My brokerage on your account page, then come back.</p>
+    <a href="/apartments/agents" className="mt-4 inline-flex min-h-12 items-center justify-center rounded-xl bg-gold px-5 text-base font-semibold text-primary-foreground">Go to my account</a>
+  </div>;
+
   if (!kind) return <div className="mt-4" data-leasing-tools="picker">
-    <div className="grid gap-3 sm:grid-cols-2">{LEASING_KINDS.map((entry) => { const Icon = KIND_ICONS[entry]; return <button key={entry} type="button" onClick={() => startNew(entry)} className="flex min-h-20 items-start gap-3 rounded-2xl border border-border bg-card p-4 text-left hover:border-gold" data-leasing-kind={entry}>
+    {subscriber && <p className="mb-3 text-sm text-muted-foreground" data-leasing-subscriber-note="true">Your guest card prints {guestCard?.registeredBy}. The lease confirmation and the invoices are coming to your office next.</p>}
+    <div className="grid gap-3 sm:grid-cols-2">{kinds.map((entry) => { const Icon = KIND_ICONS[entry]; return <button key={entry} type="button" onClick={() => startNew(entry)} className="flex min-h-20 items-start gap-3 rounded-2xl border border-border bg-card p-4 text-left hover:border-gold" data-leasing-kind={entry}>
       <Icon className="mt-0.5 h-6 w-6 shrink-0 text-gold" /><span><span className="block font-serif text-lg font-semibold text-foreground">{LEASING_KIND_LABELS[entry]}</span><span className="mt-0.5 block text-sm text-muted-foreground">{LEASING_KIND_HELP[entry]}</span></span>
     </button>; })}</div>
     <h3 className="mt-6 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Saved</h3>
@@ -380,13 +391,13 @@ export function LeasingTools({ me, communities, start, onStarted }: { me: Me; co
 
     {preview && <Sheet title={LEASING_KIND_LABELS[kind]} onClose={() => setPreview(false)} wide>
       {blockers.length > 0 && <ul className="mb-3 space-y-1 rounded-xl border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-destructive" data-leasing-blockers={blockers.length}>{blockers.map((blocker) => <li key={blocker} className="flex items-start gap-2"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />{blocker}</li>)}</ul>}
-      <div className="overflow-hidden rounded-xl border border-border shadow-sm"><LeasingDocument kind={kind} payload={payload} today={today} /></div>
+      <div className="overflow-hidden rounded-xl border border-border shadow-sm"><LeasingDocument kind={kind} payload={payload} today={today} brokerage={guestCard} /></div>
       <div className="mt-4 space-y-2">
         <Button type="button" disabled={blockers.length > 0 || save.isPending} className="min-h-14 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={() => void email()} data-leasing-email="true"><Mail className="mr-2 h-5 w-5" />Email {sendTo ? `to ${sendTo}` : "it"}</Button>
         <div className="grid grid-cols-2 gap-2"><Button type="button" variant="outline" className="min-h-12" onClick={() => void print()}><Printer className="mr-2 h-4 w-4" />Save PDF</Button><Button type="button" variant="outline" className="min-h-12" onClick={() => void copyText()}><Copy className="mr-2 h-4 w-4" />Copy text</Button></div>
         <p className="text-xs text-muted-foreground">Email opens your mail app with the document typed in. To attach the PDF as well, tap Save PDF first, then attach it in the email.</p>
       </div>
-      <PrintRoot><LeasingDocument kind={kind} payload={payload} today={today} /></PrintRoot>
+      <PrintRoot><LeasingDocument kind={kind} payload={payload} today={today} brokerage={guestCard} /></PrintRoot>
     </Sheet>}
   </div>;
 }

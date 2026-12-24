@@ -473,10 +473,10 @@ export function listingInvoiceText(listing: ListingInvoiceFields): string {
 
 /* ── sending ───────────────────────────────────────────────────────── */
 
-export function leasingSubject(kind: LeasingKind, input: { clientName: string; community?: string; number?: string; address?: string }): string {
+export function leasingSubject(kind: LeasingKind, input: { clientName: string; community?: string; number?: string; address?: string; /** A subscriber's own brokerage, for their guest card. Ours when left out. */ brokerage?: string | null }): string {
   const client = input.clientName.trim();
   const community = input.community?.trim();
-  if (kind === "guest_card") return `Guest Card: ${client || "prospect"}${community ? ` at ${community}` : ""} (Lifestyle Design Realty)`;
+  if (kind === "guest_card") return `Guest Card: ${client || "prospect"}${community ? ` at ${community}` : ""} (${input.brokerage?.trim() || "Lifestyle Design Realty"})`;
   if (kind === "lease_confirmation") return `Lease Confirmation: ${client || "resident"}${community ? ` at ${community}` : ""} (Lifestyle Design Realty)`;
   if (kind === "apartment_invoice") return `Invoice ${input.number?.trim() || ""}${community ? `: ${community}` : ""}${client ? `, ${client}` : ""} (Lifestyle Design Realty)`.replace(/\s+/g, " ");
   return `Invoice ${input.number?.trim() || ""}${input.address?.trim() ? `: ${input.address.trim()}` : ""} (Lifestyle Design Realty, LLC)`.replace(/\s+/g, " ");

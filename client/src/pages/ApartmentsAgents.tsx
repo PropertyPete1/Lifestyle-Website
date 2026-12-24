@@ -197,6 +197,7 @@ function AccountHome({ account, paymentsOpen, hasBilling, refresh }: { account: 
     <section className={`mt-6 rounded-2xl border p-5 ${access.open ? "border-gold/50 bg-gold/5" : "border-border bg-card"}`} data-subscription={access.reason}>
       <p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Subscription</p>
       <p className="mt-1 text-lg font-semibold text-foreground">{justPaid && !access.open ? "Thank you. Setting up your office…" : access.line}</p>
+      {access.open && <a href="/apartments/office" className="mt-4 inline-flex min-h-12 items-center justify-center rounded-xl bg-gold px-8 text-base font-semibold text-primary-foreground" data-open-office="true">Open my office</a>}
       {!access.open && !justPaid && <>
         <p className="mt-2 text-sm text-muted-foreground">{account.trialAvailable ? `${account.plan.trialDays} days free, then ${account.plan.priceLabel} a ${account.plan.every}. Your card is taken at the start and not charged until the trial ends. Cancel any time.` : `${account.plan.priceLabel} a ${account.plan.every}. Cancel any time.`}</p>
         <Button type="button" disabled={!paymentsOpen || checkout.isPending} onClick={() => { setProblem(null); checkout.mutate(); }} className="mt-4 min-h-12 bg-gold px-8 text-base font-semibold text-primary-foreground hover:bg-gold/90" data-subscribe={paymentsOpen ? "open" : "soon"}>{checkout.isPending ? "Opening…" : account.trialAvailable ? "Start my free trial" : "Subscribe"}</Button>

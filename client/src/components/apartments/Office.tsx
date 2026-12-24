@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, BellRing, CalendarClock, ClipboardList, Heart, Inbox, Pencil, TriangleAlert, Truck, Users, X } from "lucide-react";
 import { trpc } from "@/lib/trpc";
+import { useOffice } from "@/components/apartments/officeApi";
 import type { LocatorApartment } from "@shared/apartments";
 import { gridPay, needLine, nextSort, type GridSort, type GridSortKey, type OfficeNeed } from "@shared/apartmentsOffice";
 import { bedsLabel, rentLabel } from "@/lib/apartments";
@@ -33,7 +34,8 @@ const needIcon = (need: OfficeNeed) => need.kind === "move_passed" ? <CalendarCl
 
 /** The top of the office: my clients, new leads, lists sent, hearts, and what to do first. Each number opens its tab. */
 export function OfficeDashboard({ teamLead, everyone, onEveryone, onOpen, paying }: { teamLead: boolean; everyone: boolean; onEveryone: (everyone: boolean) => void; onOpen: (tab: OfficeTab) => void; paying: number | null }) {
-  const office = trpc.apartments.locator.office.useQuery({ everyone }, { staleTime: 30_000, retry: false });
+  const { api } = useOffice();
+  const office = api.office.useQuery({ everyone }, { staleTime: 30_000, retry: false });
   const data = office.data ?? null;
   const whose = everyone ? "the team's" : "your";
   return <section className="mt-4" aria-label="Dashboard" data-office-dashboard={data ? "ready" : office.isError ? "failed" : "loading"}>
@@ -87,6 +89,7 @@ export function OfficeGrid({ apartments, picked, sort, onSort, onPick, onPickAll
   apartments: LocatorApartment[]; picked: string[]; sort: GridSort; onSort: (sort: GridSort) => void; onPick: (handle: string) => void; onPickAll: () => void; onClearShown: () => void;
   onEditPay: (handle: string) => void; onEdit: (handle: string) => void; onGuestCard: (handle: string) => void;
 }) {
+  const { subscriber } = useOffice();
   const head = "sticky top-0 z-20 border-b border-border bg-secondary px-2.5 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground whitespace-nowrap";
   const cell = "border-b border-border/60 px-2.5 py-1.5 align-middle";
   const allPicked = apartments.length > 0 && apartments.every((apartment) => picked.includes(apartment.handle));
@@ -138,7 +141,7 @@ export function OfficeGrid({ apartments, picked, sort, onSort, onPick, onPickAll
           <td className={`${cell} whitespace-nowrap text-xs ${pay.stale ? "font-medium text-foreground" : "text-muted-foreground"}`} data-cell="confirmed">{pay.state !== "on_file" ? "" : apartment.commission.confirmedOn ? `${shortDay(apartment.commission.confirmedOn)}${pay.stale ? " · call first" : ""}` : "Not confirmed"}</td>
           <td className={`${cell} whitespace-nowrap text-right`}>
             <button type="button" className={`${action} border-border`} onClick={() => onEditPay(apartment.handle)}>Pay</button>{" "}
-            <button type="button" className={`${action} border-border`} aria-label={`Edit ${apartment.named.name}`} onClick={() => onEdit(apartment.handle)}><Pencil className="h-3.5 w-3.5" /></button>{" "}
+            {!subscriber && <><button type="button" className={`${action} border-border`} aria-label={`Edit ${apartment.named.name}`} onClick={() => onEdit(apartment.handle)}><Pencil className="h-3.5 w-3.5" /></button>{" "}</>}
             <button type="button" className={`${action} border-gold/70`} onClick={() => onGuestCard(apartment.handle)} data-guest-card={apartment.handle}>Guest card</button>
           </td>
         </tr>;

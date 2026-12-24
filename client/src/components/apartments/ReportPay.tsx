@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet } from "@/components/apartments/Sheet";
 import { trpc } from "@/lib/trpc";
+import { useOffice } from "@/components/apartments/officeApi";
 import { commissionLabel, type LocatorApartment } from "@shared/apartments";
 import { centralToday, dayLabel, payReportProblems, planPayReport, type PayReport } from "@shared/apartmentsPayReport";
 
@@ -27,10 +28,11 @@ export type ReportPayStart = {
 const digits = (value: string) => { const n = Number(value.replace(/[^0-9]/g, "")); return value.trim() && n > 0 ? n : null; };
 
 export function ReportPaySheet({ start, onClose, onSaved }: { start: ReportPayStart; onClose: () => void; onSaved: () => void }) {
+  const { api } = useOffice();
   const pay = start.apartment?.commission ?? null;
   const today = centralToday();
   const [form, setForm] = useState({ percent: pay?.percent?.toString() ?? "", escort: pay?.escortPercent?.toString() ?? "", flat: pay?.flat?.toString() ?? "", bonus: pay?.bonus?.toString() ?? "", asOf: today, stopped: false, note: "" });
-  const save = trpc.apartments.locator.reportPay.useMutation({
+  const save = api.reportPay.useMutation({
     onSuccess: (result) => {
       if (result.applied) toast.success(result.changes.length ? "Pay updated. Thanks for reporting it." : "Pay confirmed. Nothing changed.");
       else toast.success("Saved in the history. Newer pay stays on file.");

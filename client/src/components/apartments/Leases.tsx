@@ -9,6 +9,7 @@ import { ClientPicker, type PickedClient } from "@/components/apartments/ClientP
 import { CommunityField, type LeasingStart } from "@/components/apartments/LeasingTools";
 import type { ReportPayStart } from "@/components/apartments/ReportPay";
 import { trpc } from "@/lib/trpc";
+import { useOffice } from "@/components/apartments/officeApi";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
 import type { LocatorApartment } from "@shared/apartments";
@@ -43,10 +44,11 @@ function Track({ stage }: { stage: LeaseStage }) {
 }
 
 function SignedSheet({ communities, onClose, onSaved }: { communities: LocatorApartment[]; onClose: () => void; onSaved: () => void }) {
+  const { api } = useOffice();
   const [client, setClient] = useState<PickedClient>({ id: null, name: "", email: "", phone: "" });
   const [community, setCommunity] = useState<{ name: string; handle: string | null }>({ name: "", handle: null });
   const [form, setForm] = useState({ unit: "", moveIn: "", rent: "", commission: "" });
-  const save = trpc.apartments.locator.leaseSigned.useMutation({
+  const save = api.leaseSigned.useMutation({
     onSuccess: (lease) => { toast.success(lease.followUpBoss.inStep ? "Lease saved. It is in Follow Up Boss." : "Lease saved. Follow Up Boss will catch up."); onSaved(); onClose(); },
     onError: (error) => toast.error(error.message || "That did not save."),
   });
@@ -71,8 +73,9 @@ function SignedSheet({ communities, onClose, onSaved }: { communities: LocatorAp
 }
 
 function DetailsSheet({ lease, onClose, onSaved }: { lease: Lease; onClose: () => void; onSaved: () => void }) {
+  const { api } = useOffice();
   const [form, setForm] = useState({ unit: lease.unit ?? "", moveIn: lease.moveInDate ?? "", rent: dollars(lease.rentCents), commission: dollars(lease.commissionCents) });
-  const save = trpc.apartments.locator.updateLease.useMutation({ onSuccess: () => { toast.success("Saved"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "That did not save.") });
+  const save = api.updateLease.useMutation({ onSuccess: () => { toast.success("Saved"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "That did not save.") });
   return <Sheet title={`${lease.clientName} · ${lease.communityName}`} onClose={onClose}>
     <form className="space-y-3" data-lease-details-form="true" onSubmit={(event) => { event.preventDefault(); save.mutate({ id: lease.id, unit: form.unit.trim() || null, moveInDate: form.moveIn || null, rent: form.rent.trim() || null, commission: form.commission.trim() || null }); }}>
       <div className="grid grid-cols-2 gap-3">
@@ -88,8 +91,9 @@ function DetailsSheet({ lease, onClose, onSaved }: { lease: Lease; onClose: () =
 }
 
 function PaidSheet({ lease, onClose, onSaved }: { lease: Lease; onClose: () => void; onSaved: () => void }) {
+  const { api } = useOffice();
   const [amount, setAmount] = useState(dollars(lease.commissionCents));
-  const save = trpc.apartments.locator.leaseStep.useMutation({ onSuccess: () => { toast.success("Payment recorded"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "That did not save.") });
+  const save = api.leaseStep.useMutation({ onSuccess: () => { toast.success("Payment recorded"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "That did not save.") });
   return <Sheet title="Record the payment" onClose={onClose}>
     <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); save.mutate({ id: lease.id, step: "paid", done: true, paid: amount.trim() || null }); }}>
       <p className="text-sm text-foreground">{lease.communityName} paid for {lease.clientName}{lease.invoiceNumber ? ` (invoice ${lease.invoiceNumber})` : ""}.</p>
@@ -153,17 +157,17 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
 }
 
 export function Leases({ communities, broker, onTool, onReportPay }: { communities: LocatorApartment[]; broker: boolean; onTool: (start: LeasingStart) => void; onReportPay: (start: ReportPayStart) => void }) {
-  const leases = trpc.apartments.locator.leases.useQuery(undefined, { staleTime: 15_000 });
-  const utils = trpc.useUtils();
-  const refresh = () => { void utils.apartments.locator.leases.invalidate(); };
+  const { api, officeUtils } = useOffice();
+  const leases = api.leases.useQuery(undefined, { staleTime: 15_000 });
+  const refresh = () => { void officeUtils.leases.invalidate(); };
   const [adding, setAdding] = useState(false);
   const [details, setDetails] = useState<Lease | null>(null);
   const [paying, setPaying] = useState<Lease | null>(null);
   const [show, setShow] = useState<"open" | "paid">("open");
   const onError = (error: { message: string }) => toast.error(error.message || "That did not save.");
-  const step = trpc.apartments.locator.leaseStep.useMutation({ onSuccess: refresh, onError });
-  const qb = trpc.apartments.locator.leaseEnteredInQb.useMutation({ onSuccess: refresh, onError });
-  const retry = trpc.apartments.locator.retryLease.useMutation({ onSuccess: (lease) => { if (lease.followUpBoss.inStep) toast.success("Follow Up Boss is up to date."); else toast.error(lease.followUpBoss.problem ?? "Follow Up Boss did not take it. Try again later."); refresh(); }, onError });
+  const step = api.leaseStep.useMutation({ onSuccess: refresh, onError });
+  const qb = api.leaseEnteredInQb.useMutation({ onSuccess: refresh, onError });
+  const retry = api.retryLease.useMutation({ onSuccess: (lease) => { if (lease.followUpBoss.inStep) toast.success("Follow Up Boss is up to date."); else toast.error(lease.followUpBoss.problem ?? "Follow Up Boss did not take it. Try again later."); refresh(); }, onError });
   const busy = step.isPending || qb.isPending || retry.isPending;
   const all = leases.data ?? [];
   const done = (lease: Lease) => lease.stage === "paid" || lease.stage === "entered_qb";

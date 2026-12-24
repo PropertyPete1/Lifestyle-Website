@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { trpc } from "@/lib/trpc";
+import { useOffice } from "@/components/apartments/officeApi";
 import { lastFour, onEnter, peopleForTyped, personLine, splitTyped, suggestFor, type SuggestPerson } from "@shared/clientSuggest";
 
 /**
@@ -100,8 +101,9 @@ export function ClientNameBox({ value, onChange, search, onTerm, idPrefix = "cli
 }
 
 export function ClientPicker({ value, onChange, idPrefix = "client", required = true }: { value: PickedClient; onChange: (client: PickedClient) => void; idPrefix?: string; required?: boolean }) {
+  const { api } = useOffice();
   const [term, setTerm] = useState("");
-  const search = trpc.apartments.locator.searchClients.useQuery({ query: term }, { enabled: term.length >= 2 && !value.id, staleTime: 30_000, retry: false, placeholderData: (previous) => previous });
+  const search = api.searchClients.useQuery({ query: term }, { enabled: term.length >= 2 && !value.id, staleTime: 30_000, retry: false, placeholderData: (previous) => previous });
   const { people, fresh } = value.id ? { people: [], fresh: false } : peopleForTyped(value.name, term, search.data?.people, search.isPlaceholderData || search.isFetching);
   return <div className="space-y-3" data-client-picker="true">
     <ClientNameBox value={value} onChange={onChange} idPrefix={idPrefix} required={required} onTerm={setTerm} search={{ people, note: fresh ? search.data?.note ?? null : null, failed: fresh && search.isError }} />

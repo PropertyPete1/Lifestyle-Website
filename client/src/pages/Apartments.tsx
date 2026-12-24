@@ -319,7 +319,7 @@ export default function Apartments() {
   return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-page="true">
     {!params.embed && <ApartmentsHeader />}
     <section className={`mx-auto max-w-[1600px] px-4 pb-16 sm:px-6 ${params.embed ? "pt-4" : "pt-8"}`} data-apartments-embed={params.embed ? "true" : undefined}>
-      {locator && <p className="eyebrow text-gold" data-apartments-locator="true">{list ? APARTMENTS_COPY.listFrom(locator.firstName, list.clientName) : APARTMENTS_COPY.sharedBy(locator.name)}</p>}
+      {locator && <p className="eyebrow text-gold" data-apartments-locator="true">{list ? APARTMENTS_COPY.listFrom(locator.firstName, list.clientName) : APARTMENTS_COPY.sharedBy(locator.name)}{locator.brokerage ? ` · ${locator.brokerage}` : ""}</p>}
       <h1 className="mt-1 max-w-3xl font-serif text-3xl font-semibold leading-tight text-foreground sm:text-5xl">{list ? APARTMENTS_COPY.listTitle : APARTMENTS_COPY.title}</h1>
       <p className="mt-3 max-w-2xl text-base text-muted-foreground">{list?.note || APARTMENTS_COPY.sub}</p>
 

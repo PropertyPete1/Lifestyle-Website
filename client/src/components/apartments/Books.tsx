@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { Check, Download, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { trpc } from "@/lib/trpc";
+import { useOffice } from "@/components/apartments/officeApi";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
 import { BROKER_FILTERS, BROKER_FILTER_LABELS, brokerCsv, brokerMatches, brokerRows, brokerSummary, type BrokerFilter } from "@shared/apartmentsBroker";
@@ -26,7 +27,8 @@ const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-
 const count = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
 
 function PipelineLine() {
-  const pipeline = trpc.apartments.locator.leasePipeline.useQuery(undefined, { staleTime: 5 * 60_000, retry: false });
+  const { api } = useOffice();
+  const pipeline = api.leasePipeline.useQuery(undefined, { staleTime: 5 * 60_000, retry: false });
   const state = pipeline.isLoading ? "loading" : pipeline.data?.ok ? "ok" : "problem";
   return <p className={`flex items-start gap-2 rounded-xl border bg-card px-4 py-3 text-sm ${state === "problem" ? "border-destructive/60 text-foreground" : "border-border text-foreground"}`} data-books-pipeline={state}>
     {state === "ok" ? <Check className="mt-0.5 h-4 w-4 shrink-0 text-gold" /> : state === "problem" ? <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" /> : null}
@@ -35,10 +37,10 @@ function PipelineLine() {
 }
 
 export function Books() {
-  const books = trpc.apartments.locator.books.useQuery(undefined, { staleTime: 15_000, retry: false });
-  const utils = trpc.useUtils();
-  const refresh = () => { void utils.apartments.locator.books.invalidate(); void utils.apartments.locator.leases.invalidate(); };
-  const qb = trpc.apartments.locator.leaseEnteredInQb.useMutation({ onSuccess: () => { toast.success("Marked as entered in QuickBooks."); refresh(); }, onError: (error) => toast.error(error.message || "That did not save.") });
+  const { api, officeUtils } = useOffice();
+  const books = api.books.useQuery(undefined, { staleTime: 15_000, retry: false });
+  const refresh = () => { void officeUtils.books.invalidate(); void officeUtils.leases.invalidate(); };
+  const qb = api.leaseEnteredInQb.useMutation({ onSuccess: () => { toast.success("Marked as entered in QuickBooks."); refresh(); }, onError: (error) => toast.error(error.message || "That did not save.") });
   const [filter, setFilter] = useState<BrokerFilter>("all");
   const [agent, setAgent] = useState<number | null>(null);
   const all = books.data?.leases ?? [];

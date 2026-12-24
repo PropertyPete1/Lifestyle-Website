@@ -30,6 +30,7 @@ import Apartments from "./pages/Apartments";
 import ApartmentsTeam from "./pages/ApartmentsTeam";
 import ApartmentsForm from "./pages/ApartmentsForm";
 import ApartmentsAgents from "./pages/ApartmentsAgents";
+import ApartmentsOffice from "./pages/ApartmentsOffice";
 import ApartmentsAdmin from "./pages/ApartmentsAdmin";
 import Admin from "./pages/Admin";
 import { usePageTracking } from "./hooks/usePageTracking";
@@ -100,6 +101,7 @@ function Router() {
       <Route path={"/apartments/team"} component={ApartmentsTeam} />
       {/* Outside agents on the subscription: sign up, sign in, their account. Not linked from anywhere yet. */}
       <Route path={"/apartments/agents"} component={ApartmentsAgents} />
+      <Route path={"/apartments/office"} component={ApartmentsOffice} />
       <Route path={"/apartments/admin"} component={ApartmentsAdmin} />
       <Route path={"/apartments/f/:token"} component={ApartmentsForm} />
       <Route path={"/admin"} component={Admin} />

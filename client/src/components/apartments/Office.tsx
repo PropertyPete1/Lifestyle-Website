@@ -91,7 +91,8 @@ export function OfficeGrid({ apartments, picked, sort, onSort, onPick, onPickAll
   const cell = "border-b border-border/60 px-2.5 py-1.5 align-middle";
   const allPicked = apartments.length > 0 && apartments.every((apartment) => picked.includes(apartment.handle));
   const action = "inline-flex min-h-8 items-center rounded-md border px-2 text-xs font-medium text-foreground hover:border-gold";
-  return <div className="mt-3 max-h-[calc(100vh-11rem)] min-h-[20rem] overflow-auto rounded-2xl border border-border bg-card" data-locator-table={apartments.length} data-office-grid="true">
+  /* With the list tray up, the grid is shorter by the tray's height, so the tray never sits on the last row. */
+  return <div className={`mt-3 ${picked.length > 0 ? "max-h-[calc(100vh-16rem)]" : "max-h-[calc(100vh-11rem)]"} min-h-[20rem] overflow-auto rounded-2xl border border-border bg-card`} data-locator-table={apartments.length} data-office-grid="true">
     <table className="w-full min-w-[1560px] border-separate border-spacing-0 text-[13px] leading-snug tabular-nums">
       <thead><tr>
         {COLUMNS.map((column, index) => {
@@ -121,7 +122,7 @@ export function OfficeGrid({ apartments, picked, sort, onSort, onPick, onPickAll
             </label>
           </td>
           {pay.state === "on_file" ? <>
-            <td className={`${cell} text-right font-semibold text-foreground`} data-cell="send">{pay.flat !== null ? `${money(pay.flat)} flat` : pct(pay.send)}</td>
+            <td className={`${cell} whitespace-nowrap text-right font-semibold text-foreground`} data-cell="send">{pay.flat !== null ? `${money(pay.flat)} flat` : pct(pay.send)}</td>
             <td className={`${cell} text-right text-foreground`} data-cell="escort">{pct(pay.escort)}</td>
             <td className={`${cell} text-right text-foreground`} data-cell="bonus">{pay.bonus !== null ? money(pay.bonus) : ""}</td>
             <td className={`${cell} text-right font-semibold text-gold`} data-cell="estimate">{pay.estimate !== null ? money(pay.estimate) : ""}</td>

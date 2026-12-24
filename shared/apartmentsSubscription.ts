@@ -163,9 +163,9 @@ export const SUBSCRIPTION_STATE = "Texas";
 /** A subscriber stays signed in on a browser this long. */
 export const SUBSCRIBER_SESSION_DAYS = 30;
 export const SUBSCRIBER_COOKIE = "ldr_apt_office";
-/** What a subscriber ticks at sign-up. The code is the only text the site sends them. */
+/** What a subscriber ticks at sign-up. The code is the only text the site sends them; the monthly email is said plainly here (Peter, Dec 24 2026). */
 export const SUBSCRIBER_TERMS_TEXT =
-  "I hold an active Texas real estate license and I am signing up for my own use. I agree that Lifestyle Design Realty may text a sign-in code to the mobile number I entered. Message and data rates may apply.";
+  "I hold an active Texas real estate license and I am signing up for my own use. I agree that Lifestyle Design Realty may check my license number against the Texas Real Estate Commission's public records, may text a sign-in code to the mobile number I entered, and may email me about once a month about this tool. I can unsubscribe from that email at any time. Message and data rates may apply.";
 
 export type SignUpInput = { name: string; email: string; phone: string; license: string; agreed: boolean };
 

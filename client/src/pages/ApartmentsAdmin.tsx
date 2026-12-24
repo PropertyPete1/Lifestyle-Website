@@ -23,7 +23,12 @@ export default function ApartmentsAdmin() {
   });
   const pay = trpc.apartments.admin.subscriberPay.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
   const setPay = trpc.apartments.admin.setSubscriberPay.useMutation({
-    onSuccess: (result) => { toast.success(result.teamPay ? "Outside agents now see the team's pay numbers." : "Outside agents no longer see the team's pay numbers."); void utils.apartments.admin.subscriberPay.invalidate(); },
+    onSuccess: (result) => { toast.success(result.teamPay ? "Licensed outside agents with an open office now see the team's pay numbers." : "Outside agents no longer see the team's pay numbers."); void utils.apartments.admin.subscriberPay.invalidate(); },
+    onError: () => toast.error("That did not save. Try again."),
+  });
+  const queue = trpc.apartments.admin.licenseQueue.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const decide = trpc.apartments.admin.decideLicense.useMutation({
+    onSuccess: (result) => { toast.success(result.state === "approved" ? "Approved. They can start their free trial." : "Declined. Their trial stays off."); void utils.apartments.admin.licenseQueue.invalidate(); },
     onError: () => toast.error("That did not save. Try again."),
   });
   const shell = (children: React.ReactNode) => <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-admin="true">
@@ -56,10 +61,28 @@ export default function ApartmentsAdmin() {
       <p className="text-xs text-muted-foreground">Keys are locked away when saved and are never shown again. To change one, paste the new one. Use Stripe's test keys first.</p>
     </form>
 
+    <section className="mt-12 border-t border-border pt-8" data-license-queue={queue.data ? queue.data.waiting.length : "loading"}>
+      <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">Needs your OK</h2>
+      <p className="mt-2 text-base text-muted-foreground">Every outside agent's license is checked against the state's public records when they sign up, and again each month. Most pass on their own. The ones below could not be settled by the check. Until you answer, they cannot start a trial and never see your team's pay numbers.</p>
+      {queue.data && queue.data.waiting.length === 0 && <p className="mt-4 text-lg font-semibold text-foreground">Nobody is waiting.</p>}
+      <ul className="mt-4 space-y-3">{(queue.data?.waiting ?? []).map((item) => <li key={item.id} className="rounded-2xl border border-border bg-card p-4" data-license-case={item.state}>
+        <p className="break-words text-lg font-semibold text-foreground">{item.name}</p>
+        <p className="mt-0.5 break-words text-sm text-muted-foreground">{item.email} · {item.phoneDisplay}</p>
+        <p className="mt-2 text-base text-foreground">License typed: <b>{item.licenseNumber ?? "none"}</b></p>
+        <p className="mt-1 break-words text-sm text-foreground">{item.note ?? "Not looked up yet."}</p>
+        <p className="mt-1 text-xs text-muted-foreground">You can look the number up yourself on the Texas Real Estate Commission's license holder search.</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button type="button" disabled={decide.isPending} className="min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={() => decide.mutate({ id: item.id, approve: true })} data-license-approve="true">Approve</Button>
+          <Button type="button" variant="outline" disabled={decide.isPending} className="min-h-12 px-6 text-base" onClick={() => { if (window.confirm(`Decline ${item.name}? They will not be able to start a trial.`)) decide.mutate({ id: item.id, approve: false }); }} data-license-decline="true">Decline</Button>
+        </div>
+      </li>)}</ul>
+      {queue.data && <p className="mt-3 text-xs text-muted-foreground">Checked against: {queue.data.source}.</p>}
+    </section>
+
     <section className="mt-12 border-t border-border pt-8" data-subscriber-pay={pay.data ? (pay.data.teamPay ? "on" : "off") : "loading"}>
       <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">What outside agents see</h2>
-      <p className="mt-2 text-base text-muted-foreground">Outside agents always see every live community, its details, specials and photos. This switch decides whether they also see the pay numbers your team gathered.</p>
-      <p className="mt-4 text-lg font-semibold text-foreground">{pay.data ? (pay.data.teamPay ? "On: they see the team's pay numbers." : "Off: they see only the pay they type in themselves.") : "Loading…"}</p>
+      <p className="mt-2 text-base text-muted-foreground">Your own agents always see the pay numbers. An outside agent sees them only with an active license that passed the check (or your OK above) and an open office: the 7-day free trial or a paid month. Nobody else ever does. This switch turns the numbers off for every outside agent at once.</p>
+      <p className="mt-4 text-lg font-semibold text-foreground">{pay.data ? (pay.data.teamPay ? "On: licensed outside agents with an open office see the team's pay numbers." : "Off: outside agents see only the pay they type in themselves.") : "Loading…"}</p>
       {pay.data && <Button type="button" variant="outline" disabled={setPay.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => { if (pay.data.teamPay || window.confirm("Show every outside agent what each community pays your team?")) setPay.mutate({ teamPay: !pay.data.teamPay }); }} data-subscriber-pay-toggle="true">{setPay.isPending ? "Saving…" : pay.data.teamPay ? "Turn it off" : "Turn it on"}</Button>}
       <p className="mt-3 text-xs text-muted-foreground">Either way they never see who on your team set a number, your team's clients, lists, leads, leases or books.</p>
     </section>

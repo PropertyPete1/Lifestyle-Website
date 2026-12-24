@@ -66,7 +66,7 @@ function Door({ onIn }: { onIn: () => void }) {
 
   return <Shell>
     <h1 className="font-serif text-3xl font-semibold leading-tight text-foreground sm:text-4xl">{mode === "signup" ? "Your own apartment locating office" : "Welcome back"}</h1>
-    {mode === "signup" && plan.data && <p className="mt-3 text-base text-muted-foreground" data-plan-line="true">For licensed {plan.data.state} agents. {plan.data.trialDays} days free, then {plan.data.priceLabel} a {plan.data.every}. Cancel any time.</p>}
+    {mode === "signup" && plan.data && <p className="mt-3 text-base text-muted-foreground" data-plan-line="true">For {plan.data.state} agents with an active license. {plan.data.trialDays} days free, then {plan.data.priceLabel} a {plan.data.every}. Cancel any time.</p>}
     {mode === "signin" && <p className="mt-3 text-base text-muted-foreground">Type the mobile number on your account. We text you a code.</p>}
 
     <div className="mt-6 grid grid-cols-2 gap-2" role="tablist" aria-label="Sign up or sign in">
@@ -81,7 +81,7 @@ function Door({ onIn }: { onIn: () => void }) {
       </>}
       <div><Label htmlFor="ag-phone">Mobile number</Label><Input id="ag-phone" required type="tel" inputMode="tel" autoComplete="tel" maxLength={30} value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} className={field} /></div>
       {mode === "signup" && <>
-        <div><Label htmlFor="ag-license">{plan.data?.state ?? "Texas"} license number</Label><Input id="ag-license" required inputMode="numeric" maxLength={20} value={form.license} onChange={(event) => setForm({ ...form, license: event.target.value })} className={field} /></div>
+        <div><Label htmlFor="ag-license">{plan.data?.state ?? "Texas"} license number</Label><Input id="ag-license" required inputMode="numeric" maxLength={20} value={form.license} onChange={(event) => setForm({ ...form, license: event.target.value })} className={field} /><p className="mt-1 text-xs text-muted-foreground">Your own license, and your name above as it is on the license. We check it against the state's public records.</p></div>
         <label className="flex items-start gap-3 text-xs leading-relaxed text-muted-foreground"><input type="checkbox" required className="mt-0.5 h-5 w-5 shrink-0" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} data-terms="true" /><span>{plan.data?.termsText}</span></label>
       </>}
       <Problems lines={problems} />
@@ -200,10 +200,12 @@ function AccountHome({ account, paymentsOpen, hasBilling, refresh }: { account: 
       {access.open && <a href="/apartments/office" className="mt-4 inline-flex min-h-12 items-center justify-center rounded-xl bg-gold px-8 text-base font-semibold text-primary-foreground" data-open-office="true">Open my office</a>}
       {!access.open && !justPaid && <>
         <p className="mt-2 text-sm text-muted-foreground">{account.trialAvailable ? `${account.plan.trialDays} days free, then ${account.plan.priceLabel} a ${account.plan.every}. Your card is taken at the start and not charged until the trial ends. Cancel any time.` : `${account.plan.priceLabel} a ${account.plan.every}. Cancel any time.`}</p>
-        <Button type="button" disabled={!paymentsOpen || checkout.isPending} onClick={() => { setProblem(null); checkout.mutate(); }} className="mt-4 min-h-12 bg-gold px-8 text-base font-semibold text-primary-foreground hover:bg-gold/90" data-subscribe={paymentsOpen ? "open" : "soon"}>{checkout.isPending ? "Opening…" : account.trialAvailable ? "Start my free trial" : "Subscribe"}</Button>
+        <p className="mt-3 text-sm text-foreground" data-license={account.license.state}>{account.license.line}</p>
+        <Button type="button" disabled={!paymentsOpen || !account.license.verified || checkout.isPending} onClick={() => { setProblem(null); checkout.mutate(); }} className="mt-4 min-h-12 bg-gold px-8 text-base font-semibold text-primary-foreground hover:bg-gold/90" data-subscribe={paymentsOpen ? "open" : "soon"}>{checkout.isPending ? "Opening…" : account.trialAvailable ? "Start my free trial" : "Subscribe"}</Button>
         {paymentsOpen ? <p className="mt-2 text-xs text-muted-foreground">You type your card on our payment company's secure page, not here.</p>
           : <p className="mt-2 text-xs text-muted-foreground">Payments are not open yet. Fill in your brokerage below so you are ready the day they are.</p>}
       </>}
+      {access.open && !account.license.verified && <p className="mt-3 text-sm text-foreground" data-license={account.license.state}>{account.license.line}</p>}
       {hasBilling && <button type="button" className="mt-3 block min-h-11 text-sm text-gold underline" disabled={portal.isPending} onClick={() => { setProblem(null); portal.mutate(); }} data-billing-portal="true">{portal.isPending ? "Opening…" : "Change my card or cancel"}</button>}
       {problem && <div className="mt-3"><Problems lines={[problem]} /></div>}
     </section>

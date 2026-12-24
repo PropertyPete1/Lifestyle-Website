@@ -21,7 +21,7 @@ const handle = (n: number) => n.toString(16).padStart(16, "0");
 const sub = (overrides: Partial<ApartmentSubscriber> = {}) => ({
   id: 1, name: "Jo Rivers", email: "jo@example.com", phoneE164: "+15125550142", brokerageName: "Hill Country Homes & Very Long Brokerage Name Realty Group", brokerageLicense: "9001234", brokerName: "Dana Cole", brokerPhone: "512-555-0100",
   brokerEmail: "dana@hillcountryhomes.example", brokerAddressLine: "100 Main St, Suite 4", brokerCityLine: "Austin, TX 78701", status: "trialing", periodEndsAt: new Date(NOW.getTime() + 5 * day), pastDueSince: null, billingCustomerId: null,
-  billingSubscriptionId: null, crmKind: "none", crmKeyCipher: null, crmKeyLast4: null, crmConnectedAt: null, licenseNumber: "712345", termsAgreedAt: NOW, trialStartedAt: NOW, billingEventAt: null, createdAt: NOW, updatedAt: NOW, ...overrides,
+  billingSubscriptionId: null, crmKind: "none", crmKeyCipher: null, crmKeyLast4: null, crmConnectedAt: null, licenseNumber: "712345", termsAgreedAt: NOW, trialStartedAt: NOW, billingEventAt: null, licenseState: "active", licenseCheckedAt: NOW, licenseNote: null, licenseHolderName: null, licenseExpiresOn: null, emailOptOutAt: null, emailToken: null, campaignPersonId: null, campaignTag: null, campaignSyncedAt: null, createdAt: NOW, updatedAt: NOW, ...overrides,
 }) as ApartmentSubscriber;
 
 const NAMES = ["The Arbors at Stone Oak", "Casa Bonita", "Medina Valley Flats", "Riverwalk Lofts on the Museum Reach Very Long Name", "Alamo Heights Terrace", "Creekside Villas", "Pearl District Residences", "Westover Hills Pointe", "Mission Trail Commons", "Cibolo Canyon Ranch", "Olmos Park Place", "Huebner Oaks"];

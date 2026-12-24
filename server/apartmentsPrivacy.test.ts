@@ -18,7 +18,7 @@ import {
   toLocatorApartment,
   toPublicApartment,
 } from "../shared/apartments";
-import { subscriberCommission, toSubscriberApartment, type OwnPay } from "./apartmentsSubscriberOffice";
+import { seesTeamPay, subscriberCommission, teamPayOn, toSubscriberApartment, type OwnPay } from "./apartmentsSubscriberOffice";
 
 /** Every private value is a string that could not appear by coincidence, so a leak is found by searching the JSON. */
 const SECRET = {
@@ -331,7 +331,7 @@ describe("the order renters see by default", () => {
   });
 });
 
-/* An outside agent on the subscription (Dec 24, 2026). The owner's switch decides whether they see the pay the team gathered. Default: off. */
+/* An outside agent on the subscription (Dec 24, 2026). The pay the team gathered goes only to an outside agent with a verified active license and an open office, and only while the owner's switch is on (on by default since Dec 24). */
 describe("what a subscriber receives", () => {
   /** fullRow's pay: 137 send, 151 escort, 263 bonus, paid on net effective, confirmed Dec 21, set by ZZSETTER. */
   const TEAM_PAY = ["137", "151", "263", "net_effective", "2026-12-21", SECRET.commissionNotes, SECRET.commissionSetByName, "4417"];
@@ -378,6 +378,41 @@ describe("what a subscriber receives", () => {
       expect(JSON.stringify(apartment)).not.toContain(SECRET.sourceUrl);
       expect(Object.keys(apartment)).not.toContain("commissionSetByTeamId");
     }
+  });
+
+  /* Peter, Dec 24 2026: the team's numbers go to our own agents, and to an outside agent with a verified active license whose office is open (the 7-day trial included). Nobody else, ever. */
+  it("who gets the team's pay: every subscription status against every license state", () => {
+    const soon = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+    const past = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const longPast = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const offices = [
+      { name: "never subscribed", open: false, row: { status: "none" as const, periodEndsAt: null, pastDueSince: null } },
+      { name: "in the free trial", open: true, row: { status: "trialing" as const, periodEndsAt: soon, pastDueSince: null } },
+      { name: "trial ran out", open: false, row: { status: "trialing" as const, periodEndsAt: past, pastDueSince: null } },
+      { name: "paid", open: true, row: { status: "active" as const, periodEndsAt: soon, pastDueSince: null } },
+      { name: "payment failed, in the grace days", open: true, row: { status: "past_due" as const, periodEndsAt: past, pastDueSince: past } },
+      { name: "payment failed, grace over", open: false, row: { status: "past_due" as const, periodEndsAt: longPast, pastDueSince: longPast } },
+      { name: "canceled, still paid through", open: true, row: { status: "canceled" as const, periodEndsAt: soon, pastDueSince: null } },
+      { name: "canceled and ended", open: false, row: { status: "canceled" as const, periodEndsAt: past, pastDueSince: null } },
+    ];
+    const licenses = [["unchecked", false], ["active", true], ["review", false], ["approved", true], ["declined", false], ["inactive", false]] as const;
+    let shown = 0;
+    for (const office of offices) for (const [licenseState, verified] of licenses) for (const switchOn of [true, false]) {
+      const sees = seesTeamPay({ ...office.row, licenseState }, switchOn);
+      expect(sees, `${office.name} / license ${licenseState} / switch ${switchOn ? "on" : "off"}`).toBe(office.open && verified && switchOn);
+      const apartment = toSubscriberApartment(fullRow(), {}, { own: null, teamPay: sees });
+      if (sees) { shown += 1; expect(apartment.payFrom).toBe("team"); }
+      else for (const value of TEAM_PAY) expect(JSON.stringify(apartment)).not.toContain(value);
+    }
+    // 4 open offices x 2 verified license states, switch on. Everything else got nothing.
+    expect(shown).toBe(8);
+  });
+
+  it("the switch is on unless Peter turned it off, and a missing license state is never a yes", () => {
+    expect([teamPayOn(undefined), teamPayOn(null), teamPayOn("on"), teamPayOn("off")]).toEqual([true, true, true, false]);
+    const open = { status: "active" as const, periodEndsAt: new Date(Date.now() + 86_400_000), pastDueSince: null };
+    expect(seesTeamPay({ ...open, licenseState: undefined as never }, true)).toBe(false);
+    expect(seesTeamPay({ ...open, licenseState: null as never }, true)).toBe(false);
   });
 
   it("a community with no pay of anyone's has none, switch on or off", () => {

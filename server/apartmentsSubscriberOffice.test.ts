@@ -5,7 +5,7 @@ import { sealCrmKey } from "./apartmentsSecrets";
 import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLeads";
 import {
   OFFICE_MAX_FORMS, OfficeError, SUBSCRIBER_TEAM_ID, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, ownPayHistory, revokeOfficeList,
-  saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, subscriberConsentText, subscriberListMessage, subscriberOwner, teamPayOn, type OfficeDeps, type OfficeStore, type OwnPay,
+  saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, subscriberConsentText, subscriberListMessage, subscriberOwner, seesTeamPay, teamPayOn, type OfficeDeps, type OfficeStore, type OwnPay,
 } from "./apartmentsSubscriberOffice";
 
 /* Made-up agents, clients, communities and keys only. Nothing leaves the test. */
@@ -19,7 +19,7 @@ function subscriber(id: number, overrides: Partial<ApartmentSubscriber> = {}): A
   return {
     id, name: id === 1 ? "Jo Rivers" : "Sam Other", email: `agent${id}@example.com`, phoneE164: `+1512555010${id}`, brokerageName: "Hill Country Homes", brokerageLicense: "9001234", brokerName: "Dana Broker", brokerPhone: "512-555-0100",
     brokerEmail: "dana@hillcountryhomes.example", brokerAddressLine: "100 Main St", brokerCityLine: "Austin, TX 78701", status: "active", periodEndsAt: inDays(20), pastDueSince: null, billingCustomerId: null, billingSubscriptionId: null,
-    crmKind: "none", crmKeyCipher: null, crmKeyLast4: null, crmConnectedAt: null, licenseNumber: "712345", termsAgreedAt: NOW, trialStartedAt: null, billingEventAt: null, createdAt: NOW, updatedAt: NOW, ...overrides,
+    crmKind: "none", crmKeyCipher: null, crmKeyLast4: null, crmConnectedAt: null, licenseNumber: "712345", termsAgreedAt: NOW, trialStartedAt: null, billingEventAt: null, licenseState: "active", licenseCheckedAt: NOW, licenseNote: null, licenseHolderName: null, licenseExpiresOn: null, emailOptOutAt: null, emailToken: null, campaignPersonId: null, campaignTag: null, campaignSyncedAt: null, createdAt: NOW, updatedAt: NOW, ...overrides,
   };
 }
 
@@ -92,9 +92,20 @@ const refusal = async (work: () => Promise<unknown> | unknown) => { try { await 
 const guestCard = (name = "Ana Client") => ({ agent: { name: "Jo Rivers", email: "agent1@example.com", phone: "512-555-0101" }, client: { id: null, name, email: "ana@example.com", phone: "512-555-0199" }, guest: { community: "Community A", leasingContact: "", leasingEmail: "", moveIn: "", budget: "", unitType: "", notes: "" } });
 
 describe("the owner's switch", () => {
-  it("is off unless the setting says on", () => {
-    expect([undefined, null, "", "off", "ON", "true", "1"].map(teamPayOn)).toEqual([false, false, false, false, false, false, false]);
-    expect(teamPayOn("on")).toBe(true);
+  it("is on unless Peter turned it off (his Dec 24 decision)", () => {
+    expect([undefined, null, "", "on"].map(teamPayOn)).toEqual([true, true, true, true]);
+    expect(teamPayOn("off")).toBe(false);
+  });
+
+  it("lets the team's pay through only for a verified license with an open office, the free trial included", () => {
+    const open = { status: "trialing" as const, periodEndsAt: inDays(3), pastDueSince: null };
+    expect(seesTeamPay({ ...open, licenseState: "active" }, true, NOW)).toBe(true);
+    expect(seesTeamPay({ ...open, licenseState: "approved" }, true, NOW)).toBe(true);
+    for (const licenseState of ["unchecked", "review", "declined", "inactive"] as const) expect(seesTeamPay({ ...open, licenseState }, true, NOW)).toBe(false);
+    // The switch off shuts it for everyone; a shut office never sees it.
+    expect(seesTeamPay({ ...open, licenseState: "active" }, false, NOW)).toBe(false);
+    expect(seesTeamPay({ status: "trialing", periodEndsAt: inDays(-1), pastDueSince: null, licenseState: "active" }, true, NOW)).toBe(false);
+    expect(seesTeamPay({ status: "none", periodEndsAt: null, pastDueSince: null, licenseState: "active" }, true, NOW)).toBe(false);
   });
 });
 
@@ -138,6 +149,23 @@ describe("communities and pay", () => {
     expect(paying.apartments.map((apartment) => [apartment.named.name, apartment.payFrom, apartment.commission.percent])).toEqual([["Community A", "team", 137]]);
     expect(paying).toMatchObject({ total: 2, withoutPay: 1, teamPay: true });
     expect(JSON.stringify(paying)).not.toContain("ZZSETTER");
+  });
+
+  it("switch on, but the license is not verified: an open office still gets none of the team's numbers", async () => {
+    const w = world({ teamPay: true });
+    for (const licenseState of ["unchecked", "review", "declined", "inactive"] as const) {
+      const waiting = subscriber(1, { licenseState });
+      const all = await officeCatalog(w.deps, waiting, { include: "all" });
+      expect(all).toMatchObject({ total: 2, teamPay: false });
+      const json = JSON.stringify(all);
+      for (const value of ["137", "263", "ZZTEAMNOTE", "ZZSETTER", "4417", "2026-12-21"]) expect(json).not.toContain(value);
+      expect((await officeCatalog(w.deps, waiting)).apartments).toEqual([]);
+      // Typing in their own pay hands back their own numbers only.
+      const saved = await saveOwnPay(w.deps, waiting, { handle: H(1), percent: 61, escortPercent: null, flat: null, bonus: null, basis: "unknown", notes: null, confirmed: false });
+      expect(saved).toMatchObject({ payFrom: "mine", commission: { percent: 61, bonus: null } });
+      expect(JSON.stringify(saved)).not.toContain("137");
+      await saveOwnPay(w.deps, waiting, { handle: H(1), percent: null, escortPercent: null, flat: null, bonus: null, basis: "unknown", notes: null, confirmed: false });
+    }
   });
 
   it("saves pay they typed in on their own row, shows it to them alone and never touches the team's", async () => {

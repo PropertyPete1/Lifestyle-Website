@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { ApartmentSubscriber, InsertApartmentSubscriber } from "../drizzle/schema";
 import { normalizeUsPhone } from "../shared/deals";
+import { licenseLine, licenseRefusal, licenseRowFrom, licenseVerified, type LicenseVerdict } from "../shared/apartmentsLicense";
 import {
   SUBSCRIBER_SESSION_DAYS,
   SUBSCRIPTION_PLAN,
@@ -34,6 +35,8 @@ export type SubscriberStore = {
   byId: (id: number) => Promise<SubscriberRow | null>;
   byPhone: (phoneE164: string) => Promise<SubscriberRow | null>;
   byEmail: (email: string) => Promise<SubscriberRow | null>;
+  /** One account, and so one free trial, per license number. */
+  byLicense: (license: string) => Promise<SubscriberRow | null>;
   /** Returns the new id. Throws when the phone or the email is already taken (both are unique). */
   insert: (values: InsertApartmentSubscriber) => Promise<number>;
   update: (id: number, change: Partial<InsertApartmentSubscriber>) => Promise<void>;
@@ -53,6 +56,10 @@ export type SubscriberDeps = {
   /** Counts a try at the code. False when this number or this address has tried too often. */
   reserveCheck: (input: { phone: string; ip: string }) => Promise<boolean>;
   checkCode: (phoneE164: string, code: string) => Promise<boolean>;
+  /** What the Texas Real Estate Commission's public records say about a license number and the name typed with it. */
+  checkLicense: (license: string, name: string) => Promise<LicenseVerdict>;
+  /** Told about a new account once it is made (the monthly email hand-off). Never stops a sign-up. */
+  onCreated?: (subscriberId: number) => Promise<void> | void;
   now?: () => Date;
   newToken?: () => string;
 };
@@ -77,7 +84,7 @@ const SEND_MESSAGES: Record<CodeSendFailure, string> = {
 };
 
 /** The checks a sign-up or a sign-in has to pass before a code is texted, and again before the code is accepted. */
-async function gate(deps: SubscriberDeps, input: StartInput): Promise<{ ok: true; phone: string; displayPhone: string; existing: SubscriberRow | null; signUp: ReturnType<typeof cleanSignUp> | null } | Refusal> {
+async function gate(deps: SubscriberDeps, input: StartInput): Promise<{ ok: true; phone: string; displayPhone: string; existing: SubscriberRow | null; signUp: ReturnType<typeof cleanSignUp> | null; license: LicenseVerdict | null } | Refusal> {
   const phone = normalizeUsPhone(input.phone);
   if (input.mode === "signup") {
     const typed: SignUpInput = { name: input.signUp?.name ?? "", email: input.signUp?.email ?? "", license: input.signUp?.license ?? "", agreed: input.signUp?.agreed === true, phone: input.phone };
@@ -89,13 +96,21 @@ async function gate(deps: SubscriberDeps, input: StartInput): Promise<{ ok: true
     // One account per person: an email already on another number's account cannot open a second one (and a second free trial).
     const sameEmail = await deps.store.byEmail(signUp.email);
     if (sameEmail && sameEmail.phoneE164 !== phone.e164) return { ok: false, message: "That email is already on an account. Sign in with the mobile number you used for it." };
-    return { ok: true, phone: phone.e164, displayPhone: phone.display, existing, signUp };
+    if (existing) return { ok: true, phone: phone.e164, displayPhone: phone.display, existing, signUp, license: null };
+    // One free trial per license number too.
+    const sameLicense = await deps.store.byLicense(signUp.license);
+    if (sameLicense) return { ok: false, message: "That license number is already on an account. Sign in with the mobile number you used for it.", goTo: "signin" };
+    // An active Texas license is needed before anything else happens: no code is texted and no account is made for a license that is not active, not on file, or a company's.
+    const license = await deps.checkLicense(signUp.license, signUp.name);
+    const refusal = licenseRefusal(signUp.license, license);
+    if (refusal) return { ok: false, message: refusal };
+    return { ok: true, phone: phone.e164, displayPhone: phone.display, existing, signUp, license };
   }
   if (!phone.ok) return { ok: false, message: "Type your mobile number, with the area code." };
   if (await deps.isTeamPhone(phone.e164)) return { ok: false, message: TEAM_MESSAGE, goTo: "team" };
   const existing = await deps.store.byPhone(phone.e164);
   if (!existing) return { ok: false, message: "No account uses that number yet. Sign up first.", goTo: "signup" };
-  return { ok: true, phone: phone.e164, displayPhone: phone.display, existing, signUp: null };
+  return { ok: true, phone: phone.e164, displayPhone: phone.display, existing, signUp: null, license: null };
 }
 
 /** Step one: check what was typed and text a code. Nothing is saved. */
@@ -128,18 +143,21 @@ export async function finishSubscriberCode(deps: SubscriberDeps, input: FinishIn
     // Only a sign-up gets here: gate() refuses a sign-in for a number with no account.
     const signUp = checked.signUp!;
     try {
-      subscriberId = await deps.store.insert({ name: signUp.name, email: signUp.email, phoneE164: checked.phone, licenseNumber: signUp.license, termsAgreedAt: now, status: "none" });
+      // The license was looked up in gate(). What the records said goes on the row; an answer a machine could not settle waits for the owner's OK.
+      const license = licenseRowFrom(checked.license ?? { kind: "review", why: "source_down", holderName: null, expiresOn: null, statusWords: null }, now);
+      subscriberId = await deps.store.insert({ name: signUp.name, email: signUp.email, phoneE164: checked.phone, licenseNumber: signUp.license, termsAgreedAt: now, status: "none", emailToken: randomBytes(24).toString("base64url"), ...license });
       created = true;
     } catch {
       // Two taps at once, or the email was taken in between: whoever owns this number now is signed in; anything else is refused.
       const row = await deps.store.byPhone(checked.phone);
-      if (!row) return { ok: false, message: "That email is already on an account. Sign in with the mobile number you used for it." };
+      if (!row) return { ok: false, message: "That email or license number is already on an account. Sign in with the mobile number you used for it." };
       subscriberId = row.id;
     }
   }
   const sessionToken = deps.newToken?.() ?? randomBytes(32).toString("base64url");
   const expiresAt = new Date(now.getTime() + SUBSCRIBER_SESSION_DAYS * DAY);
   await deps.store.insertSession({ subscriberId, tokenHash: hashSessionToken(sessionToken), expiresAt });
+  if (created) { try { await deps.onCreated?.(subscriberId); } catch { /* the hand-off is tried again later */ } }
   return { ok: true, subscriberId, sessionToken, expiresAt, created };
 }
 
@@ -180,6 +198,10 @@ export function presentSubscriber(row: SubscriberRow, now: Date = new Date()) {
     email: row.email,
     phoneDisplay: phone.ok ? phone.display : row.phoneE164,
     licenseNumber: row.licenseNumber,
+    /** Their own license, as the state's public records have it. `verified` is what opens the trial and the pay numbers. */
+    license: { state: row.licenseState, verified: licenseVerified(row), line: licenseLine(row) },
+    /** Whether they still get the monthly email. */
+    monthlyEmail: row.emailOptOutAt === null,
     broker,
     brokerProblems: brokerProfileProblems(broker),
     status: row.status,
@@ -192,3 +214,20 @@ export function presentSubscriber(row: SubscriberRow, now: Date = new Date()) {
   };
 }
 export type PresentedSubscriber = ReturnType<typeof presentSubscriber>;
+
+/* ── the owner's "Needs your OK" list ──────────────────────────────── */
+
+/** One waiting account as Peter sees it: who signed up, the license they typed, and what the state's records said. Nothing about their clients or their CRM. */
+export function presentLicenseCase(row: SubscriberRow) {
+  const phone = normalizeUsPhone(row.phoneE164);
+  return {
+    id: row.id, name: row.name, email: row.email, phoneDisplay: phone.ok ? phone.display : row.phoneE164, licenseNumber: row.licenseNumber, state: row.licenseState,
+    note: row.licenseNote, holderName: row.licenseHolderName, expiresOn: row.licenseExpiresOn, checkedAt: row.licenseCheckedAt?.toISOString() ?? null, signedUpAt: row.createdAt.toISOString(),
+    subscription: row.status,
+  };
+}
+
+/** What Peter's answer puts on the row. The day he answered is kept as the day it was last looked at, so the monthly look comes a month later. */
+export function licenseDecision(approve: boolean, at: Date): { licenseState: "approved" | "declined"; licenseCheckedAt: Date } {
+  return { licenseState: approve ? "approved" : "declined", licenseCheckedAt: at };
+}

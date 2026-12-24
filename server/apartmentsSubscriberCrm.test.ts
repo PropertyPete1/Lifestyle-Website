@@ -16,7 +16,7 @@ function world(options: { check?: KeyCheck; status?: ApartmentSubscriber["status
   const row = {
     id: 1, name: "Jo Rivers", email: "jo@example.com", phoneE164: "+15125550142", brokerageName: null, brokerageLicense: null, brokerName: null, brokerPhone: null, brokerEmail: null, brokerAddressLine: null, brokerCityLine: null,
     status: options.status ?? "active", periodEndsAt: inDays(20), pastDueSince: null, billingCustomerId: null, billingSubscriptionId: null, crmKind: "none", crmKeyCipher: null, crmKeyLast4: null, crmConnectedAt: null,
-    licenseNumber: "712345", termsAgreedAt: NOW, trialStartedAt: null, createdAt: NOW, updatedAt: NOW,
+    licenseNumber: "712345", termsAgreedAt: NOW, trialStartedAt: null, licenseState: "active", licenseCheckedAt: NOW, licenseNote: null, licenseHolderName: null, licenseExpiresOn: null, emailOptOutAt: null, emailToken: null, campaignPersonId: null, campaignTag: null, campaignSyncedAt: null, createdAt: NOW, updatedAt: NOW,
   } as ApartmentSubscriber;
   const checked: string[] = [];
   const searched: { key: string; query: string }[] = [];

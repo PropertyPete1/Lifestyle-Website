@@ -4,6 +4,7 @@ import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, START
 import { LEASE_NEXT_STEP, LEASE_STAGE_LABELS, isIsoDay, leaseMissing, leaseStage, toCents } from "../shared/apartmentsLeaseFlow";
 import { LEASING_PAYLOAD_MAX, leasingSummary, parseLeasingPayload, type LeasingKind, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { officeSummary } from "../shared/apartmentsOffice";
+import { licenseVerified } from "../shared/apartmentsLicense";
 import { brokerProfileFromRow, brokerProfileProblems, guestCardBrokerage, subscriptionAccess } from "../shared/apartmentsSubscription";
 import { normalizeUsPhone } from "../shared/deals";
 import { listPath, newToken, parseHandles, sortByPay } from "./apartmentsService";
@@ -27,7 +28,20 @@ import type { SubscriberRow } from "./apartmentsSubscribers";
 export const SUBSCRIBER_TEAM_ID = 0;
 /** The owner's switch (site setting): "on" lets subscribers see the pay numbers the team gathered. Anything else is off. */
 export const SUBSCRIBER_TEAM_PAY_SETTING = "apartments.subscriberTeamPay";
-export const teamPayOn = (value: string | null | undefined) => value === "on";
+/**
+ * Peter, Dec 24 2026: the team's numbers go to "Lifestyle Design Realty agents" and to an outside agent who
+ * signed up with a verified active license and whose office is open, the free trial included. So the switch is
+ * ON unless he turns it off ("off" is the only word that shuts it).
+ */
+export const teamPayOn = (value: string | null | undefined) => value !== "off";
+/**
+ * The one rule for who gets the team's pay numbers: the owner's switch is on, the office is open, AND this
+ * account's own license is verified as active (by the state's records or by the owner). An account without a
+ * verified license never gets them, whatever the switch says.
+ */
+export function seesTeamPay(sub: Pick<SubscriberRow, "status" | "periodEndsAt" | "pastDueSince" | "licenseState">, switchOn: boolean, now: Date = new Date()): boolean {
+  return switchOn && licenseVerified(sub) && officeOpen(sub, now);
+}
 export const OFFICE_MAX_FORMS = 25;
 
 export class OfficeError extends Error {
@@ -177,7 +191,8 @@ const nowOf = (deps: OfficeDeps) => deps.now?.() ?? new Date();
  */
 export async function officeCatalog(deps: OfficeDeps, sub: SubscriberRow, input: { filters?: ApartmentFilters; include?: "paying" | "all"; sort?: "pay" | "name" } = {}) {
   mustBeOpen(sub, nowOf(deps));
-  const [rows, pays, teamPay] = await Promise.all([deps.store.liveCommunities(), deps.store.payFor(sub.id), deps.teamPay()]);
+  const [rows, pays, switchOn] = await Promise.all([deps.store.liveCommunities(), deps.store.payFor(sub.id), deps.teamPay()]);
+  const teamPay = seesTeamPay(sub, switchOn, nowOf(deps));
   const live = rows.filter((row) => row.status === "live");
   const ownBy = new Map(pays.map((pay) => [pay.communityId, pay]));
   const payOf = (row: ApartmentCommunity) => ({ own: ownBy.get(row.id) ?? null, teamPay });
@@ -209,7 +224,7 @@ export async function saveOwnPay(deps: OfficeDeps, sub: SubscriberRow, input: Ow
     confirmedOn: input.confirmed ? now.toLocaleDateString("en-CA", { timeZone: "America/Chicago" }) : null,
   });
   const own = (await deps.store.payFor(sub.id)).find((pay) => pay.communityId === row.id) ?? null;
-  return toSubscriberApartment(row, {}, { own, teamPay: await deps.teamPay() });
+  return toSubscriberApartment(row, {}, { own, teamPay: seesTeamPay(sub, await deps.teamPay(), now) });
 }
 
 /** The pay history a subscriber sees for a community: their own current numbers, nothing of the team's. */

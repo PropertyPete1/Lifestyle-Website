@@ -1111,10 +1111,35 @@ export const apartmentSubscribers = mysqlTable(
     trialStartedAt: timestamp("trial_started_at"),
     /** When the newest payment message applied to this row was made, so an older one arriving late changes nothing. */
     billingEventAt: timestamp("billing_event_at"),
+    /**
+     * How their own license stands with the Texas Real Estate Commission's public records (shared/apartmentsLicense.ts).
+     * "active": the records say so and the name matches. "review": a machine could not settle it; Peter decides.
+     * "approved" / "declined": Peter's answer. "inactive": the records say it is not active. Only "active" and
+     * "approved" may start a trial or see the team's pay.
+     */
+    licenseState: mysqlEnum("license_state", ["unchecked", "active", "review", "approved", "declined", "inactive"]).default("unchecked").notNull(),
+    licenseCheckedAt: timestamp("license_checked_at"),
+    /** What the records said, in plain words, for Peter's "Needs your OK" list. */
+    licenseNote: varchar("license_note", { length: 300 }),
+    licenseHolderName: varchar("license_holder_name", { length: 190 }),
+    /** YYYY-MM-DD. */
+    licenseExpiresOn: varchar("license_expires_on", { length: 10 }),
+    /** Set when they unsubscribe from the monthly email. Never cleared by the site: it stops for good. */
+    emailOptOutAt: timestamp("email_opt_out_at"),
+    /** Their own unsubscribe link's token. Opens nothing else. */
+    emailToken: varchar("email_token", { length: 64 }),
+    /** The monthly email hand-off to the brokerage's own Follow Up Boss: the contact made for them and the tag last set. */
+    campaignPersonId: varchar("campaign_person_id", { length: 80 }),
+    campaignTag: varchar("campaign_tag", { length: 60 }),
+    campaignSyncedAt: timestamp("campaign_synced_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },
-  (t) => [uniqueIndex("idx_apartment_subscribers_phone").on(t.phoneE164), uniqueIndex("idx_apartment_subscribers_email").on(t.email), index("idx_apartment_subscribers_billing").on(t.billingCustomerId)]
+  (t) => [
+    uniqueIndex("idx_apartment_subscribers_phone").on(t.phoneE164), uniqueIndex("idx_apartment_subscribers_email").on(t.email), index("idx_apartment_subscribers_billing").on(t.billingCustomerId),
+    // One account, and so one free trial, per license number.
+    uniqueIndex("idx_apartment_subscribers_license").on(t.licenseNumber), uniqueIndex("idx_apartment_subscribers_email_token").on(t.emailToken), index("idx_apartment_subscribers_license_state").on(t.licenseState),
+  ]
 );
 
 /**

@@ -5,6 +5,8 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { apartmentSubscriberSessions, apartmentSubscribers } from "../drizzle/schema";
 import { SUBSCRIBER_COOKIE, SUBSCRIBER_TERMS_TEXT, SUBSCRIPTION_PLAN, SUBSCRIPTION_STATE, SUBSCRIPTION_TRIAL_DAYS } from "../shared/apartmentsSubscription";
+import { licenseLine, licenseRecheckDue, licenseVerified } from "../shared/apartmentsLicense";
+import { checkTrecLicense, recheckLicense } from "./apartmentsLicense";
 import { publicProcedure, router } from "./_core/trpc";
 import {
   finishSubscriberCode,
@@ -38,6 +40,8 @@ const SOURCE = "apartments-office";
 const CHECKS_PER_PHONE_HOUR = 10;
 const CHECKS_PER_IP_HOUR = 30;
 const CRM_CONNECTS_PER_IP_HOUR = 10;
+/** License look-ups a single address may cause each hour. Past that the account waits for the owner's OK instead. */
+const LICENSE_CHECKS_PER_IP_HOUR = 20;
 
 function storeFor(db: Db): SubscriberStore {
   const one = async (where: ReturnType<typeof eq>) => (await db.select().from(apartmentSubscribers).where(where).limit(1))[0] ?? null;
@@ -45,6 +49,7 @@ function storeFor(db: Db): SubscriberStore {
     byId: (id) => one(eq(apartmentSubscribers.id, id)),
     byPhone: (phone) => one(eq(apartmentSubscribers.phoneE164, phone)),
     byEmail: (email) => one(eq(apartmentSubscribers.email, email)),
+    byLicense: (license) => one(eq(apartmentSubscribers.licenseNumber, license)),
     insert: async (values) => (await db.insert(apartmentSubscribers).values(values).$returningId())[0].id,
     update: async (id, change) => { await db.update(apartmentSubscribers).set(change).where(eq(apartmentSubscribers.id, id)); },
     insertSession: async (values) => { await db.insert(apartmentSubscriberSessions).values(values); },
@@ -60,9 +65,15 @@ async function requireStore(): Promise<SubscriberStore> {
 }
 
 /** The live pieces: the site's own code texts (the same service the team signs in with) and its send limits. */
-function liveDeps(store: SubscriberStore): SubscriberDeps {
+function liveDeps(store: SubscriberStore, ip: string): SubscriberDeps {
   return {
     store,
+    // The state's public license records, with a limit per address so this page cannot be used to hammer them.
+    checkLicense: async (license, name) => {
+      if ((await rateLimitCount("apt_office_license_check", new Date(Date.now() - 60 * 60_000), { ip })) >= LICENSE_CHECKS_PER_IP_HOUR) return { kind: "review", why: "source_down", holderName: null, expiresOn: null, statusWords: null };
+      await logDealEvent({ kind: "apt_office_license_check", sourceCode: SOURCE, ip });
+      return checkTrecLicense(license, name);
+    },
     isTeamPhone,
     reserveSend: ({ phone, ip, deviceHash }) => reserveVerificationAttempt({ phone, sourceCode: SOURCE, deviceHash, ip, channel: "sms", isTest: false }),
     sendCode: (phone) => sendTwilioVerify(phone, "sms"),
@@ -90,6 +101,24 @@ export async function subscriberFromRequest(req: Request): Promise<SubscriberRow
   return db ? subscriberForToken(storeFor(db), token) : null;
 }
 
+const licenseLooks = new Set<number>();
+/**
+ * Looks a subscriber's license up again when it is due (never checked, a month old, the trial just turned into
+ * a paid month, or still waiting). `wait` holds the request for the answer; without it the look runs behind the
+ * request and the next one sees the result. One look per account at a time.
+ */
+export async function licenseLookedAt(row: SubscriberRow, wait = false): Promise<SubscriberRow> {
+  if (!licenseRecheckDue(row, new Date(), SUBSCRIPTION_TRIAL_DAYS) || licenseLooks.has(row.id)) return row;
+  const db = await getDb();
+  if (!db) return row;
+  const store = storeFor(db);
+  licenseLooks.add(row.id);
+  const look = recheckLicense({ check: checkTrecLicense, store: { update: (id, change) => store.update(id, change) } }, row).catch(() => null).finally(() => licenseLooks.delete(row.id));
+  if (!wait) return row;
+  await look;
+  return (await store.byId(row.id)) ?? row;
+}
+
 async function requireSubscriber(req: Request, res: Response): Promise<{ row: SubscriberRow; store: SubscriberStore }> {
   dealsPublicHeaders(res);
   const store = await requireStore();
@@ -113,14 +142,18 @@ export const apartmentsSubscriberRouter = router({
   /** Who is signed in on this browser, if anyone. */
   me: publicProcedure.query(async ({ ctx }) => {
     dealsPublicHeaders(ctx.res);
-    const row = await subscriberFromRequest(ctx.req);
-    if (!row) return { signedIn: false as const, account: null, paymentsOpen: false, hasBilling: false };
+    const signedIn = await subscriberFromRequest(ctx.req);
+    if (!signedIn) return { signedIn: false as const, account: null, paymentsOpen: false, hasBilling: false };
+    const row = await licenseLookedAt(signedIn, true);
     return { signedIn: true as const, account: presentSubscriber(row), paymentsOpen: paymentsOpen(await loadBillingKeys(billingSettingsStore)), hasBilling: Boolean(row.billingCustomerId) };
   }),
 
   /** "Start my free trial" / "Subscribe": opens the payment company's own checkout page. The card is typed there, never here. */
   startCheckout: publicProcedure.mutation(async ({ ctx }) => {
-    const { row } = await requireSubscriber(ctx.req, ctx.res);
+    const { row: signedIn } = await requireSubscriber(ctx.req, ctx.res);
+    // An active Texas license comes first: no trial and no subscription starts on a license that is not confirmed.
+    const row = await licenseLookedAt(signedIn, true);
+    if (!licenseVerified(row)) return { ok: false as const, message: licenseLine(row) };
     const result = await openCheckout(await loadBillingKeys(billingSettingsStore), { subscriberId: row.id, email: row.email, customerId: row.billingCustomerId, trial: row.trialStartedAt === null, origin: siteOrigin() });
     return result.ok ? { ok: true as const, url: result.url } : { ok: false as const, message: result.message };
   }),
@@ -136,7 +169,8 @@ export const apartmentsSubscriberRouter = router({
   sendCode: publicProcedure.input(startInput).mutation(async ({ ctx, input }) => {
     dealsPublicHeaders(ctx.res);
     const { deviceHash } = ensureDealsCookies(ctx.req, ctx.res);
-    const result = await startSubscriberCode(liveDeps(await requireStore()), input, { ip: realClientIp(ctx.req), deviceHash });
+    const ip = realClientIp(ctx.req);
+    const result = await startSubscriberCode(liveDeps(await requireStore(), ip), input, { ip, deviceHash });
     return result.ok ? { ok: true as const, displayPhone: result.displayPhone } : refuse(result);
   }),
 
@@ -145,7 +179,8 @@ export const apartmentsSubscriberRouter = router({
     dealsPublicHeaders(ctx.res);
     const { deviceHash } = ensureDealsCookies(ctx.req, ctx.res);
     const store = await requireStore();
-    const result = await finishSubscriberCode(liveDeps(store), input, { ip: realClientIp(ctx.req), deviceHash });
+    const ip = realClientIp(ctx.req);
+    const result = await finishSubscriberCode(liveDeps(store, ip), input, { ip, deviceHash });
     if (!result.ok) return refuse(result);
     ctx.res.cookie(SUBSCRIBER_COOKIE, result.sessionToken, cookieOptions(result.expiresAt.getTime() - Date.now()));
     const row = await store.byId(result.subscriberId);

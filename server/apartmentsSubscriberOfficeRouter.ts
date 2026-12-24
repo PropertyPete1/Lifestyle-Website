@@ -14,7 +14,7 @@ import {
   OfficeError, SUBSCRIBER_TEAM_PAY_SETTING, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, officeOpen, ownPayHistory, revokeOfficeList,
   saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, teamPayOn, type OfficeDeps, type OfficeStore,
 } from "./apartmentsSubscriberOffice";
-import { subscriberFromRequest } from "./apartmentsSubscriberRouter";
+import { licenseLookedAt, subscriberFromRequest } from "./apartmentsSubscriberRouter";
 import type { SubscriberRow } from "./apartmentsSubscribers";
 import { getDb, getSiteSettings } from "./db";
 import { dealsPublicHeaders } from "./dealsService";
@@ -76,7 +76,7 @@ function officeStore(db: Db): OfficeStore {
   };
 }
 
-/** The owner's switch, read from the site's settings each time: off unless it says "on". */
+/** The owner's switch, read from the site's settings each time: on unless it says "off". Who it lets through is decided by seesTeamPay. */
 export async function subscriberTeamPay(): Promise<boolean> {
   const [row] = await getSiteSettings([SUBSCRIBER_TEAM_PAY_SETTING]);
   return teamPayOn(row?.value);
@@ -93,6 +93,8 @@ async function office(req: Request, res: Response): Promise<{ sub: SubscriberRow
   dealsPublicHeaders(res);
   const sub = await subscriberFromRequest(req);
   if (!sub) throw new TRPCError({ code: "UNAUTHORIZED", message: "Sign in to open your office." });
+  // Their license is looked up again when it is due (monthly, and when a trial turns into a paid month). It runs behind this request.
+  void licenseLookedAt(sub);
   const db = await getDb();
   if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Your office is unavailable right now." });
   return { sub, db, deps: { store: officeStore(db), teamPay: subscriberTeamPay } };

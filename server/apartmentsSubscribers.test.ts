@@ -2,10 +2,13 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ApartmentSubscriber, InsertApartmentSubscriber } from "../drizzle/schema";
 import { SUBSCRIBER_SESSION_DAYS, signUpProblems, tidyCode } from "../shared/apartmentsSubscription";
+import type { LicenseVerdict } from "../shared/apartmentsLicense";
 import { sealCrmKey } from "./apartmentsSecrets";
 import {
   finishSubscriberCode,
   hashSessionToken,
+  licenseDecision,
+  presentLicenseCase,
   presentSubscriber,
   saveBrokerProfile,
   signOutSubscriber,
@@ -23,22 +26,28 @@ const JO_PHONE = "(512) 555-0142";
 const JO_E164 = "+15125550142";
 const TEAM_E164 = "+12105550111";
 
-function world(options: { teamPhones?: string[]; sendFails?: "cannot_receive" | "twilio"; sendLimit?: "rate_limited" | "daily_cap"; checksAllowed?: number } = {}) {
+const ACTIVE: LicenseVerdict = { kind: "active", holderName: "JO RIVERS", expiresOn: "2028-01-31", statusWords: "Active" };
+function world(options: { license?: LicenseVerdict | ((license: string) => LicenseVerdict); teamPhones?: string[]; sendFails?: "cannot_receive" | "twilio"; sendLimit?: "rate_limited" | "daily_cap"; checksAllowed?: number } = {}) {
   const rows: ApartmentSubscriber[] = [];
   const sessions: { subscriberId: number; tokenHash: string; expiresAt: Date; revokedAt: Date | null }[] = [];
   const sent: string[] = [];
+  const licenseLooks: Array<[string, string]> = [];
+  const made: number[] = [];
   let checks = 0;
   let tokens = 0;
   const store: SubscriberStore = {
     byId: async (id) => rows.find((row) => row.id === id) ?? null,
     byPhone: async (phone) => rows.find((row) => row.phoneE164 === phone) ?? null,
     byEmail: async (email) => rows.find((row) => row.email === email) ?? null,
+    byLicense: async (license) => rows.find((row) => row.licenseNumber === license) ?? null,
     insert: async (values: InsertApartmentSubscriber) => {
-      if (rows.some((row) => row.phoneE164 === values.phoneE164 || row.email === values.email)) throw new Error("Duplicate entry");
+      if (rows.some((row) => row.phoneE164 === values.phoneE164 || row.email === values.email || (values.licenseNumber && row.licenseNumber === values.licenseNumber))) throw new Error("Duplicate entry");
       const row = {
         id: rows.length + 1, name: values.name, email: values.email, phoneE164: values.phoneE164, brokerageName: null, brokerageLicense: null, brokerName: null, brokerPhone: null, brokerEmail: null,
         brokerAddressLine: null, brokerCityLine: null, status: values.status ?? "none", periodEndsAt: null, pastDueSince: null, billingCustomerId: null, billingSubscriptionId: null, crmKind: "none", crmKeyCipher: null,
-        crmKeyLast4: null, crmConnectedAt: null, licenseNumber: values.licenseNumber ?? null, termsAgreedAt: values.termsAgreedAt ?? null, trialStartedAt: null, createdAt: NOW, updatedAt: NOW,
+        crmKeyLast4: null, crmConnectedAt: null, licenseNumber: values.licenseNumber ?? null, termsAgreedAt: values.termsAgreedAt ?? null, trialStartedAt: null,
+        licenseState: values.licenseState ?? "unchecked", licenseCheckedAt: values.licenseCheckedAt ?? null, licenseNote: values.licenseNote ?? null, licenseHolderName: values.licenseHolderName ?? null, licenseExpiresOn: values.licenseExpiresOn ?? null,
+        emailOptOutAt: null, emailToken: values.emailToken ?? null, campaignPersonId: null, campaignTag: null, campaignSyncedAt: null, createdAt: NOW, updatedAt: NOW,
       } as ApartmentSubscriber;
       rows.push(row);
       return row.id;
@@ -50,6 +59,8 @@ function world(options: { teamPhones?: string[]; sendFails?: "cannot_receive" | 
   };
   const deps: SubscriberDeps = {
     store,
+    checkLicense: async (license, name) => { licenseLooks.push([license, name]); return typeof options.license === "function" ? options.license(license) : options.license ?? ACTIVE; },
+    onCreated: (id) => { made.push(id); },
     isTeamPhone: async (phone) => (options.teamPhones ?? [TEAM_E164]).includes(phone),
     reserveSend: async () => (options.sendLimit ? { ok: false, kind: options.sendLimit } : { ok: true }),
     sendCode: async (phone) => { if (options.sendFails) return { ok: false, reason: options.sendFails }; sent.push(phone); return { ok: true }; },
@@ -58,7 +69,7 @@ function world(options: { teamPhones?: string[]; sendFails?: "cannot_receive" | 
     now: () => NOW,
     newToken: () => `session-token-number-${(tokens += 1)}-padding`,
   };
-  return { deps, store, rows, sessions, sent };
+  return { deps, store, rows, sessions, sent, licenseLooks, made };
 }
 
 const signUp = (overrides: Partial<typeof JO> = {}, phone = JO_PHONE) => ({ mode: "signup" as const, phone, signUp: { ...JO, ...overrides } });
@@ -148,6 +159,73 @@ describe("signing up", () => {
   });
 });
 
+describe("the license check at sign-up (an active Texas license is needed for the free trial)", () => {
+  it("an active license with the same name goes ahead, and the row says the state confirmed it", async () => {
+    const w = world();
+    expect((await startSubscriberCode(w.deps, signUp(), CALLER)).ok).toBe(true);
+    // The number is looked up as digits, with the name as typed and tidied.
+    expect(w.licenseLooks[0]).toEqual(["712345", "Jo Rivers"]);
+    await finishSubscriberCode(w.deps, { ...signUp(), code: "123456" }, CALLER);
+    expect(w.rows[0]).toMatchObject({ licenseState: "active", licenseCheckedAt: NOW, licenseHolderName: "JO RIVERS", licenseExpiresOn: "2028-01-31" });
+    expect(w.rows[0].emailToken).toMatch(/^[A-Za-z0-9_-]{30,}$/);
+    expect(presentSubscriber(w.rows[0], NOW).license).toEqual({ state: "active", verified: true, line: "License 712345 is active with the Texas Real Estate Commission." });
+    expect(w.made).toEqual([1]);
+  });
+
+  it("not active, not on file or a company's: no code is texted, no account is made, and the message is plain", async () => {
+    const cases: Array<[LicenseVerdict, RegExp]> = [
+      [{ kind: "inactive", holderName: "JO RIVERS", expiresOn: "2025-01-31", statusWords: "Expired more than 6 months" }, /is not active right now \(they say "Expired more than 6 months"\)/],
+      [{ kind: "not_found" }, /could not find license 712345 in the Texas Real Estate Commission's records/],
+      [{ kind: "company", holderName: "RIVERS REALTY LLC" }, /belongs to a company/],
+    ];
+    for (const [license, message] of cases) {
+      const w = world({ license });
+      const start = await startSubscriberCode(w.deps, signUp(), CALLER);
+      expect(start.ok).toBe(false);
+      if (!start.ok) expect(start.message).toMatch(message);
+      expect((await finishSubscriberCode(w.deps, { ...signUp(), code: "123456" }, CALLER)).ok).toBe(false);
+      expect([w.sent, w.rows, w.sessions, w.made]).toEqual([[], [], [], []]);
+    }
+  });
+
+  it("when a machine cannot settle it, the account is made but waits for the owner's OK", async () => {
+    for (const why of ["source_down", "name_close", "name_different", "probation", "unknown_status", "past_expiration"] as const) {
+      const w = world({ license: { kind: "review", why, holderName: why === "source_down" ? null : "JOANNA RIVERS", expiresOn: null, statusWords: why === "source_down" ? null : "Active" } });
+      expect((await startSubscriberCode(w.deps, signUp(), CALLER)).ok).toBe(true);
+      expect((await finishSubscriberCode(w.deps, { ...signUp(), code: "123456" }, CALLER)).ok).toBe(true);
+      expect(w.rows[0].licenseState).toBe("review");
+      const shown = presentSubscriber(w.rows[0], NOW);
+      expect(shown.license).toMatchObject({ state: "review", verified: false });
+      expect(shown.license.line).toMatch(/confirming license 712345 by hand/);
+      expect(presentLicenseCase(w.rows[0])).toMatchObject({ id: 1, name: "Jo Rivers", licenseNumber: "712345", state: "review" });
+    }
+  });
+
+  it("one account, and one free trial, per license number", async () => {
+    const w = world();
+    await finishSubscriberCode(w.deps, { ...signUp(), code: "123456" }, CALLER);
+    const again = await startSubscriberCode(w.deps, signUp({ name: "Jo Rivers", email: "second@example.com" }, "512-555-0177"), CALLER);
+    expect(again).toMatchObject({ ok: false, goTo: "signin", message: "That license number is already on an account. Sign in with the mobile number you used for it." });
+    expect((await finishSubscriberCode(w.deps, { ...signUp({ email: "second@example.com" }, "512-555-0177"), code: "123456" }, CALLER)).ok).toBe(false);
+    expect(w.rows).toHaveLength(1);
+    expect(w.sent).toEqual([]);
+  });
+
+  it("Peter's answer: approve opens it, decline keeps it shut", () => {
+    expect(licenseDecision(true, NOW)).toEqual({ licenseState: "approved", licenseCheckedAt: NOW });
+    expect(licenseDecision(false, NOW)).toEqual({ licenseState: "declined", licenseCheckedAt: NOW });
+  });
+
+  it("a sign-in never looks a license up", async () => {
+    const w = world();
+    await finishSubscriberCode(w.deps, { ...signUp(), code: "123456" }, CALLER);
+    const looks = w.licenseLooks.length;
+    await startSubscriberCode(w.deps, { mode: "signin", phone: JO_PHONE }, CALLER);
+    await finishSubscriberCode(w.deps, { mode: "signin", phone: JO_PHONE, code: "123456" }, CALLER);
+    expect(w.licenseLooks.length).toBe(looks);
+  });
+});
+
 describe("signing in", () => {
   it("texts a code to a number with an account and signs it in", async () => {
     const w = world();
@@ -201,7 +279,7 @@ describe("what a subscriber's browser receives", () => {
     expect(shown.access).toMatchObject({ open: false, reason: "not_subscribed" });
     expect(shown.plan).toEqual({ priceLabel: "$19.99", every: "month", trialDays: 7 });
     const wire = JSON.stringify(shown);
-    for (const hidden of [cipher, "fka_made_up_key_for_tests", "cus_madeUp123", "sub_madeUp456", "7341", "crmKeyCipher", "billingCustomerId", "billingSubscriptionId"]) expect(wire).not.toContain(hidden);
+    for (const hidden of [cipher, "fka_made_up_key_for_tests", "cus_madeUp123", "sub_madeUp456", "7341", "crmKeyCipher", "billingCustomerId", "billingSubscriptionId", w.rows[0].emailToken!, "emailToken", "licenseNote", "campaign"]) expect(wire).not.toContain(hidden);
   });
 
   it("offers the free trial once", async () => {

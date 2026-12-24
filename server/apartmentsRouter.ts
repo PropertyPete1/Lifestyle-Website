@@ -1,5 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { licenseDecision, presentLicenseCase } from "./apartmentsSubscribers";
+import { TREC_SOURCE_NAME } from "./apartmentsLicense";
 import { z } from "zod";
 import {
   apartmentClientLists,
@@ -16,6 +18,7 @@ import {
   type ApartmentCommunity,
   type ApartmentFloorplan,
   type ApartmentLease,
+  apartmentSubscribers,
 } from "../drizzle/schema";
 import {
   APARTMENT_MARKETS,
@@ -1033,6 +1036,24 @@ export const apartmentsRouter = router({
     setSubscriberPay: adminProcedure.input(z.object({ teamPay: z.boolean() })).mutation(async ({ input }) => {
       await setSiteSetting(SUBSCRIBER_TEAM_PAY_SETTING, input.teamPay ? "on" : "off");
       return { teamPay: await subscriberTeamPay() };
+    }),
+    /**
+     * "Needs your OK": outside agents whose license a machine could not settle (the state's records were down,
+     * the name is close but not the same), or whose license has gone inactive since. Their trial button stays off
+     * and they never see the team's pay until Peter approves.
+     */
+    licenseQueue: adminProcedure.query(async () => {
+      const db = await requireDb();
+      const rows = await db.select().from(apartmentSubscribers).where(inArray(apartmentSubscribers.licenseState, ["review", "inactive", "unchecked"])).orderBy(desc(apartmentSubscribers.createdAt)).limit(200);
+      return { source: TREC_SOURCE_NAME, waiting: rows.map(presentLicenseCase) };
+    }),
+    /** Peter's answer for one account. Approve opens their trial button and, with the switch on, the pay numbers; decline keeps both shut. */
+    decideLicense: adminProcedure.input(z.object({ id: z.number().int().positive(), approve: z.boolean() })).mutation(async ({ input }) => {
+      const db = await requireDb();
+      const [row] = await db.select().from(apartmentSubscribers).where(eq(apartmentSubscribers.id, input.id)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "That account was not found." });
+      await db.update(apartmentSubscribers).set(licenseDecision(input.approve, new Date())).where(eq(apartmentSubscribers.id, input.id));
+      return { ok: true as const, state: input.approve ? "approved" as const : "declined" as const };
     }),
     /** The two payment keys: whether each is saved and how it ends. Never a key. */
     billingKeys: adminProcedure.query(async () => billingKeyStatus(await loadBillingKeys(billingSettingsStore))),

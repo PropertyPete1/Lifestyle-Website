@@ -7,11 +7,12 @@ import superjson from "superjson";
 
 const out = process.argv[2] ?? ".";
 const base = process.env.PREVIEW_URL ?? "http://localhost:5199";
-const plan = { name: "Lifestyle Design Locators", priceLabel: "$19.99", every: "month", trialDays: 7, state: "Texas", termsText: "I hold an active Texas real estate license and I am signing up for my own use. I agree that Lifestyle Design Realty may text a sign-in code to the mobile number I entered. Message and data rates may apply." };
+const plan = { name: "Lifestyle Design Locators", priceLabel: "$19.99", every: "month", trialDays: 7, state: "Texas", termsText: "I hold an active Texas real estate license and I am signing up for my own use. I agree that Lifestyle Design Realty may check my license number against the Texas Real Estate Commission's public records, may text a sign-in code to the mobile number I entered, and may email me about once a month about this tool. I can unsubscribe from that email at any time. Message and data rates may apply." };
 const blank = { brokerageName: "", brokerageLicense: "", brokerName: "", brokerPhone: "", brokerEmail: "", addressLine: "", cityLine: "" };
 const account = (broker = blank) => ({
   name: "Jo Rivers", firstName: "Jo", email: "jo@example.com", phoneDisplay: "(512) 555-0142", licenseNumber: "712345", broker, brokerProblems: [], status: "none",
   access: { open: false, reason: "not_subscribed", line: "Subscribe for $19.99 a month to open your office.", daysLeft: null }, plan: { priceLabel: "$19.99", every: "month", trialDays: 7 }, trialAvailable: true,
+  license: { state: "active", verified: true, line: "License 712345 is active with the Texas Real Estate Commission." }, monthlyEmail: true,
   crm: { kind: "none", connected: false, last4: null }, memberSince: new Date().toISOString(),
 });
 

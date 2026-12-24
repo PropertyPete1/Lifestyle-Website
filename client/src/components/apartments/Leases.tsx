@@ -12,6 +12,7 @@ import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
 import type { LocatorApartment } from "@shared/apartments";
 import { LEASE_STAGES, LEASE_STAGE_LABELS, centsLabel, type LeaseStage } from "@shared/apartmentsLeaseFlow";
+import { invoiceDaysOut, invoiceOverdue, moneyBoard } from "@shared/apartmentsMoney";
 
 /**
  * Leases (Dec 24, 2026). Peter, Dec 23: "As soon as a client signs the lease, it should go automatically in Follow
@@ -118,7 +119,7 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
     <p className="mt-1 text-sm text-muted-foreground">{facts.join(" · ") || "No details yet"}{lease.locatorName && !lease.mine ? ` · ${lease.locatorName}` : ""}</p>
     <Track stage={lease.stage} />
     {lease.nextStep && <p className="mt-3 text-sm text-foreground" data-lease-next="true"><span className="font-semibold">Next:</span> {lease.stage === "moved_in" && lease.missing.length ? `Add the ${lease.missing.length > 1 ? `${lease.missing.slice(0, -1).join(", ")} and ${lease.missing[lease.missing.length - 1]}` : lease.missing[0]}.` : lease.nextStep}</p>}
-    {lease.stage === "invoice_out" && <p className="mt-1 text-xs text-muted-foreground">Invoice {lease.invoiceNumber ?? ""} sent {day(lease.invoiceSentAt)}.</p>}
+    {lease.stage === "invoice_out" && <p className={`mt-1 text-xs ${invoiceOverdue(lease) ? "font-semibold text-destructive" : "text-muted-foreground"}`} data-lease-overdue={invoiceOverdue(lease)}>Invoice {lease.invoiceNumber ?? ""} sent {day(lease.invoiceSentAt)}{invoiceOverdue(lease) ? `, ${invoiceDaysOut(lease)} days ago. Overdue: call the office.` : "."}</p>}
     {(lease.stage === "paid" || lease.stage === "entered_qb") && <p className="mt-3 text-sm text-foreground">{centsLabel(lease.paidCents)} received {day(lease.paidAt)}.{lease.stage === "entered_qb" ? " In QuickBooks." : ""}</p>}
 
     <div className="mt-3 flex flex-wrap gap-2">
@@ -163,7 +164,16 @@ export function Leases({ communities, broker, onTool }: { communities: LocatorAp
   const done = (lease: Lease) => lease.stage === "paid" || lease.stage === "entered_qb";
   const open = all.filter((lease) => !done(lease));
   const shown = show === "open" ? open : all.filter(done);
-  const owed = all.filter((lease) => lease.stage === "invoice_out").reduce((sum, lease) => sum + (lease.commissionCents ?? 0), 0);
+  /* The money board: this agent's own by default; a team lead or the broker can switch to everyone's. */
+  const [team, setTeam] = useState(false);
+  const others = all.some((lease) => !lease.mine);
+  const board = moneyBoard(team ? all : all.filter((lease) => lease.mine));
+  const tiles = [
+    { key: "ready", label: "Ready to invoice", cents: board.readyCents, sub: board.ready === 1 ? "1 lease" : `${board.ready} leases`, alert: false },
+    { key: "owed", label: "Owed to you", cents: board.owedCents, sub: board.owed === 1 ? "1 invoice out" : `${board.owed} invoices out`, alert: false },
+    { key: "overdue", label: "Overdue", cents: board.overdueCents, sub: board.overdue === 0 ? "none past 30 days" : board.overdue === 1 ? "1 past 30 days" : `${board.overdue} past 30 days`, alert: board.overdue > 0 },
+    { key: "paid", label: "Paid this month", cents: board.paidThisMonthCents, sub: board.paidThisMonth === 1 ? "1 lease" : `${board.paidThisMonth} leases`, alert: false },
+  ];
   const openTool = (lease: Lease, kind: "lease_confirmation" | "apartment_invoice") => onTool({
     kind, handle: lease.communityHandle,
     lease: { client: { id: lease.clientId, name: lease.clientName, email: lease.clientEmail ?? "", phone: lease.clientPhone ?? "" }, community: lease.communityName, unit: lease.unit ?? "", moveIn: lease.moveInDate ?? "", rent: dollars(lease.rentCents), amount: dollars(lease.commissionCents) },
@@ -174,11 +184,20 @@ export function Leases({ communities, broker, onTool }: { communities: LocatorAp
       <p className="min-w-0 text-sm text-muted-foreground">Tap the button when a client signs. The lease moves along as you email the lease confirmation and the invoice, and Follow Up Boss keeps up by itself.</p>
       <Button type="button" className="min-h-12 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90 sm:w-auto" onClick={() => setAdding(true)} data-lease-add="true"><Plus className="mr-1.5 h-5 w-5" />Client signed a lease</Button>
     </div>
+    {all.length > 0 && <dl className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4" data-money-board={team ? "team" : "mine"}>
+      {tiles.map((tile) => <div key={tile.key} className={`rounded-2xl border bg-card px-4 py-3 ${tile.alert ? "border-destructive/60" : "border-border"}`} data-money={tile.key}>
+        <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{tile.key === "owed" && team ? "Owed" : tile.label}</dt>
+        <dd className={`mt-0.5 font-serif text-2xl font-semibold ${tile.alert ? "text-destructive" : "text-foreground"}`}>{tile.cents > 0 ? centsLabel(tile.cents) : "$0"}</dd>
+        <dd className="text-xs text-muted-foreground">{tile.sub}</dd>
+      </div>)}
+    </dl>}
     {all.length > 0 && <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
       <div className="flex rounded-xl border border-border bg-card p-1" role="group" aria-label="Which leases">
         {(["open", "paid"] as const).map((name) => <button key={name} type="button" aria-pressed={show === name} onClick={() => setShow(name)} className={`min-h-10 rounded-lg px-4 text-sm font-medium ${show === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name === "open" ? `Open (${open.length})` : `Paid (${all.length - open.length})`}</button>)}
       </div>
-      {owed > 0 && <p className="text-sm text-foreground" data-lease-owed="true">Waiting on <span className="font-semibold">{centsLabel(owed)}</span> in invoices</p>}
+      {others && <div className="flex rounded-xl border border-border bg-card p-1" role="group" aria-label="Whose money">
+        {([false, true] as const).map((value) => <button key={String(value)} type="button" aria-pressed={team === value} onClick={() => setTeam(value)} className={`min-h-10 rounded-lg px-4 text-sm font-medium ${team === value ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{value ? "Whole team" : "Mine"}</button>)}
+      </div>}
     </div>}
     {leases.isLoading && <p className="mt-6 text-sm text-muted-foreground">Loading leases…</p>}
     {leases.isError && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-6 text-center text-sm text-foreground">Leases did not load. Pull down to refresh.</p>}

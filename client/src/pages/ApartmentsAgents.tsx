@@ -1,0 +1,183 @@
+import { useEffect, useState } from "react";
+import type { inferRouterOutputs } from "@trpc/server";
+import type { AppRouter } from "../../../server/routers";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { trpc } from "@/lib/trpc";
+import { OFFICE_NAME } from "@shared/apartmentsOffice";
+import { brokerProfileProblems, guestCardBrokerage, type BrokerProfile } from "@shared/apartmentsSubscription";
+
+/**
+ * The door for agents outside the brokerage (Dec 24, 2026): /apartments/agents. Sign up or sign in with a texted
+ * code, then their own account: where the subscription stands and "My brokerage", the details that print on
+ * their guest cards. Not linked from anywhere until Peter says go.
+ *
+ * Nothing on this page shows a community or what one pays.
+ */
+
+type Mode = "signup" | "signin";
+type Account = inferRouterOutputs<AppRouter>["apartments"]["subscriber"]["me"]["account"];
+const field = "mt-1 min-h-12 text-base";
+
+function Shell({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) {
+  return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-agents="true">
+    <header className="border-b border-border/70 px-4 py-4 sm:px-6">
+      <p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Agent office</p>
+      <p className="font-serif text-xl font-semibold text-foreground">{OFFICE_NAME}</p>
+    </header>
+    <section className={`mx-auto px-4 pb-16 pt-8 sm:px-6 ${wide ? "max-w-3xl" : "max-w-xl"}`}>{children}</section>
+  </main>;
+}
+
+function Problems({ lines }: { lines: string[] }) {
+  if (!lines.length) return null;
+  return <ul className="rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-foreground" role="alert" data-problems={lines.length}>{lines.map((line) => <li key={line}>{line}</li>)}</ul>;
+}
+
+/* ── signed out: sign up or sign in ────────────────────────────────── */
+
+function Door({ onIn }: { onIn: () => void }) {
+  const plan = trpc.apartments.subscriber.plan.useQuery(undefined, { staleTime: Infinity, refetchOnWindowFocus: false });
+  const [mode, setMode] = useState<Mode>("signup");
+  const [form, setForm] = useState({ name: "", email: "", phone: "", license: "" });
+  const [agreed, setAgreed] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [problems, setProblems] = useState<string[]>([]);
+  const [team, setTeam] = useState(false);
+
+  const payload = () => ({ mode, phone: form.phone.trim(), signUp: mode === "signup" ? { name: form.name, email: form.email, license: form.license, agreed } : undefined });
+  const refused = (result: { message: string; problems: string[]; goTo: string | null }) => {
+    setProblems(result.problems.length ? result.problems : [result.message]);
+    setTeam(result.goTo === "team");
+    if (result.goTo === "signin" || result.goTo === "signup") { setMode(result.goTo); setSentTo(null); setCode(""); }
+  };
+  const send = trpc.apartments.subscriber.sendCode.useMutation({
+    onSuccess: (result) => { if (result.ok) { setProblems([]); setTeam(false); setSentTo(result.displayPhone); setCode(""); } else refused(result); },
+    onError: () => setProblems(["That did not go through. Check your connection and try again."]),
+  });
+  const check = trpc.apartments.subscriber.checkCode.useMutation({
+    onSuccess: (result) => { if (result.ok) { toast.success(result.created ? "Your account is made." : "You are signed in."); onIn(); } else refused(result); },
+    onError: () => setProblems(["That did not go through. Check your connection and try again."]),
+  });
+  const swap = (next: Mode) => { setMode(next); setProblems([]); setTeam(false); setSentTo(null); setCode(""); };
+
+  return <Shell>
+    <h1 className="font-serif text-3xl font-semibold leading-tight text-foreground sm:text-4xl">{mode === "signup" ? "Your own apartment locating office" : "Welcome back"}</h1>
+    {mode === "signup" && plan.data && <p className="mt-3 text-base text-muted-foreground" data-plan-line="true">For licensed {plan.data.state} agents. {plan.data.trialDays} days free, then {plan.data.priceLabel} a {plan.data.every}. Cancel any time.</p>}
+    {mode === "signin" && <p className="mt-3 text-base text-muted-foreground">Type the mobile number on your account. We text you a code.</p>}
+
+    <div className="mt-6 grid grid-cols-2 gap-2" role="tablist" aria-label="Sign up or sign in">
+      {(["signup", "signin"] as const).map((item) => <button key={item} type="button" role="tab" aria-selected={mode === item} onClick={() => swap(item)} data-mode={item}
+        className={`min-h-12 rounded-xl border text-base font-medium ${mode === item ? "border-gold bg-gold text-primary-foreground" : "border-input bg-card text-foreground"}`}>{item === "signup" ? "Sign up" : "Sign in"}</button>)}
+    </div>
+
+    {sentTo === null ? <form className="mt-5 space-y-4" onSubmit={(event) => { event.preventDefault(); send.mutate(payload()); }} data-step="details">
+      {mode === "signup" && <>
+        <div><Label htmlFor="ag-name">Your name</Label><Input id="ag-name" required minLength={2} maxLength={190} autoComplete="name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} className={field} /></div>
+        <div><Label htmlFor="ag-email">Email</Label><Input id="ag-email" required type="email" inputMode="email" autoComplete="email" maxLength={320} value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} className={field} /></div>
+      </>}
+      <div><Label htmlFor="ag-phone">Mobile number</Label><Input id="ag-phone" required type="tel" inputMode="tel" autoComplete="tel" maxLength={30} value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} className={field} /></div>
+      {mode === "signup" && <>
+        <div><Label htmlFor="ag-license">{plan.data?.state ?? "Texas"} license number</Label><Input id="ag-license" required inputMode="numeric" maxLength={20} value={form.license} onChange={(event) => setForm({ ...form, license: event.target.value })} className={field} /></div>
+        <label className="flex items-start gap-3 text-xs leading-relaxed text-muted-foreground"><input type="checkbox" required className="mt-0.5 h-5 w-5 shrink-0" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} data-terms="true" /><span>{plan.data?.termsText}</span></label>
+      </>}
+      <Problems lines={problems} />
+      {team && <a href="/apartments/team" className="inline-block text-sm text-gold underline">Go to the team's agent office</a>}
+      <Button type="submit" disabled={send.isPending} className="min-h-14 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90">{send.isPending ? "Sending…" : "Text me a code"}</Button>
+    </form> : <form className="mt-5 space-y-4" onSubmit={(event) => { event.preventDefault(); check.mutate({ ...payload(), code }); }} data-step="code">
+      <p className="text-base text-foreground">We texted a code to <b>{sentTo}</b>.</p>
+      <div><Label htmlFor="ag-code">Code</Label><Input id="ag-code" required autoFocus inputMode="numeric" autoComplete="one-time-code" maxLength={12} value={code} onChange={(event) => setCode(event.target.value)} className={`${field} tracking-widest`} /></div>
+      <Problems lines={problems} />
+      <Button type="submit" disabled={check.isPending} className="min-h-14 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90">{check.isPending ? "Checking…" : mode === "signup" ? "Make my account" : "Sign in"}</Button>
+      <div className="flex flex-wrap justify-between gap-3 text-sm">
+        <button type="button" className="min-h-11 text-gold underline" disabled={send.isPending} onClick={() => send.mutate(payload())}>Text a new code</button>
+        <button type="button" className="min-h-11 text-muted-foreground underline" onClick={() => { setSentTo(null); setProblems([]); }}>Change the number</button>
+      </div>
+    </form>}
+  </Shell>;
+}
+
+/* ── signed in: the account ────────────────────────────────────────── */
+
+const BROKER_FIELDS: Array<{ key: keyof BrokerProfile; label: string; hint?: string; type?: string; mode?: "numeric" | "tel" | "email" }> = [
+  { key: "brokerageName", label: "Brokerage name", hint: "As the public knows it" },
+  { key: "brokerageLicense", label: "Brokerage Texas license number", mode: "numeric" },
+  { key: "brokerName", label: "Broker's name", hint: "Who a community calls about the commission" },
+  { key: "brokerPhone", label: "Broker's phone", type: "tel", mode: "tel" },
+  { key: "brokerEmail", label: "Broker's email", type: "email", mode: "email" },
+  { key: "addressLine", label: "Mailing address", hint: "Street or P.O. box" },
+  { key: "cityLine", label: "City, state and ZIP" },
+];
+
+function MyBrokerage({ account, onSaved }: { account: NonNullable<Account>; onSaved: () => void }) {
+  const [profile, setProfile] = useState<BrokerProfile>(account.broker);
+  const [saved, setSaved] = useState(true);
+  useEffect(() => { setProfile(account.broker); setSaved(true); }, [account.broker]);
+  const save = trpc.apartments.subscriber.saveBrokerage.useMutation({
+    onSuccess: (result) => { setSaved(true); toast.success(result.brokerProblems.length ? "Saved. A few things are still missing." : "Saved. Your guest cards are ready."); onSaved(); },
+    onError: (error) => toast.error(error.message || "That did not save. Try again."),
+  });
+  const missing = brokerProfileProblems(profile);
+  const card = missing.length ? null : guestCardBrokerage(profile);
+
+  return <section className="mt-8 rounded-2xl border border-border bg-card p-5" data-my-brokerage="true">
+    <h2 className="font-serif text-2xl font-semibold text-foreground">My brokerage</h2>
+    <p className="mt-1 text-sm text-muted-foreground">These details print on every guest card you send, so the community registers your client to your brokerage.</p>
+    <form className="mt-4 grid gap-4 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); save.mutate(profile); }}>
+      {BROKER_FIELDS.map((item) => <div key={item.key} className={item.key === "brokerageName" || item.key === "addressLine" ? "sm:col-span-2" : ""}>
+        <Label htmlFor={`br-${item.key}`}>{item.label}</Label>
+        <Input id={`br-${item.key}`} type={item.type ?? "text"} inputMode={item.mode} maxLength={200} placeholder={item.hint} value={profile[item.key]} onChange={(event) => { setProfile({ ...profile, [item.key]: event.target.value }); setSaved(false); }} className={field} />
+      </div>)}
+      <div className="sm:col-span-2 space-y-3">
+        {missing.length > 0 && <div data-brokerage-missing={missing.length}><p className="text-sm font-medium text-foreground">Still needed before a guest card can go out:</p><ul className="mt-1 list-disc pl-5 text-sm text-muted-foreground">{missing.map((line) => <li key={line}>{line}</li>)}</ul></div>}
+        <Button type="submit" disabled={save.isPending || saved} className="min-h-12 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90 sm:w-auto sm:px-8">{save.isPending ? "Saving…" : saved ? "Saved" : "Save"}</Button>
+      </div>
+    </form>
+    {card && <div className="mt-5" data-card-preview="true">
+      <p className="text-sm font-medium text-foreground">The top of your guest card will read:</p>
+      <div className="mt-2 max-w-full overflow-hidden rounded-lg border border-[#e2dfd6] bg-white p-4 text-[#1a1a1a]">
+        {card.letterhead.split("\n").map((line, index) => <div key={line} className={index === 0 ? "break-words font-serif text-[15px] font-bold tracking-[0.12em]" : "break-words text-[11px] text-[#666]"}>{line}</div>)}
+        <p className="mt-3 border-t border-[#e2dfd6] pt-3 text-[11px] leading-relaxed text-[#666]">{card.intro}</p>
+        <p className="mt-2 text-[11px] text-[#444]">{card.agentLine}</p>
+      </div>
+    </div>}
+  </section>;
+}
+
+function AccountHome({ account, refresh }: { account: NonNullable<Account>; refresh: () => void }) {
+  const signOut = trpc.apartments.subscriber.signOut.useMutation({ onSuccess: refresh });
+  const { access } = account;
+  return <Shell wide>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h1 className="break-words font-serif text-3xl font-semibold leading-tight text-foreground">Hi, {account.firstName}</h1>
+        <p className="mt-1 break-words text-sm text-muted-foreground">{account.email} · {account.phoneDisplay}{account.licenseNumber ? ` · License ${account.licenseNumber}` : ""}</p>
+      </div>
+      <button type="button" className="min-h-11 text-sm text-muted-foreground underline" disabled={signOut.isPending} onClick={() => signOut.mutate()} data-sign-out="true">Sign out</button>
+    </div>
+
+    <section className={`mt-6 rounded-2xl border p-5 ${access.open ? "border-gold/50 bg-gold/5" : "border-border bg-card"}`} data-subscription={access.reason}>
+      <p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Subscription</p>
+      <p className="mt-1 text-lg font-semibold text-foreground">{access.line}</p>
+      {!access.open && <>
+        <p className="mt-2 text-sm text-muted-foreground">{account.trialAvailable ? `${account.plan.trialDays} days free, then ${account.plan.priceLabel} a ${account.plan.every}. Your card is taken at the start and not charged until the trial ends. Cancel any time.` : `${account.plan.priceLabel} a ${account.plan.every}. Cancel any time.`}</p>
+        <Button type="button" disabled className="mt-4 min-h-12 bg-gold px-8 text-base font-semibold text-primary-foreground" data-subscribe="soon">{account.trialAvailable ? "Start my free trial" : "Subscribe"}</Button>
+        <p className="mt-2 text-xs text-muted-foreground">Payments are not open yet. Fill in your brokerage below so you are ready the day they are.</p>
+      </>}
+    </section>
+
+    <MyBrokerage account={account} onSaved={refresh} />
+  </Shell>;
+}
+
+export default function ApartmentsAgents() {
+  const utils = trpc.useUtils();
+  const me = trpc.apartments.subscriber.me.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const refresh = () => { void utils.apartments.subscriber.me.invalidate(); };
+  if (me.isLoading) return <Shell><p className="text-sm text-muted-foreground">Loading…</p></Shell>;
+  if (me.data?.signedIn && me.data.account) return <AccountHome account={me.data.account} refresh={refresh} />;
+  return <Door onIn={refresh} />;
+}

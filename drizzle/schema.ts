@@ -1093,10 +1093,34 @@ export const apartmentSubscribers = mysqlTable(
     /** The last four characters, so they can tell which key is connected. */
     crmKeyLast4: varchar("crm_key_last4", { length: 4 }),
     crmConnectedAt: timestamp("crm_connected_at"),
+    /** Their own Texas (TREC) license number, asked for at sign-up. Texas only for now. */
+    licenseNumber: varchar("license_number", { length: 10 }),
+    /** When they ticked the sign-up terms. */
+    termsAgreedAt: timestamp("terms_agreed_at"),
+    /** Set once, the first time a free trial starts: one trial per person. */
+    trialStartedAt: timestamp("trial_started_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },
   (t) => [uniqueIndex("idx_apartment_subscribers_phone").on(t.phoneE164), uniqueIndex("idx_apartment_subscribers_email").on(t.email), index("idx_apartment_subscribers_billing").on(t.billingCustomerId)]
 );
+
+/**
+ * A subscriber's signed-in browser (Dec 24, 2026). Only the SHA-256 of the cookie's value is kept, so a copy of
+ * this table signs nobody in. Separate from the team's session on purpose: a subscriber is never a team member.
+ */
+export const apartmentSubscriberSessions = mysqlTable(
+  "apartment_subscriber_sessions",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    subscriberId: int("subscriber_id").notNull(),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    revokedAt: timestamp("revoked_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("idx_apartment_subscriber_sessions_token").on(t.tokenHash), index("idx_apartment_subscriber_sessions_subscriber").on(t.subscriberId)]
+);
+export type ApartmentSubscriberSession = typeof apartmentSubscriberSessions.$inferSelect;
 export type ApartmentSubscriber = typeof apartmentSubscribers.$inferSelect;
 export type InsertApartmentSubscriber = typeof apartmentSubscribers.$inferInsert;

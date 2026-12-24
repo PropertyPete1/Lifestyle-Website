@@ -153,3 +153,49 @@ export function guestCardBrokerage(input: BrokerProfile): GuestCardBrokerage {
     footerName: `${name} • Broker: ${profile.brokerName}`,
   };
 }
+
+/* ── signing up and signing in (an outside agent's own account) ────── */
+
+/** Card taken at sign-up, then this many days free. One trial per person (their phone and their email each open one account). */
+export const SUBSCRIPTION_TRIAL_DAYS = 7;
+/** Texas only for now: sign-up asks for a Texas license number. */
+export const SUBSCRIPTION_STATE = "Texas";
+/** A subscriber stays signed in on a browser this long. */
+export const SUBSCRIBER_SESSION_DAYS = 30;
+export const SUBSCRIBER_COOKIE = "ldr_apt_office";
+/** What a subscriber ticks at sign-up. The code is the only text the site sends them. */
+export const SUBSCRIBER_TERMS_TEXT =
+  "I hold an active Texas real estate license and I am signing up for my own use. I agree that Lifestyle Design Realty may text a sign-in code to the mobile number I entered. Message and data rates may apply.";
+
+export type SignUpInput = { name: string; email: string; phone: string; license: string; agreed: boolean };
+
+/** A sign-up as typed, tidied: name with single spaces, email in lower case, the license as digits. */
+export function cleanSignUp(input: SignUpInput): { name: string; email: string; license: string } {
+  return { name: clean(input.name).slice(0, 190), email: clean(input.email).toLowerCase().slice(0, 320), license: tidyLicense(input.license) };
+}
+
+/** What is wrong with a sign-up, in plain words. Empty when it can go ahead. `phoneOk` is the server's (or the page's) check of the number. */
+export function signUpProblems(input: SignUpInput, phoneOk: boolean): string[] {
+  const tidy = cleanSignUp(input);
+  return [
+    tidy.name.length >= 2 && /[A-Za-z\u00C0-\u024F]/.test(tidy.name) ? null : "Add your name.",
+    EMAIL.test(tidy.email) ? null : "Add your email.",
+    phoneOk ? null : "Add your mobile number, with the area code. It has to be a US number that can get a text.",
+    tidy.license ? null : `Add your ${SUBSCRIPTION_STATE} license number (digits only).`,
+    input.agreed ? null : "Tick the box to agree before you sign up.",
+  ].filter((line): line is string => line !== null);
+}
+
+/** A six-digit code as typed, spaces and dashes dropped. Null when it cannot be one. */
+export function tidyCode(value: string): string | null {
+  const digits = value.replace(/[\s-]/g, "");
+  return /^\d{4,8}$/.test(digits) ? digits : null;
+}
+
+/** A subscriber's saved broker columns as a profile (blank strings where nothing is saved yet). */
+export function brokerProfileFromRow(row: { brokerageName: string | null; brokerageLicense: string | null; brokerName: string | null; brokerPhone: string | null; brokerEmail: string | null; brokerAddressLine: string | null; brokerCityLine: string | null }): BrokerProfile {
+  return {
+    brokerageName: row.brokerageName ?? "", brokerageLicense: row.brokerageLicense ?? "", brokerName: row.brokerName ?? "", brokerPhone: row.brokerPhone ?? "",
+    brokerEmail: row.brokerEmail ?? "", addressLine: row.brokerAddressLine ?? "", cityLine: row.brokerCityLine ?? "",
+  };
+}

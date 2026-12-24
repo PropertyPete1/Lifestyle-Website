@@ -1,0 +1,151 @@
+import { TRPCError } from "@trpc/server";
+import { parse as parseCookie } from "cookie";
+import { eq } from "drizzle-orm";
+import type { Request, Response } from "express";
+import { z } from "zod";
+import { apartmentSubscriberSessions, apartmentSubscribers } from "../drizzle/schema";
+import { SUBSCRIBER_COOKIE, SUBSCRIBER_TERMS_TEXT, SUBSCRIPTION_PLAN, SUBSCRIPTION_STATE, SUBSCRIPTION_TRIAL_DAYS } from "../shared/apartmentsSubscription";
+import { publicProcedure, router } from "./_core/trpc";
+import {
+  finishSubscriberCode,
+  presentSubscriber,
+  saveBrokerProfile,
+  signOutSubscriber,
+  startSubscriberCode,
+  subscriberForToken,
+  type SubscriberDeps,
+  type SubscriberRow,
+  type SubscriberStore,
+} from "./apartmentsSubscribers";
+import { getDb } from "./db";
+import { checkTwilioVerify, sendTwilioVerify } from "./dealsVerification";
+import { dealsPublicHeaders, ensureDealsCookies, isTeamPhone, logDealEvent, rateLimitCount, realClientIp, reserveVerificationAttempt } from "./dealsService";
+
+/**
+ * The outside agent's account routes (Dec 24, 2026): apartments.subscriber.*. Sign up, sign in with a texted
+ * code, see their own account, keep their brokerage's details, sign out.
+ *
+ * Nothing here returns a community, a client or anything a community pays. Those stay behind the team's door
+ * until each screen is opened to subscribers with its own scoping (queue item 6, step 3).
+ */
+
+type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+const SOURCE = "apartments-office";
+/** Tries at a code: per number and per address, each hour. */
+const CHECKS_PER_PHONE_HOUR = 10;
+const CHECKS_PER_IP_HOUR = 30;
+
+function storeFor(db: Db): SubscriberStore {
+  const one = async (where: ReturnType<typeof eq>) => (await db.select().from(apartmentSubscribers).where(where).limit(1))[0] ?? null;
+  return {
+    byId: (id) => one(eq(apartmentSubscribers.id, id)),
+    byPhone: (phone) => one(eq(apartmentSubscribers.phoneE164, phone)),
+    byEmail: (email) => one(eq(apartmentSubscribers.email, email)),
+    insert: async (values) => (await db.insert(apartmentSubscribers).values(values).$returningId())[0].id,
+    update: async (id, change) => { await db.update(apartmentSubscribers).set(change).where(eq(apartmentSubscribers.id, id)); },
+    insertSession: async (values) => { await db.insert(apartmentSubscriberSessions).values(values); },
+    sessionByHash: async (tokenHash) => (await db.select({ subscriberId: apartmentSubscriberSessions.subscriberId, expiresAt: apartmentSubscriberSessions.expiresAt, revokedAt: apartmentSubscriberSessions.revokedAt }).from(apartmentSubscriberSessions).where(eq(apartmentSubscriberSessions.tokenHash, tokenHash)).limit(1))[0] ?? null,
+    revokeSession: async (tokenHash) => { await db.update(apartmentSubscriberSessions).set({ revokedAt: new Date() }).where(eq(apartmentSubscriberSessions.tokenHash, tokenHash)); },
+  };
+}
+
+async function requireStore(): Promise<SubscriberStore> {
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Accounts are unavailable right now." });
+  return storeFor(db);
+}
+
+/** The live pieces: the site's own code texts (the same service the team signs in with) and its send limits. */
+function liveDeps(store: SubscriberStore): SubscriberDeps {
+  return {
+    store,
+    isTeamPhone,
+    reserveSend: ({ phone, ip, deviceHash }) => reserveVerificationAttempt({ phone, sourceCode: SOURCE, deviceHash, ip, channel: "sms", isTest: false }),
+    sendCode: (phone) => sendTwilioVerify(phone, "sms"),
+    reserveCheck: async ({ phone, ip }) => {
+      const since = new Date(Date.now() - 60 * 60_000);
+      const [perPhone, perIp] = await Promise.all([rateLimitCount("apt_office_code_check", since, { phone }), rateLimitCount("apt_office_code_check", since, { ip })]);
+      if (perPhone >= CHECKS_PER_PHONE_HOUR || perIp >= CHECKS_PER_IP_HOUR) return false;
+      await logDealEvent({ kind: "apt_office_code_check", sourceCode: SOURCE, ip, phone });
+      return true;
+    },
+    checkCode: checkTwilioVerify,
+  };
+}
+
+const cookieOptions = (maxAgeMs: number) => ({ httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax" as const, path: "/", maxAge: maxAgeMs });
+const sessionToken = (req: Request): string | null => parseCookie(req.headers.cookie || "")[SUBSCRIBER_COOKIE] ?? null;
+
+/** The signed-in subscriber for a request, or null. The one place a subscriber's cookie is read. */
+export async function subscriberFromRequest(req: Request): Promise<SubscriberRow | null> {
+  const token = sessionToken(req);
+  if (!token) return null;
+  const db = await getDb();
+  return db ? subscriberForToken(storeFor(db), token) : null;
+}
+
+async function requireSubscriber(req: Request, res: Response): Promise<{ row: SubscriberRow; store: SubscriberStore }> {
+  dealsPublicHeaders(res);
+  const store = await requireStore();
+  const row = await subscriberForToken(store, sessionToken(req));
+  if (!row) throw new TRPCError({ code: "UNAUTHORIZED", message: "Sign in to open your account." });
+  return { row, store };
+}
+
+const phoneInput = z.string().trim().min(7).max(30);
+const signUpInput = z.object({ name: z.string().trim().max(190), email: z.string().trim().max(320), license: z.string().trim().max(20), agreed: z.boolean() });
+const startInput = z.object({ mode: z.enum(["signup", "signin"]), phone: phoneInput, signUp: signUpInput.optional() });
+const refuse = (result: { message: string; problems?: string[]; goTo?: string }) => ({ ok: false as const, message: result.message, problems: result.problems ?? [], goTo: result.goTo ?? null });
+
+export const apartmentsSubscriberRouter = router({
+  /** What the sign-up page shows before anyone is signed in. */
+  plan: publicProcedure.query(({ ctx }) => {
+    dealsPublicHeaders(ctx.res);
+    return { name: SUBSCRIPTION_PLAN.name, priceLabel: SUBSCRIPTION_PLAN.priceLabel, every: SUBSCRIPTION_PLAN.every, trialDays: SUBSCRIPTION_TRIAL_DAYS, state: SUBSCRIPTION_STATE, termsText: SUBSCRIBER_TERMS_TEXT };
+  }),
+
+  /** Who is signed in on this browser, if anyone. */
+  me: publicProcedure.query(async ({ ctx }) => {
+    dealsPublicHeaders(ctx.res);
+    const row = await subscriberFromRequest(ctx.req);
+    return row ? { signedIn: true as const, account: presentSubscriber(row) } : { signedIn: false as const, account: null };
+  }),
+
+  /** Step one of sign-up and of sign-in: text a code. */
+  sendCode: publicProcedure.input(startInput).mutation(async ({ ctx, input }) => {
+    dealsPublicHeaders(ctx.res);
+    const { deviceHash } = ensureDealsCookies(ctx.req, ctx.res);
+    const result = await startSubscriberCode(liveDeps(await requireStore()), input, { ip: realClientIp(ctx.req), deviceHash });
+    return result.ok ? { ok: true as const, displayPhone: result.displayPhone } : refuse(result);
+  }),
+
+  /** Step two: the code. Signs this browser in. */
+  checkCode: publicProcedure.input(startInput.extend({ code: z.string().trim().min(4).max(12) })).mutation(async ({ ctx, input }) => {
+    dealsPublicHeaders(ctx.res);
+    const { deviceHash } = ensureDealsCookies(ctx.req, ctx.res);
+    const store = await requireStore();
+    const result = await finishSubscriberCode(liveDeps(store), input, { ip: realClientIp(ctx.req), deviceHash });
+    if (!result.ok) return refuse(result);
+    ctx.res.cookie(SUBSCRIBER_COOKIE, result.sessionToken, cookieOptions(result.expiresAt.getTime() - Date.now()));
+    const row = await store.byId(result.subscriberId);
+    return { ok: true as const, created: result.created, account: row ? presentSubscriber(row) : null };
+  }),
+
+  signOut: publicProcedure.mutation(async ({ ctx }) => {
+    dealsPublicHeaders(ctx.res);
+    const db = await getDb();
+    if (db) await signOutSubscriber(storeFor(db), sessionToken(ctx.req));
+    ctx.res.clearCookie(SUBSCRIBER_COOKIE, cookieOptions(0));
+    return { ok: true as const };
+  }),
+
+  /** "My brokerage": the details that print on their guest card. Saved as typed; what is still missing comes back. */
+  saveBrokerage: publicProcedure.input(z.object({
+    brokerageName: z.string().max(200), brokerageLicense: z.string().max(30), brokerName: z.string().max(200), brokerPhone: z.string().max(40),
+    brokerEmail: z.string().max(320), addressLine: z.string().max(300), cityLine: z.string().max(200),
+  })).mutation(async ({ ctx, input }) => {
+    const { row, store } = await requireSubscriber(ctx.req, ctx.res);
+    const saved = await saveBrokerProfile(store, row.id, input);
+    return { ok: true as const, broker: saved.profile, brokerProblems: saved.problems };
+  }),
+});

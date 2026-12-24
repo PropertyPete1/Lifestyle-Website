@@ -41,6 +41,7 @@ import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { commitBulkCommissions, planBulk } from "./apartmentsBulk";
 import { changeLease, leaseFromDoc, leasesToRetry, liveLeaseFubApi, openLease, syncLease, type LeaseDeps, type LeaseStore } from "./apartmentsLeases";
 import { newImportKey } from "./apartmentsRoutes";
+import { apartmentsSubscriberRouter } from "./apartmentsSubscriberRouter";
 import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
@@ -1010,4 +1011,7 @@ export const apartmentsRouter = router({
       return { ok: true as const };
     }),
   }),
+
+  /** An outside agent's own account (sign up, sign in, their brokerage). Opens nothing behind the team's door. */
+  subscriber: apartmentsSubscriberRouter,
 });

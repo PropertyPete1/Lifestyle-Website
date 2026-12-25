@@ -156,7 +156,7 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
           <button type="button" disabled={busy} onClick={onRetry} className="inline-flex min-h-8 shrink-0 items-center gap-1 text-gold underline"><RotateCw className="h-3.5 w-3.5" />Try again</button></span>}
       <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
         {onReportPay && <button type="button" onClick={onReportPay} className="min-h-8 text-gold underline" data-lease-report-pay="true">Report this pay</button>}
-        {undo && <button type="button" disabled={busy} onClick={() => { if (window.confirm(`${undo.label}? This moves the lease back one step.`)) undo.run(); }} className="min-h-8 text-muted-foreground underline">{undo.label}</button>}
+        {undo && <button type="button" disabled={busy} onClick={() => { if (window.confirm(`${undo.label}? This moves the lease back one step.`)) undo.run(); }} className="min-h-8 text-muted-foreground underline" data-lease-undo="true">Undo: {undo.label.charAt(0).toLowerCase() + undo.label.slice(1)}</button>}
       </span>
     </div>
   </li>;

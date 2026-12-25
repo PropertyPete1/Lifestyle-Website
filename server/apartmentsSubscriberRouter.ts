@@ -25,7 +25,8 @@ import {
 import { connectSubscriberCrm, disconnectSubscriberCrm, liveCrmDeps, searchSubscriberClients } from "./apartmentsSubscriberCrm";
 import { loadBillingKeys, openBillingPortal, openCheckout, paymentsOpen } from "./apartmentsBillingDoor";
 import { billingSettingsStore } from "./apartmentsRoutes";
-import { getDb } from "./db";
+import { getDb, getSiteSettings } from "./db";
+import { SUBSCRIBER_TEAM_PAY_SETTING, teamPayOn } from "./apartmentsSubscriberOffice";
 import { checkTwilioVerify, sendTwilioVerify } from "./dealsVerification";
 import { dealsPublicHeaders, ensureDealsCookies, isTeamPhone, logDealEvent, rateLimitCount, realClientIp, reserveVerificationAttempt } from "./dealsService";
 
@@ -140,9 +141,11 @@ const refuse = (result: { message: string; problems?: string[]; goTo?: string })
 
 export const apartmentsSubscriberRouter = router({
   /** What the sign-up page shows before anyone is signed in. */
-  plan: publicProcedure.query(({ ctx }) => {
+  plan: publicProcedure.query(async ({ ctx }) => {
     dealsPublicHeaders(ctx.res);
-    return { name: SUBSCRIPTION_PLAN.name, priceLabel: SUBSCRIPTION_PLAN.priceLabel, every: SUBSCRIPTION_PLAN.every, trialDays: SUBSCRIPTION_TRIAL_DAYS, state: SUBSCRIPTION_STATE, termsText: SUBSCRIBER_TERMS_TEXT };
+    /* The sign-up page lists what an agent gets. It names the pay numbers only while the owner's switch is on. */
+    const teamPay = await getSiteSettings([SUBSCRIBER_TEAM_PAY_SETTING]).then(([row]) => teamPayOn(row?.value)).catch(() => true);
+    return { name: SUBSCRIPTION_PLAN.name, priceLabel: SUBSCRIPTION_PLAN.priceLabel, every: SUBSCRIPTION_PLAN.every, trialDays: SUBSCRIPTION_TRIAL_DAYS, state: SUBSCRIPTION_STATE, termsText: SUBSCRIBER_TERMS_TEXT, teamPay };
   }),
 
   /** Who is signed in on this browser, if anyone. */

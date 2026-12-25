@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../server/routers";
+import { Check } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,6 +22,16 @@ import { OUTSIDE_PAY_METHODS } from "@shared/apartmentsLeasing";
 type Mode = "signup" | "signin";
 type Account = inferRouterOutputs<AppRouter>["apartments"]["subscriber"]["me"]["account"];
 const field = "mt-1 min-h-12 text-base";
+
+/* What an outside agent gets, on the sign-up page. Each line is a screen that exists in their office. */
+const SIGNUP_GETS = [
+  "Second-chance filters: broken lease, eviction, low credit and more",
+  "Send a client a list in one tap. They tap a heart on the ones they like.",
+  "Guest cards, lease confirmations and invoices with your brokerage on them",
+  "Your own lead form and link. Every lead is yours.",
+  "A lease tracker that shows what you are owed",
+  "Connects to your Follow Up Boss",
+];
 
 function Shell({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) {
   return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-agents="true">
@@ -68,6 +79,9 @@ function Door({ onIn }: { onIn: () => void }) {
   return <Shell>
     <h1 className="font-serif text-3xl font-semibold leading-tight text-foreground sm:text-4xl">{mode === "signup" ? "Your own apartment locating office" : "Welcome back"}</h1>
     {mode === "signup" && plan.data && <p className="mt-3 text-base text-muted-foreground" data-plan-line="true">For {plan.data.state} agents with an active license. {plan.data.trialDays} days free, then {plan.data.priceLabel} a {plan.data.every}. Cancel any time.</p>}
+    {mode === "signup" && sentTo === null && <ul className="mt-4 space-y-2 rounded-2xl border border-border bg-card p-4 text-sm text-foreground" data-plan-gets="true">
+      {[...(plan.data?.teamPay === false ? [] : ["What each community pays locators, best pay first"]), ...SIGNUP_GETS].map((line) => <li key={line} className="flex gap-2"><Check className="mt-0.5 h-4 w-4 shrink-0 text-gold" aria-hidden="true" /><span className="min-w-0">{line}</span></li>)}
+    </ul>}
     {mode === "signin" && <p className="mt-3 text-base text-muted-foreground">Type the mobile number on your account. We text you a code.</p>}
 
     <div className="mt-6 grid grid-cols-2 gap-2" role="tablist" aria-label="Sign up or sign in">

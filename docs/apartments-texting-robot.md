@@ -64,8 +64,10 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
    (which sends through his iPhone number when "Text Message Forwarding" is on) and reads replies from those
    same numbers; a live mode on the site; real renters' texts being approvable. The Mac has to be on and awake
    for any of it to work.
-4. **His calendar** for open times. NOT BUILT. Until it is connected, an escort-only tour tells Peter and the
-   renter is told he will text a time.
+4. **His open times.** First half BUILT Dec 24: he types his usual open hours on `/apartments/admin` ("Your open
+   hours for tours"), and for an escort-only complex the robot offers up to three of them and tells him which.
+   These are usual hours, not his calendar; he still sets the real time. With none typed, the renter is told he
+   will text a time. Second half NOT BUILT: reading his real calendar so a booked time is never offered.
 
 ## Things for Peter to decide (the build does not wait on these)
 

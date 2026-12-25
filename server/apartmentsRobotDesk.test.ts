@@ -7,6 +7,7 @@ import {
   ROBOT_MODES, ROBOT_PRACTICE_LINK, SANDBOX_PHONES, deskView, handBack, isSandboxPhone, nextOpening, robotListFor, robotMode, robotTakesLead, seesRobotDesk, startsToday, tourTimeText,
   type DeskCommunity, type DeskLead, type ListPick, type RobotMode,
 } from "../shared/apartmentsRobotDesk";
+import { CLOSED_WEEK, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { deskAct, openRobotThread, robotHeart, robotReceive, runRobotRound, startSandbox, stepThread, type RobotCommunity, type RobotStore } from "./apartmentsRobotDesk";
 
 /* Made-up renters only, kept in memory. Nothing here can send: the desk has no way to, and the last test holds it to that. */
@@ -42,7 +43,7 @@ function world(options: { mode?: RobotMode; list?: ListPick; leads?: Record<numb
     due: async (now, limit) => { state.reads += 1; return [...threads.values()].filter((row) => !row.paused && row.nextCheckAt <= now).sort((a, b) => a.nextCheckAt.getTime() - b.nextCheckAt.getTime()).slice(0, limit); },
     lead: async (row) => (row.inquiryId !== null && options.leads && row.inquiryId in options.leads ? options.leads[row.inquiryId] : FORM_LEAD),
     lines: async (threadId) => messages.filter((line) => line.threadId === threadId),
-    addLines: async (threadId, lines, now) => { state.writes += 1; for (const line of lines) messages.push({ ...line, id: nextMessage++, threadId, createdAt: now, settledAt: null }); },
+    addLines: async (threadId, lines, now) => { state.writes += 1; for (const line of lines) messages.push({ ...line, id: nextMessage++, threadId, createdAt: now, settledAt: null, handedAt: null, macRef: null }); },
     closeNotes: async (threadId, which) => { for (const line of messages) if (line.threadId === threadId && line.direction === "note" && line.status === "open" && ("id" in which ? line.id === which.id : line.kind === which.kind)) line.status = "done"; },
     pickList: async () => options.list ?? { handles: [OAKS, ESCORT], names: ["The Oaks", "Escort Ridge"] },
     community: async (handle) => communities[handle] ?? null,
@@ -361,5 +362,43 @@ describe("nothing can send", () => {
       expect(code, file).not.toMatch(/fetch\(|twilio|sendSms|sendText|nodemailer|osascript|XMLHttpRequest|axios|https?:\/\//i);
       expect(code, file).not.toMatch(/status:\s*"(approved|sent|draft)"/);
     }
+  });
+});
+
+describe("Peter's usual open hours for a tour he takes himself", () => {
+  const week = readOpenWeek(JSON.stringify({ mon: { from: 10, until: 17 }, wed: { from: 9, until: 12 }, sat: { from: 9, until: 14 }, sun: null, tue: { from: 7, until: 12 }, thu: { from: 12, until: 12 }, fri: "all day" }));
+
+  it("are read carefully: a day that is not shaped right is not open", () => {
+    expect(week).toEqual({ ...CLOSED_WEEK, mon: { from: 10, until: 17 }, wed: { from: 9, until: 12 }, sat: { from: 9, until: 14 } });
+    expect(readOpenWeek(null)).toEqual(CLOSED_WEEK);
+    expect(readOpenWeek("not json")).toEqual(CLOSED_WEEK);
+    expect(readOpenWeek("[1,2]")).toEqual(CLOSED_WEEK);
+  });
+
+  it("offer one time on each of his next three open days, never today, early then mid-day then late", () => {
+    // NOON is Monday at noon Central: Monday itself is never offered, and next Monday is not reached (six days ahead at most).
+    expect(openTimesFrom(week, NOON)).toEqual(["Wednesday at 9 AM", "Saturday at 11 AM"]);
+    expect(openTimesFrom(week, hours(48))).toEqual(["Saturday at 9 AM", "Monday at 1 PM"]);
+    expect(openTimesFrom(readOpenWeek(JSON.stringify({ tue: { from: 10, until: 17 }, wed: { from: 10, until: 17 }, thu: { from: 10, until: 17 }, fri: { from: 10, until: 17 } })), NOON)).toEqual(["Tuesday at 10 AM", "Wednesday at 1 PM", "Thursday at 4 PM"]);
+    expect(openTimesFrom(CLOSED_WEEK, NOON)).toEqual([]);
+    // 11:30 PM Central on Monday is still Monday: the first day offered is Tuesday.
+    expect(openTimesFrom(readOpenWeek(JSON.stringify({ tue: { from: 8, until: 20 } })), new Date("2026-12-29T05:30:00Z"))).toEqual(["Tuesday at 8 AM"]);
+  });
+
+  it("reach the renter and Peter when the complex pays only if he goes along; with none saved he is asked to text a time", async () => {
+    const w = world();
+    w.store.openTimes = async (now) => openTimesFrom(week, now);
+    const id = (await openRobotThread(w.store, jamie, NOON))!;
+    await runRobotRound(w.store, NOON);
+    await robotReceive(w.store, id, "yes", hours(1));
+    await robotHeart(w.store, id, ESCORT, hours(2));
+    expect(w.out(id).at(-1)).toBe("Jamie, Peter will take you through Escort Ridge himself. Which works: Wednesday at 9 AM or Saturday at 11 AM?");
+    expect(w.notes(id).at(-1)!.body).toContain("Times offered: Wednesday at 9 AM; Saturday at 11 AM.");
+    const none = world();
+    const other = (await openRobotThread(none.store, jamie, NOON))!;
+    await runRobotRound(none.store, NOON);
+    await robotReceive(none.store, other, "yes", hours(1));
+    await robotHeart(none.store, other, ESCORT, hours(2));
+    expect(none.out(other).at(-1)).toContain("He'll text you a couple of times that work.");
   });
 });

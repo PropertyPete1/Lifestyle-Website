@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
 import { apartmentCommunities, apartmentInquiries, apartmentPhotos, apartmentRobotMessages, apartmentRobotThreads, type ApartmentRobotThread } from "../drizzle/schema";
 import { escortOnly } from "../shared/apartmentsRobot";
 import { ROBOT_SETTING, robotListFor, robotMode, robotTakesLead, type DeskCommunity, type RobotMode } from "../shared/apartmentsRobotDesk";
+import { ROBOT_OPEN_HOURS_SETTING, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { marketForCity } from "./apartmentsService";
 import { openRobotThread, runRobotRound, type RobotStore } from "./apartmentsRobotDesk";
 import { getDb, getSiteSettings } from "./db";
@@ -71,6 +72,7 @@ export function robotDbStore(db: Db): RobotStore {
       await db.update(apartmentRobotThreads).set({ lastInAt: back(apartmentRobotThreads.lastInAt), lastOutAt: back(apartmentRobotThreads.lastOutAt), tourAt: back(apartmentRobotThreads.tourAt) }).where(and(eq(apartmentRobotThreads.id, threadId), eq(apartmentRobotThreads.sandbox, true)));
       await db.update(apartmentRobotMessages).set({ createdAt: back(apartmentRobotMessages.createdAt) }).where(eq(apartmentRobotMessages.threadId, threadId));
     },
+    openTimes: async (now) => { const [row] = await getSiteSettings([ROBOT_OPEN_HOURS_SETTING]); return openTimesFrom(readOpenWeek(row?.value), now); },
     removeThread: async (threadId) => {
       const [row] = await db.select({ id: apartmentRobotThreads.id }).from(apartmentRobotThreads).where(and(eq(apartmentRobotThreads.id, threadId), eq(apartmentRobotThreads.sandbox, true))).limit(1);
       if (!row) return;

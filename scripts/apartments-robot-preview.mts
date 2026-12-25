@@ -11,6 +11,7 @@ import { APARTMENTS_CONSENT_TEXT } from "../shared/apartments";
 import { ROBOT_HOURS, ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY } from "../shared/apartmentsRobot";
 import { deskView, type RobotMode } from "../shared/apartmentsRobotDesk";
 import { officeSummary } from "../shared/apartmentsOffice";
+import { CLOSED_WEEK, TOUR_HOURS, openTimesFrom, readOpenWeek, type OpenWeek } from "../shared/apartmentsRobotTimes";
 import { deskAct, openRobotThread, robotHeart, robotReceive, runRobotRound, startSandbox, type RobotStore } from "../server/apartmentsRobotDesk";
 import { approveLine, dropLine, handOut, newMacKey, takeBackLine, takeReport, type MacStore } from "../server/apartmentsRobotMac";
 
@@ -58,6 +59,8 @@ function world() {
     removeThread: async (threadId) => { threads.delete(threadId); for (let i = messages.length - 1; i >= 0; i -= 1) if (messages[i].threadId === threadId) messages.splice(i, 1); },
   };
   // The Mac's side over the same made-up list. The real rules run; no Mac, no phone, nothing sent.
+  const hoursState = { week: { ...CLOSED_WEEK } as OpenWeek };
+  store.openTimes = async (at) => openTimesFrom(hoursState.week, at);
   const macState = { connected: false, seenAt: null as string | null };
   const mac: MacStore = {
     mode: async () => state.mode,
@@ -75,7 +78,7 @@ function world() {
     const list = [...threads.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).map((row) => deskView(row, messages.filter((line) => line.threadId === row.id), names));
     return { mode: state.mode, mac: { ...macState }, rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list };
   };
-  return { store, mac, macState, state, now, desk, messages };
+  return { store, mac, macState, hoursState, state, now, desk, messages };
 }
 
 const problems: string[] = [];
@@ -106,6 +109,8 @@ for (const width of [1440, 1024, 390]) {
       else if (path === "apartments.robot.practiceHeart") answers.push(result(await robotHeart(w.store, input.id, input.handle, w.now())));
       else if (path === "apartments.robot.act") answers.push(result(await deskAct(w.store, input.id, input.action.do === "tour_time" ? { do: "tour_time", at: new Date(input.action.at) } : input.action, w.now())));
       else if (path === "apartments.robot.line") answers.push(result(input.do === "approve" ? await approveLine(w.mac, input.id, w.now()) : input.do === "drop" ? await dropLine(w.mac, input.id, w.now()) : await takeBackLine(w.mac, input.id, w.now())));
+      else if (path === "apartments.admin.robotHours") answers.push(ok({ week: w.hoursState.week, limits: TOUR_HOURS, example: openTimesFrom(w.hoursState.week, w.now()) }));
+      else if (path === "apartments.admin.setRobotHours") { w.hoursState.week = readOpenWeek(JSON.stringify(input.week)); answers.push(ok({ week: w.hoursState.week, limits: TOUR_HOURS, example: openTimesFrom(w.hoursState.week, w.now()) })); }
       else if (path === "apartments.admin.robotMac") answers.push(ok({ ...w.macState }));
       else if (path === "apartments.admin.makeRobotMacKey") { w.macState.connected = true; answers.push(ok({ key: newMacKey().key })); }
       else if (path === "apartments.admin.removeRobotMacKey") { w.macState.connected = false; w.macState.seenAt = null; answers.push(ok({ ...w.macState })); }
@@ -160,6 +165,15 @@ for (const width of [1440, 1024, 390]) {
   await page.getByRole("button", { name: "I saved it. Hide it." }).click();
   expectThat((await page.locator('[data-robot-mac-key="shown"]').count()) === 0, "the key should be gone from the screen once hidden");
   expectThat((await page.locator('[data-robot-wipe-button="true"]').count()) === 1, "the owner should have the start-over button");
+
+  // His usual open hours for tours he takes himself: every day off at first, then three days on.
+  expectThat((await page.locator('[data-robot-hours-example="true"]').innerText()).includes("offers no times"), "with no hours saved the page should say no times are offered");
+  for (const day of ["mon", "wed", "sat", "sun", "tue", "thu", "fri"]) await page.locator(`[data-robot-hours-day="${day}"] input[type="checkbox"]`).check();
+  await page.locator('[data-robot-hours-day="sat"] select').first().selectOption("9");
+  await page.click('[data-robot-hours-save="true"]');
+  await page.waitForFunction(() => document.querySelector('[data-robot-hours-example="true"]')?.textContent?.includes("would offer"));
+  await page.locator('[data-robot-hours]').scrollIntoViewIfNeeded();
+  await shot("open-hours");
 
   // A real form lead arrives (made up here) and the robot's round runs: its hello shows as a practice bubble, with no reply box.
   await openRobotThread(w.store, { inquiryId: 41, locatorTeamId: null, name: "Jamie Rivera-Montgomery de la Fuente", phoneE164: "+12105551234" }, w.now());
@@ -228,6 +242,7 @@ for (const width of [1440, 1024, 390]) {
   await page.click(`${u} [data-robot-heart="${"b".repeat(16)}"]`);
   await page.waitForSelector(`${u} [data-robot-note="open"]`);
   expectThat((await page.locator(u).innerText()).includes("only if you go with them"), "Peter should be told an escort-only complex is his");
+  expectThat(/Which works: \w+day at \d+ [AP]M, \w+day at \d+ [AP]M or \w+day at \d+ [AP]M\?/.test(await page.locator(u).innerText()) && (await page.locator(u).innerText()).includes("Times offered:"), "for an escort-only complex the renter should be offered three of his open times and Peter told which");
   await page.click(`${u} [data-robot-skip-day="true"]`);
   await page.waitForTimeout(300);
   await page.click(`${u} [data-robot-pause="true"]`);

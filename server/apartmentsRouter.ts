@@ -55,6 +55,7 @@ import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLe
 import { ROBOT_MODES, ROBOT_SETTING, seesRobotDesk } from "../shared/apartmentsRobotDesk";
 import { currentRobotMode, openRobotThreadFor } from "./apartmentsRobotLive";
 import { makeRobotRouter } from "./apartmentsRobotRouter";
+import { ROBOT_OPEN_HOURS_SETTING, TOUR_HOURS, WEEK_DAYS, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { macKeyStatus, makeMacKey, removeMacKey, wipeRealPractice } from "./apartmentsRobotMacLive";
 import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
@@ -1049,6 +1050,14 @@ export const apartmentsRouter = router({
     setRobot: adminProcedure.input(z.object({ mode: z.enum(ROBOT_MODES) })).mutation(async ({ input }) => {
       await setSiteSetting(ROBOT_SETTING, input.mode);
       return { mode: await currentRobotMode() };
+    }),
+    /** Peter's usual open hours for tours he takes himself. The robot offers up to three of them for an escort-only complex; none typed = none offered. */
+    robotHours: adminProcedure.query(async () => { const [row] = await getSiteSettings([ROBOT_OPEN_HOURS_SETTING]); const week = readOpenWeek(row?.value); return { week, limits: TOUR_HOURS, example: openTimesFrom(week, new Date()) }; }),
+    setRobotHours: adminProcedure.input(z.object({ week: z.object(Object.fromEntries(WEEK_DAYS.map((day) => [day, z.object({ from: z.number().int(), until: z.number().int() }).nullable()])) as Record<(typeof WEEK_DAYS)[number], z.ZodNullable<z.ZodObject<{ from: z.ZodNumber; until: z.ZodNumber }>>>) })).mutation(async ({ input }) => {
+      for (const day of WEEK_DAYS) { const hours = input.week[day]; if (hours && !(hours.from >= TOUR_HOURS.from && hours.until <= TOUR_HOURS.until && hours.from < hours.until)) throw new TRPCError({ code: "BAD_REQUEST", message: "Each open day needs a start before its end, between 8 AM and 8 PM." }); }
+      await setSiteSetting(ROBOT_OPEN_HOURS_SETTING, JSON.stringify(input.week));
+      const week = readOpenWeek(JSON.stringify(input.week));
+      return { week, limits: TOUR_HOURS, example: openTimesFrom(week, new Date()) };
     }),
     /**
      * The key for the helper on Peter's Mac (practice only: the door hands out made-up renters' approved texts and

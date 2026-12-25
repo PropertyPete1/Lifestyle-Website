@@ -36,6 +36,8 @@ export type RobotStore = {
   /** Practice renters only: moves a conversation's clock back, as if that much time had passed. */
   shift: (threadId: number, ms: number) => Promise<void>;
   removeThread: (threadId: number) => Promise<void>;
+  /** Peter's usual open times for a tour he takes himself, as said in a text. Left out = none to offer. */
+  openTimes?: (now: Date) => Promise<string[]>;
 };
 
 export type DeskResult = { ok: true } | { ok: false; problem: string };
@@ -87,7 +89,8 @@ export async function openRobotThread(store: RobotStore, lead: { inquiryId: numb
  * A text from the renter. Stop wins at any stage and at any hour. Until Peter's Mac is connected the only way in
  * is the box on the Robot tab, and that box is for made-up practice renters only (the router refuses others).
  */
-export async function robotReceive(store: RobotStore, threadId: number, text: string, now: Date, openTimes: string[] = []): Promise<DeskResult> {
+export async function robotReceive(store: RobotStore, threadId: number, text: string, now: Date, given?: string[]): Promise<DeskResult> {
+  const openTimes = given ?? (await store.openTimes?.(now)) ?? [];
   const body = text.trim().slice(0, 1000);
   if (!body) return problem("Type what they texted.");
   const row = await store.thread(threadId);
@@ -105,7 +108,8 @@ export async function robotReceive(store: RobotStore, threadId: number, text: st
 }
 
 /** They tapped a heart on a community: that is the one they want to see. Read by the rules as "I'd like a tour". */
-export async function robotHeart(store: RobotStore, threadId: number, handle: string, now: Date, openTimes: string[] = []): Promise<DeskResult> {
+export async function robotHeart(store: RobotStore, threadId: number, handle: string, now: Date, given?: string[]): Promise<DeskResult> {
+  const openTimes = given ?? (await store.openTimes?.(now)) ?? [];
   const row = await store.thread(threadId);
   if (!row) return problem("That conversation is gone.");
   if (row.stage === "stopped" || row.optedOutAt) return problem("They said stop.");

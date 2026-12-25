@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { WEEK_DAYS, WEEK_DAY_NAMES, type OpenWeek } from "@shared/apartmentsRobotTimes";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,6 +37,14 @@ export default function ApartmentsAdmin() {
     onSuccess: (result) => { toast.success(result.mode === "practice" ? "Practice is on. The robot writes what it would say; nothing is sent." : "The robot is off."); void utils.apartments.admin.robot.invalidate(); },
     onError: () => toast.error("That did not save. Try again."),
   });
+  const hours = trpc.apartments.admin.robotHours.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const [week, setWeek] = useState<OpenWeek | null>(null);
+  useEffect(() => { if (hours.data && !week) setWeek(hours.data.week); }, [hours.data, week]);
+  const saveHours = trpc.apartments.admin.setRobotHours.useMutation({
+    onSuccess: (result) => { setWeek(result.week); toast.success("Saved."); void utils.apartments.admin.robotHours.invalidate(); },
+    onError: (error) => toast.error(error.message || "That did not save. Try again."),
+  });
+  const hourName = (hour: number) => `${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? "AM" : "PM"}`;
   const mac = trpc.apartments.admin.robotMac.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
   /* The Mac's key is on this screen once, right after it is made, and is gone on reload. It is never stored in the browser. */
   const [macKey, setMacKey] = useState<string | null>(null);
@@ -141,6 +150,23 @@ export default function ApartmentsAdmin() {
           <Button type="button" variant="outline" disabled={makeMacKey.isPending} className="min-h-12 px-6 text-base" onClick={() => { if (!mac.data.connected || window.confirm("Make a new key? The key on your Mac now will stop working.")) makeMacKey.mutate(); }} data-robot-mac-make="true">{makeMacKey.isPending ? "Making…" : mac.data.connected ? "Make a new key" : "Make a key for my Mac"}</Button>
           {mac.data.connected && <Button type="button" variant="outline" disabled={removeMacKey.isPending} className="min-h-12 px-6 text-base" onClick={() => { if (window.confirm("Remove the key? Your Mac will no longer be able to ask.")) removeMacKey.mutate(); }} data-robot-mac-remove="true">Remove the key</Button>}
         </div>}
+      </div>
+
+      <div className="mt-8" data-robot-hours={hours.data ? "ready" : "loading"}>
+        <h3 className="font-serif text-xl font-semibold text-foreground">Your open hours for tours</h3>
+        <p className="mt-2 text-base text-muted-foreground">Some complexes pay only when you go with the client. For those the robot offers the renter up to three times from the hours below, and tells you which ones it offered. These are your usual hours, not your calendar: you still set the real time yourself. Leave every day off and it offers none.</p>
+        {week && hours.data && <ul className="mt-3 space-y-2">
+          {WEEK_DAYS.map((day) => { const open = week[day]; const pick = "min-h-11 rounded-xl border border-input bg-card px-2 text-base text-foreground"; return <li key={day} className="flex flex-wrap items-center gap-2" data-robot-hours-day={day}>
+            <label className="flex min-h-11 w-36 items-center gap-2 text-base text-foreground"><input type="checkbox" className="h-5 w-5" checked={Boolean(open)} onChange={(event) => setWeek({ ...week, [day]: event.target.checked ? { from: 10, until: 17 } : null })} />{WEEK_DAY_NAMES[day]}</label>
+            {open ? <>
+              <select aria-label={`${WEEK_DAY_NAMES[day]} from`} className={pick} value={open.from} onChange={(event) => { const from = Number(event.target.value); setWeek({ ...week, [day]: { from, until: Math.max(open.until, from + 1) } }); }}>{Array.from({ length: hours.data.limits.until - hours.data.limits.from }, (_, i) => hours.data.limits.from + i).map((hour) => <option key={hour} value={hour}>{hourName(hour)}</option>)}</select>
+              <span className="text-sm text-muted-foreground">to</span>
+              <select aria-label={`${WEEK_DAY_NAMES[day]} until`} className={pick} value={open.until} onChange={(event) => setWeek({ ...week, [day]: { from: open.from, until: Number(event.target.value) } })}>{Array.from({ length: hours.data.limits.until - open.from }, (_, i) => open.from + 1 + i).map((hour) => <option key={hour} value={hour}>{hourName(hour)}</option>)}</select>
+            </> : <span className="text-sm text-muted-foreground">Not open</span>}
+          </li>; })}
+        </ul>}
+        {week && <Button type="button" variant="outline" disabled={saveHours.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => saveHours.mutate({ week })} data-robot-hours-save="true">{saveHours.isPending ? "Saving…" : "Save my hours"}</Button>}
+        {hours.data && <p className="mt-3 text-sm text-muted-foreground" data-robot-hours-example="true">{hours.data.example.length ? `Asked today, the robot would offer: ${hours.data.example.join(", ")}.` : "Nothing saved yet, so the robot offers no times and says you will text one."}</p>}
       </div>
 
       <div className="mt-8" data-robot-wipe="true">

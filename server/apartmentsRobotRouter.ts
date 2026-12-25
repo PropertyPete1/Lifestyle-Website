@@ -6,6 +6,8 @@ import type { TrpcContext } from "./_core/context";
 import { publicProcedure, router } from "./_core/trpc";
 import { deskAct, robotHeart, robotReceive, startSandbox, type DeskResult } from "./apartmentsRobotDesk";
 import { currentRobotMode, robotDbStore, robotDeskRows } from "./apartmentsRobotLive";
+import { approveLine, dropLine, takeBackLine } from "./apartmentsRobotMac";
+import { macDbStore, macKeyStatus } from "./apartmentsRobotMacLive";
 import { getDb } from "./db";
 import { dealsPublicHeaders } from "./dealsService";
 
@@ -48,6 +50,8 @@ export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
       const threads = rows.map((row) => deskView(row, lines.get(row.id) ?? [], names));
       return {
         mode,
+        /** Whether a key for Peter's Mac is on file and when the Mac last asked. Never the key. */
+        mac: await macKeyStatus(),
         rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES },
         needsYou: threads.reduce((sum, thread) => sum + thread.needsYou, 0),
         threads,
@@ -72,6 +76,17 @@ export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
       const { store } = await open(ctx);
       await sandboxOnly(store, input.id);
       return done(await robotHeart(store, input.id, input.handle, new Date()));
+    }),
+
+    /**
+     * A practice renter's text: approve it for the Mac, throw it away, or take an approval back. The server refuses
+     * all three for a real renter. Approving sends nothing: the helper on the Mac shows the text and reports "shown".
+     */
+    line: publicProcedure.input(z.object({ id: idInput, do: z.enum(["approve", "drop", "take_back"]) })).mutation(async ({ input, ctx }) => {
+      const { db } = await open(ctx);
+      const mac = macDbStore(db);
+      const now = new Date();
+      return done(input.do === "approve" ? await approveLine(mac, input.id, now) : input.do === "drop" ? await dropLine(mac, input.id, now) : await takeBackLine(mac, input.id, now));
     }),
 
     /** Pause, take over, hand back, guest card sent, tour time, a note dealt with; and for a practice renter, skip a day or remove. */

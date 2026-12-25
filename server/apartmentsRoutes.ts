@@ -6,6 +6,7 @@ import { APARTMENT_MARKETS, type ApartmentMarket } from "../shared/apartments";
 import { commitBulkCommissions } from "./apartmentsBulk";
 import { shownToRenters } from "./apartmentsService";
 import { BILLING_WEBHOOK_PATH, billingWebhookHandler, loadBillingKeys, registerBillingBodyLimit, type BillingRowStore } from "./apartmentsBillingDoor";
+import { registerMacDoor, registerMacDoorBodyLimit } from "./apartmentsRobotMacLive";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { storageGet } from "./storage";
 
@@ -150,6 +151,7 @@ async function photoHandler(req: Request, res: Response) {
 export function registerApartmentsBodyLimit(app: Express) {
   app.use(COMMISSIONS_IMPORT_PATH, commissionsImportBodyLimit());
   registerBillingBodyLimit(app);
+  registerMacDoorBodyLimit(app);
 }
 
 /** Where the two payment keys are kept: the site's settings, sealed. */
@@ -188,4 +190,6 @@ export function registerApartmentsRoutes(app: Express) {
   app.post(COMMISSIONS_IMPORT_PATH, commissionsImportHandler);
   app.post(BILLING_WEBHOOK_PATH, billingWebhookHandler(billingDoorDeps));
   app.get("/api/apartments/photo/:id", photoHandler);
+  // The texting robot's door for Peter's Mac. Practice only: it hands out made-up renters' approved texts and takes back "shown".
+  registerMacDoor(app);
 }

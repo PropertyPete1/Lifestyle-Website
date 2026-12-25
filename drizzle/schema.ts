@@ -1251,7 +1251,8 @@ export type InsertApartmentRobotThread = typeof apartmentRobotThreads.$inferInse
  * Every line of a robot conversation: a text it wrote (`out`), a text from the renter (`in`), and things for
  * Peter (`note`). Status: `practice` = written while practising, never left the site; `draft` = waiting for
  * Peter's tap; `approved` = Peter said send; `sent` = his Mac reported it sent; `dropped` = he threw it away;
- * `received` = a text from the renter; `open` / `done` = a note for Peter and whether he dealt with it.
+ * `received` = a text from the renter; `open` / `done` = a note for Peter and whether he dealt with it;
+ * `rehearsed` = an approved practice text his Mac showed him and did NOT send (practice renters only).
  */
 export const apartmentRobotMessages = mysqlTable(
   "apartment_robot_messages",
@@ -1263,13 +1264,17 @@ export const apartmentRobotMessages = mysqlTable(
     body: text("body").notNull(),
     /** The robot's reason for this line, for Peter's eyes. */
     why: varchar("why", { length: 300 }),
-    status: mysqlEnum("status", ["practice", "draft", "approved", "sent", "dropped", "received", "open", "done"]).notNull(),
+    status: mysqlEnum("status", ["practice", "draft", "approved", "sent", "dropped", "received", "open", "done", "rehearsed"]).notNull(),
     /** True for a text the robot started on its own (counted toward its three a day); false for an answer. */
     counts: boolean("counts").default(false).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     settledAt: timestamp("settled_at"),
+    /** When an approved text was last handed to Peter's Mac. It may be handed out again if the Mac never reports back. */
+    handedAt: timestamp("handed_at"),
+    /** On a text the Mac reported as received: the Mac's own id for it, so the same text is never read twice. */
+    macRef: varchar("mac_ref", { length: 80 }),
   },
-  (t) => [index("idx_apartment_robot_messages_thread").on(t.threadId, t.createdAt), index("idx_apartment_robot_messages_status").on(t.status, t.createdAt)]
+  (t) => [index("idx_apartment_robot_messages_thread").on(t.threadId, t.createdAt), index("idx_apartment_robot_messages_status").on(t.status, t.createdAt), uniqueIndex("idx_apartment_robot_messages_mac_ref").on(t.macRef)]
 );
 export type ApartmentRobotMessage = typeof apartmentRobotMessages.$inferSelect;
 export type InsertApartmentRobotMessage = typeof apartmentRobotMessages.$inferInsert;

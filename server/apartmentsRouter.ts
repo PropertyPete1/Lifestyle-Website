@@ -55,6 +55,7 @@ import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLe
 import { ROBOT_MODES, ROBOT_SETTING, seesRobotDesk } from "../shared/apartmentsRobotDesk";
 import { currentRobotMode, openRobotThreadFor } from "./apartmentsRobotLive";
 import { makeRobotRouter } from "./apartmentsRobotRouter";
+import { macKeyStatus, makeMacKey, removeMacKey, wipeRealPractice } from "./apartmentsRobotMacLive";
 import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
@@ -1049,6 +1050,15 @@ export const apartmentsRouter = router({
       await setSiteSetting(ROBOT_SETTING, input.mode);
       return { mode: await currentRobotMode() };
     }),
+    /**
+     * The key for the helper on Peter's Mac (practice only: the door hands out made-up renters' approved texts and
+     * nothing else). The plain key is shown once, here, and only its hash is kept. A new key ends the old one.
+     */
+    robotMac: adminProcedure.query(async () => macKeyStatus()),
+    makeRobotMacKey: adminProcedure.mutation(async () => makeMacKey()),
+    removeRobotMacKey: adminProcedure.mutation(async () => { await removeMacKey(); return macKeyStatus(); }),
+    /** Clears what the robot wrote to real renters while practising and sets those conversations back to new. Practice renters and anyone who said stop are left alone. */
+    wipeRobotPractice: adminProcedure.mutation(async () => wipeRealPractice()),
     /** The owner's switch: may outside agents on the subscription see the pay numbers the team gathered? Off until Peter turns it on. */
     subscriberPay: adminProcedure.query(async () => ({ teamPay: await subscriberTeamPay() })),
     setSubscriberPay: adminProcedure.input(z.object({ teamPay: z.boolean() })).mutation(async ({ input }) => {

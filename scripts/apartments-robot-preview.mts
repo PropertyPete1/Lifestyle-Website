@@ -12,6 +12,7 @@ import { ROBOT_HOURS, ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY } from "../shar
 import { deskView, type RobotMode } from "../shared/apartmentsRobotDesk";
 import { officeSummary } from "../shared/apartmentsOffice";
 import { deskAct, openRobotThread, robotHeart, robotReceive, runRobotRound, startSandbox, type RobotStore } from "../server/apartmentsRobotDesk";
+import { approveLine, dropLine, handOut, newMacKey, takeBackLine, takeReport, type MacStore } from "../server/apartmentsRobotMac";
 
 const out = process.argv[2] ?? ".";
 const base = process.env.PREVIEW_URL ?? "http://localhost:5199";
@@ -44,7 +45,7 @@ function world() {
     due: async (at, limit) => [...threads.values()].filter((row) => !row.paused && row.nextCheckAt <= at).slice(0, limit),
     lead: async () => ({ consentText: APARTMENTS_CONSENT_TEXT, source: "form", subscriberId: null }),
     lines: async (threadId) => messages.filter((line) => line.threadId === threadId),
-    addLines: async (threadId, lines, at) => { for (const line of lines) messages.push({ ...line, id: nextMessage++, threadId, createdAt: at, settledAt: null }); },
+    addLines: async (threadId, lines, at) => { for (const line of lines) messages.push({ ...line, id: nextMessage++, threadId, createdAt: at, settledAt: at, handedAt: null, macRef: null }); },
     closeNotes: async (threadId, which) => { for (const line of messages) if (line.threadId === threadId && line.direction === "note" && line.status === "open" && ("id" in which ? line.id === which.id : line.kind === which.kind)) line.status = "done"; },
     pickList: async () => ({ handles: COMMUNITIES.map((c) => c.handle), names: COMMUNITIES.map((c) => c.name) }),
     community: async (handle) => COMMUNITIES.find((c) => c.handle === handle) ?? null,
@@ -56,12 +57,25 @@ function world() {
     },
     removeThread: async (threadId) => { threads.delete(threadId); for (let i = messages.length - 1; i >= 0; i -= 1) if (messages[i].threadId === threadId) messages.splice(i, 1); },
   };
+  // The Mac's side over the same made-up list. The real rules run; no Mac, no phone, nothing sent.
+  const macState = { connected: false, seenAt: null as string | null };
+  const mac: MacStore = {
+    mode: async () => state.mode,
+    line: async (id) => messages.find((line) => line.id === id) ?? null,
+    thread: store.thread, threadByPhone: store.threadByPhone,
+    approved: async (limit) => messages.filter((line) => line.status === "approved" && line.direction === "out").slice(0, limit),
+    setLine: async (id, change) => { Object.assign(messages.find((line) => line.id === id)!, change); },
+    addNote: async (threadId, body, why, at) => { messages.push({ id: nextMessage++, threadId, direction: "note", kind: "tell_peter", body, why, status: "open", counts: false, createdAt: at, settledAt: null, handedAt: null, macRef: null }); },
+    hasRef: async (ref) => messages.some((line) => line.macRef === ref),
+    stampRef: async () => undefined,
+    wipeReal: async () => 0,
+  };
   const names = new Map(COMMUNITIES.map((c) => [c.handle, c.name]));
   const desk = () => {
     const list = [...threads.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).map((row) => deskView(row, messages.filter((line) => line.threadId === row.id), names));
-    return { mode: state.mode, rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list };
+    return { mode: state.mode, mac: { ...macState }, rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list };
   };
-  return { store, state, now, desk, messages };
+  return { store, mac, macState, state, now, desk, messages };
 }
 
 const problems: string[] = [];
@@ -91,6 +105,11 @@ for (const width of [1440, 1024, 390]) {
       else if (path === "apartments.robot.practiceReply") answers.push(result(await robotReceive(w.store, input.id, input.text, w.now())));
       else if (path === "apartments.robot.practiceHeart") answers.push(result(await robotHeart(w.store, input.id, input.handle, w.now())));
       else if (path === "apartments.robot.act") answers.push(result(await deskAct(w.store, input.id, input.action.do === "tour_time" ? { do: "tour_time", at: new Date(input.action.at) } : input.action, w.now())));
+      else if (path === "apartments.robot.line") answers.push(result(input.do === "approve" ? await approveLine(w.mac, input.id, w.now()) : input.do === "drop" ? await dropLine(w.mac, input.id, w.now()) : await takeBackLine(w.mac, input.id, w.now())));
+      else if (path === "apartments.admin.robotMac") answers.push(ok({ ...w.macState }));
+      else if (path === "apartments.admin.makeRobotMacKey") { w.macState.connected = true; answers.push(ok({ key: newMacKey().key })); }
+      else if (path === "apartments.admin.removeRobotMacKey") { w.macState.connected = false; w.macState.seenAt = null; answers.push(ok({ ...w.macState })); }
+      else if (path === "apartments.admin.wipeRobotPractice") answers.push(ok({ conversations: 0 }));
       else if (path === "apartments.admin.robot") answers.push(ok({ mode: w.state.mode, modes: ["off", "practice"] }));
       else if (path === "apartments.admin.setRobot") { w.state.mode = input.mode === "practice" ? "practice" : "off"; answers.push(ok({ mode: w.state.mode })); }
       else if (path === "apartments.admin.billingKeys") answers.push(ok({ secretKey: null, webhookSecret: null, open: false, webhookPath: "/api/apartments/billing/webhook" }));
@@ -131,6 +150,17 @@ for (const width of [1440, 1024, 390]) {
   await page.waitForSelector('[data-robot-setting="practice"]');
   await shot("owner-switch");
 
+  // The key for his Mac: made here, shown once, with the steps; hidden again on his tap.
+  await page.waitForSelector('[data-robot-mac-setting="none"]');
+  await page.click('[data-robot-mac-make="true"]');
+  await page.waitForSelector('[data-robot-mac-key="shown"]');
+  expectThat(/^ldr_mac_[a-f0-9]{64}$/.test((await page.locator('[data-robot-mac-key-text="true"]').innerText()).trim()), "the Mac's key should be shown once after it is made");
+  await page.locator('[data-robot-mac-setting]').scrollIntoViewIfNeeded();
+  await shot("mac-key");
+  await page.getByRole("button", { name: "I saved it. Hide it." }).click();
+  expectThat((await page.locator('[data-robot-mac-key="shown"]').count()) === 0, "the key should be gone from the screen once hidden");
+  expectThat((await page.locator('[data-robot-wipe-button="true"]').count()) === 1, "the owner should have the start-over button");
+
   // A real form lead arrives (made up here) and the robot's round runs: its hello shows as a practice bubble, with no reply box.
   await openRobotThread(w.store, { inquiryId: 41, locatorTeamId: null, name: "Jamie Rivera-Montgomery de la Fuente", phoneE164: "+12105551234" }, w.now());
   await runRobotRound(w.store, w.now());
@@ -139,14 +169,36 @@ for (const width of [1440, 1024, 390]) {
   await page.waitForSelector('[data-robot-thread="1"] [data-robot-line="out"]');
   expectThat((await page.locator('[data-robot-thread="1"] [data-robot-reply-box]').count()) === 0, "a real lead must have no box to type a reply into");
   expectThat((await page.locator('[data-robot-thread="1"] [data-robot-skip-day]').count()) === 0, "a real lead's clock cannot be moved");
+  expectThat((await page.locator('[data-robot-thread="1"] [data-robot-approve], [data-robot-thread="1"] [data-robot-drop]').count()) === 0, "a real lead's text must have no approve or throw away button");
+  expectThat((await page.locator('[data-robot-mac="key"]').count()) === 1, "the banner should say a key is made and the Mac has not asked yet");
 
   // A practice renter: hello, yes, a list, a heart, the guest card stop, a tour time, the confirmation.
   await page.fill("#robot-practice-name", "Test Renter");
   await page.click('[data-robot-add="true"] button[type="submit"]');
   const t = '[data-robot-thread="2"]';
   await page.waitForSelector(`${t} [data-robot-line="out"]`);
+  // Approve the hello for the Mac, take it back, approve again; then the "Mac" (the real hand-out and report rules, run here) shows it.
+  await page.click(`${t} [data-robot-approve]`);
+  await page.waitForSelector(`${t} [data-robot-line-status="approved"]`);
+  await page.click(`${t} [data-robot-take-back]`);
+  await page.waitForSelector(`${t} [data-robot-line-status="practice"]`);
+  await page.click(`${t} [data-robot-approve]`);
+  await page.waitForSelector(`${t} [data-robot-line-status="approved"]`);
+  await shot("approved");
+  const given = await handOut(w.mac, w.now());
+  expectThat(given.practice === true && given.texts.length === 1 && /^\+1\d{3}55501\d{2}$/.test(given.texts[0].to), "the Mac should be handed the one approved practice text, to a made-up number");
+  expectThat(!JSON.stringify(given).includes("5551234") && !JSON.stringify(given).includes("Jamie"), "the real lead must not be in what the Mac is handed");
+  await takeReport(w.mac, w.store, { do: "report", shown: given.texts.map((text) => text.id), failed: [], received: [] }, w.now());
+  w.macState.seenAt = new Date().toISOString();
+  await openTab();
+  await page.waitForSelector(`${t} [data-robot-line-status="rehearsed"]`);
+  expectThat((await page.locator(t).innerText()).includes("Shown on your Mac. Not sent."), "a shown text should say it was shown and not sent");
+  expectThat((await page.locator('[data-robot-mac="seen"]').count()) === 1, "the banner should say when the Mac last asked");
   await page.click(`${t} [data-robot-quick="Are you a bot?"]`);
   await page.waitForFunction((sel) => document.querySelectorAll(`${sel} [data-robot-line="out"]`).length === 2, t);
+  await page.click(`${t} [data-robot-drop]`);
+  await page.waitForSelector(`${t} [data-robot-line-status="dropped"]`);
+  await shot("shown-and-thrown-away");
   expectThat((await page.locator(t).innerText()).includes("automated assistant"), "asked if it is a bot, it should say it is automated");
   await page.click(`${t} [data-robot-quick="Yes"]`);
   await page.waitForSelector(`${t} [data-robot-list="true"]`);
@@ -186,11 +238,12 @@ for (const width of [1440, 1024, 390]) {
   await shot("after-stop");
 
   for (const line of w.messages) if (/\d\s?%|\$\s?\d|commission|bonus/i.test(`${line.body} ${line.why ?? ""}`)) problems.push(`${width}: a line holds a pay figure: ${line.body}`);
-  for (const line of w.messages) if (line.direction === "out" && line.status !== "practice") problems.push(`${width}: a text is not a practice line: ${line.status}`);
+  for (const line of w.messages) if (line.direction === "out" && !["practice", "approved", "rehearsed", "dropped"].includes(line.status)) problems.push(`${width}: a text has a state it must never have here: ${line.status}`);
+  for (const line of w.messages) if (line.direction === "out" && line.status !== "practice" && !/^\+1\d{3}55501\d{2}$/.test((await w.store.thread(line.threadId))?.phoneE164 ?? "")) problems.push(`${width}: a real renter's text left the practice state`);
   const strays = [...seen].filter((path) => !/^apartments\.(locator|robot|admin)\./.test(path));
   if (strays.length) problems.push(`${width}: asked for ${strays.join(", ")}`);
   await page.close();
 }
 await browser.close();
-console.log(problems.length ? `PROBLEMS\n${problems.join("\n")}` : "OK: no page errors, nothing wider than the screen, every text a practice line");
+console.log(problems.length ? `PROBLEMS\n${problems.join("\n")}` : "OK: no page errors, nothing wider than the screen, no text sent, only practice renters' texts approved or shown");
 process.exit(problems.length ? 1 : 0);

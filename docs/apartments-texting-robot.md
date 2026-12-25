@@ -43,12 +43,27 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
    `server/apartmentsRobotDesk.test.ts`; walkthrough `scripts/apartments-robot-preview.mts`.
    Before live: wipe real leads' practice lines and set those conversations back to "new"; check the hours
    again when a text is handed to the Mac; make the real list row when a list text is approved.
-3. **Sending from Peter's cell.** NOT BUILT, and it cannot be finished from the cloud. The site cannot reach his
-   phone. The plan: a small helper on his Mac, signed in to nothing new, that asks the site for texts marked
-   "approved to send" (with a key only his Mac holds), hands each to the Messages app on the Mac (which sends
-   through his iPhone number when "Text Message Forwarding" is on), and reports back what was sent and any
-   new texts received from those same numbers. The Mac has to be on and awake for it to work. Until Peter says
-   go, the helper runs in "practice" mode: it shows what it would send and sends nothing.
+3. **The Mac's side, as a rehearsal.** BUILT Dec 24 (10:37 PM run). The site cannot reach his phone, so a small
+   helper on his Mac asks the site instead. What exists today is the whole path with made-up practice renters
+   only, and no way to send:
+   - A key only his Mac holds: made on `/apartments/admin`, shown once, kept on the site only as a hash.
+   - On the Robot tab a practice renter's text can be approved for the Mac, thrown away, or taken back.
+   - The door `POST /api/apartments/robot/mac` hands the helper approved practice texts (never a real renter's
+     name or number), checking hours, stop, pause and the age of the approval again at that moment, and takes
+     back "shown" and texts received from practice numbers. A report that says "sent" is refused.
+   - The helper, `scripts/apartments-robot-mac-helper.mjs`, prints what would go out and reports "shown". It
+     holds no code that opens or reads Messages.
+   - "Clear practice lines" on `/apartments/admin` starts real renters' practice over.
+   Files: `shared/apartmentsRobotMac.ts`, `server/apartmentsRobotMac.ts`, `server/apartmentsRobotMacLive.ts`;
+   tests `server/apartmentsRobotMac.test.ts`; migration 0041.
+   **For Peter to try it after the deploy:** turn practice on, add a practice renter on the Robot tab, tap
+   "Approve for my Mac" on its hello; on `/apartments/admin` press "Make a key for my Mac" and follow the three
+   steps shown there; then in Terminal run `node apartments-robot-mac-helper.mjs`. It should print the hello with
+   "PRACTICE, NOT SENT" and the Robot tab should say "Shown on your Mac. Not sent."
+   **Still to write, only after Peter's go:** the step in the helper that hands a text to the Messages app
+   (which sends through his iPhone number when "Text Message Forwarding" is on) and reads replies from those
+   same numbers; a live mode on the site; real renters' texts being approvable. The Mac has to be on and awake
+   for any of it to work.
 4. **His calendar** for open times. NOT BUILT. Until it is connected, an escort-only tour tells Peter and the
    renter is told he will text a time.
 
@@ -69,5 +84,5 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
 ## What was not checked
 
 Everything above ran against made-up renters in tests and in a test browser. No text was sent or received, no
-phone was touched, the database side of the conversations has not run against a real database, and the Mac
-helper does not exist yet.
+phone was touched, and the database side of the conversations and of the Mac's door has not run against a real
+database. The Mac helper was run only on the build computer against a made-up site, never on Peter's Mac.

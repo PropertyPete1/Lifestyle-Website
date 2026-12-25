@@ -6,13 +6,15 @@ import { Input } from "@/components/ui/input";
 import { trpc } from "@/lib/trpc";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
+import { MAC_LINE_LABELS } from "@shared/apartmentsRobotMac";
 
 /**
  * Robot (Dec 24, 2026): the texting robot's practice desk, for Peter and team leads. It shows every conversation,
  * each text the robot WOULD send with its reason, and the things that need a person.
  *
  * Nothing on this tab sends a text. The robot is in practice: it writes, nothing leaves the site. A reply can be
- * typed in only for a made-up practice renter.
+ * typed in only for a made-up practice renter. "Approve for my Mac" (practice renters only) is a rehearsal of the
+ * approval step: the helper on Peter's Mac shows the text and reports "shown"; it has no way to send.
  */
 
 type Desk = inferRouterOutputs<AppRouter>["apartments"]["robot"]["desk"];
@@ -23,7 +25,8 @@ const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "sh
 const hourLabel = (hour: number) => `${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? "AM" : "PM"}`;
 const QUICK_REPLIES = ["Yes", "Who is this?", "Are you a bot?", "Call me", "STOP"] as const;
 
-function LineRow({ line, onDone, busy }: { line: Line; onDone: (id: number) => void; busy: boolean }) {
+type LineDo = "approve" | "drop" | "take_back";
+function LineRow({ line, onDone, onLine, practiceRenter, busy }: { line: Line; onDone: (id: number) => void; onLine: (id: number, what: LineDo) => void; practiceRenter: boolean; busy: boolean }) {
   if (line.direction === "note") {
     const open = line.status === "open";
     return <li className={`rounded-xl border px-3 py-2 text-sm ${open ? "border-gold/70 bg-secondary" : "border-border bg-card text-muted-foreground"}`} data-robot-line="note" data-robot-note={line.status}>
@@ -32,11 +35,22 @@ function LineRow({ line, onDone, busy }: { line: Line; onDone: (id: number) => v
     </li>;
   }
   const out = line.direction === "out";
-  return <li className={`flex ${out ? "justify-end" : "justify-start"}`} data-robot-line={out ? "out" : "in"}>
-    <div className={`max-w-[88%] min-w-0 rounded-2xl px-3 py-2 text-sm ${out ? "border border-dashed border-gold/70 bg-card text-foreground" : "bg-secondary text-foreground"}`}>
-      <p className="whitespace-pre-wrap break-words">{line.body}</p>
-      <p className="mt-1 text-xs text-muted-foreground">{out ? "Practice, not sent" : "From the renter"} · {when(line.at)}</p>
+  const dropped = line.status === "dropped";
+  const small = "min-h-9 rounded-full border border-border bg-card px-3 text-sm text-foreground disabled:opacity-50";
+  return <li className={`flex ${out ? "justify-end" : "justify-start"}`} data-robot-line={out ? "out" : "in"} data-robot-line-status={line.status}>
+    <div className={`max-w-[88%] min-w-0 rounded-2xl px-3 py-2 text-sm ${out ? `border border-dashed bg-card ${dropped ? "border-border text-muted-foreground" : line.status === "approved" ? "border-gold bg-secondary text-foreground" : "border-gold/70 text-foreground"}` : "bg-secondary text-foreground"}`}>
+      <p className={`whitespace-pre-wrap break-words ${dropped ? "line-through" : ""}`}>{line.body}</p>
+      <p className="mt-1 text-xs text-muted-foreground">{out ? MAC_LINE_LABELS[line.status] ?? "Practice, not sent" : "From the renter"} · {when(line.at)}</p>
       {line.why && <p className="mt-0.5 break-words text-xs text-muted-foreground">Why: {line.why}</p>}
+      {/* Only a made-up practice renter's text can be approved for the Mac; the server refuses any other. */}
+      {out && practiceRenter && line.status === "practice" && <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" disabled={busy} onClick={() => onLine(line.id, "approve")} className={`${small} border-gold/70 font-medium`} data-robot-approve={line.id}>Approve for my Mac</button>
+        <button type="button" disabled={busy} onClick={() => onLine(line.id, "drop")} className={small} data-robot-drop={line.id}>Throw away</button>
+      </div>}
+      {out && practiceRenter && line.status === "approved" && <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" disabled={busy} onClick={() => onLine(line.id, "take_back")} className={small} data-robot-take-back={line.id}>Take it back</button>
+        <button type="button" disabled={busy} onClick={() => onLine(line.id, "drop")} className={small} data-robot-drop={line.id}>Throw away</button>
+      </div>}
     </div>
   </li>;
 }
@@ -48,7 +62,8 @@ function Conversation({ thread, refresh }: { thread: Thread; refresh: () => void
   const act = trpc.apartments.robot.act.useMutation({ onSuccess: refresh, onError });
   const send = trpc.apartments.robot.practiceReply.useMutation({ onSuccess: () => { setReply(""); refresh(); }, onError });
   const heart = trpc.apartments.robot.practiceHeart.useMutation({ onSuccess: refresh, onError });
-  const busy = act.isPending || send.isPending || heart.isPending;
+  const lineDo = trpc.apartments.robot.line.useMutation({ onSuccess: refresh, onError });
+  const busy = act.isPending || send.isPending || heart.isPending || lineDo.isPending;
   const run = (action: Parameters<typeof act.mutate>[0]["action"]) => act.mutate({ id: thread.id, action });
   const pill = "min-h-10 rounded-full border border-border bg-card px-3 text-sm text-foreground disabled:opacity-50";
   const withPeter = thread.stage === "with_peter";
@@ -65,7 +80,7 @@ function Conversation({ thread, refresh }: { thread: Thread; refresh: () => void
     {thread.tour && <p className="mt-2 break-words text-sm text-foreground" data-robot-tour="true">Tour: <b className="font-semibold">{thread.tour.community}</b>{thread.tour.escortOnly ? " · you take them yourself" : ""} · {thread.tour.when ?? "no time yet"} · guest card {thread.tour.guestCardSent ? "sent" : "not sent yet"}</p>}
 
     <ul className="mt-3 space-y-2" data-robot-lines={thread.lines.length}>
-      {thread.lines.map((line) => <LineRow key={line.id} line={line} busy={busy} onDone={(id) => run({ do: "note_done", id })} />)}
+      {thread.lines.map((line) => <LineRow key={line.id} line={line} busy={busy} practiceRenter={thread.sandbox} onDone={(id) => run({ do: "note_done", id })} onLine={(id, what) => lineDo.mutate({ id, do: what })} />)}
       {thread.lines.length === 0 && <li className="text-sm text-muted-foreground">Nothing written yet. The robot looks every few minutes.</li>}
     </ul>
 
@@ -138,6 +153,9 @@ export function Robot() {
         <p className="mt-0.5 text-muted-foreground">{off
           ? "It reads nothing and writes nothing. Peter turns practice on from the apartments admin page."
           : `No text leaves this site and no phone is connected. Each dashed bubble is what the robot would have texted, with its reason. Its rules: ${hourLabel(data.rules.from)} to ${hourLabel(data.rules.until)} Central, at most ${data.rules.startsPerDay} texts it starts to one person a day, ${data.rules.nudges} nudges, then it goes quiet and hands over to Peter. STOP always ends it.`}</p>
+        {!off && <p className="mt-1 text-muted-foreground" data-robot-mac={data.mac.connected ? (data.mac.seenAt ? "seen" : "key") : "none"}>{data.mac.connected
+          ? (data.mac.seenAt ? `Your Mac's practice helper last asked ${when(data.mac.seenAt)}.` : "A key for your Mac is made, but the helper has not asked yet.")
+          : "Your Mac is not connected. Peter can make its key on the apartments admin page."} On a practice renter you can approve a text for the Mac: the helper shows it there and still sends nothing.</p>}
       </div>
     </div>
 

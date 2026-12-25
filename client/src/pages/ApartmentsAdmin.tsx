@@ -36,6 +36,21 @@ export default function ApartmentsAdmin() {
     onSuccess: (result) => { toast.success(result.mode === "practice" ? "Practice is on. The robot writes what it would say; nothing is sent." : "The robot is off."); void utils.apartments.admin.robot.invalidate(); },
     onError: () => toast.error("That did not save. Try again."),
   });
+  const mac = trpc.apartments.admin.robotMac.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  /* The Mac's key is on this screen once, right after it is made, and is gone on reload. It is never stored in the browser. */
+  const [macKey, setMacKey] = useState<string | null>(null);
+  const makeMacKey = trpc.apartments.admin.makeRobotMacKey.useMutation({
+    onSuccess: (result) => { setMacKey(result.key); void utils.apartments.admin.robotMac.invalidate(); },
+    onError: () => toast.error("That did not work. Try again."),
+  });
+  const removeMacKey = trpc.apartments.admin.removeRobotMacKey.useMutation({
+    onSuccess: () => { setMacKey(null); toast.success("The key is removed. The Mac can no longer ask."); void utils.apartments.admin.robotMac.invalidate(); },
+    onError: () => toast.error("That did not work. Try again."),
+  });
+  const wipeRobot = trpc.apartments.admin.wipeRobotPractice.useMutation({
+    onSuccess: (result) => toast.success(result.conversations === 0 ? "There was nothing to clear." : `Cleared. ${result.conversations} conversation${result.conversations === 1 ? "" : "s"} set back to new.`),
+    onError: () => toast.error("That did not work. Try again."),
+  });
   const campaign = trpc.apartments.admin.campaign.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
   const setCampaign = trpc.apartments.admin.setCampaign.useMutation({
     onSuccess: (result) => { toast.success(result.on ? "On. Sign-ups now go to Follow Up Boss with their tags." : "Off. Nothing more is sent to Follow Up Boss."); void utils.apartments.admin.campaign.invalidate(); },
@@ -103,6 +118,36 @@ export default function ApartmentsAdmin() {
       <p className="mt-4 text-lg font-semibold text-foreground">{robot.data ? (robot.data.mode === "practice" ? "Practice: it writes, nothing is sent." : "Off: it reads nothing and writes nothing.") : "Loading…"}</p>
       {robot.data && <Button type="button" variant="outline" disabled={setRobot.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => setRobot.mutate({ mode: robot.data.mode === "practice" ? "off" : "practice" })} data-robot-setting-toggle="true">{setRobot.isPending ? "Saving…" : robot.data.mode === "practice" ? "Turn it off" : "Turn practice on"}</Button>}
       <p className="mt-3 text-xs text-muted-foreground">It takes only renters who filled in one of your own forms with no other agent's link. Another agent's leads and outside agents' leads are never its.</p>
+
+      <div className="mt-8" data-robot-mac-setting={mac.data ? (mac.data.connected ? "connected" : "none") : "loading"}>
+        <h3 className="font-serif text-xl font-semibold text-foreground">Your Mac (practice)</h3>
+        <p className="mt-2 text-base text-muted-foreground">A small helper on your Mac can ask this site for the practice texts you approved on the Robot tab and show them to you. It sends nothing and does not open Messages. It is only ever given made-up practice renters; a real renter's number never leaves this site.</p>
+        <p className="mt-3 text-lg font-semibold text-foreground">{mac.data ? (mac.data.connected ? (mac.data.seenAt ? `A key is made. Your Mac last asked ${new Date(mac.data.seenAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" })}.` : "A key is made. Your Mac has not asked yet.") : "No key yet.") : "Loading…"}</p>
+        {macKey && <div className="mt-3 rounded-2xl border border-gold/70 bg-secondary p-4" data-robot-mac-key="shown">
+          <p className="text-sm font-semibold text-foreground">Your Mac's key. Copy it now: it is shown this one time only.</p>
+          <p className="mt-2 select-all break-all rounded-xl border border-border bg-card px-3 py-2 font-mono text-sm text-foreground" data-robot-mac-key-text="true">{macKey}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button type="button" variant="outline" className="min-h-11 px-4" onClick={() => { void navigator.clipboard.writeText(macKey).then(() => toast.success("Copied."), () => toast.error("Select the key and copy it by hand.")); }}>Copy</Button>
+            <Button type="button" variant="outline" className="min-h-11 px-4" onClick={() => setMacKey(null)}>I saved it. Hide it.</Button>
+          </div>
+          <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+            <li>On your Mac, open Terminal and type <span className="font-mono text-foreground">nano ~/.ldr-robot-key</span>. Paste the key, save and close.</li>
+            <li>Type <span className="font-mono text-foreground">chmod 600 ~/.ldr-robot-key</span> so only you can read it.</li>
+            <li>Run the practice helper (the file apartments-robot-mac-helper.mjs). It shows what is waiting and sends nothing.</li>
+          </ol>
+          <p className="mt-2 text-xs text-muted-foreground">Do not paste this key into a chat, an email or a text. If it gets out, make a new one here and the old one stops working.</p>
+        </div>}
+        {mac.data && <div className="mt-3 flex flex-wrap gap-2">
+          <Button type="button" variant="outline" disabled={makeMacKey.isPending} className="min-h-12 px-6 text-base" onClick={() => { if (!mac.data.connected || window.confirm("Make a new key? The key on your Mac now will stop working.")) makeMacKey.mutate(); }} data-robot-mac-make="true">{makeMacKey.isPending ? "Making…" : mac.data.connected ? "Make a new key" : "Make a key for my Mac"}</Button>
+          {mac.data.connected && <Button type="button" variant="outline" disabled={removeMacKey.isPending} className="min-h-12 px-6 text-base" onClick={() => { if (window.confirm("Remove the key? Your Mac will no longer be able to ask.")) removeMacKey.mutate(); }} data-robot-mac-remove="true">Remove the key</Button>}
+        </div>}
+      </div>
+
+      <div className="mt-8" data-robot-wipe="true">
+        <h3 className="font-serif text-xl font-semibold text-foreground">Start real renters' practice over</h3>
+        <p className="mt-2 text-base text-muted-foreground">Clears everything the robot wrote to real renters while practising and sets those conversations back to new. Practice renters stay. Anyone who said stop is left exactly as they are. While practice is on, the robot will write a new hello for each of them.</p>
+        <Button type="button" variant="outline" disabled={wipeRobot.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => { if (window.confirm("Clear the robot's practice lines for every real renter?")) wipeRobot.mutate(); }} data-robot-wipe-button="true">{wipeRobot.isPending ? "Clearing…" : "Clear practice lines"}</Button>
+      </div>
     </section>
 
     <section className="mt-12 border-t border-border pt-8" data-campaign={campaign.data ? (campaign.data.on ? "on" : "off") : "loading"}>

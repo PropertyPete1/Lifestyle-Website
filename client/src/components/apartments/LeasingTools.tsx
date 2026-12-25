@@ -79,12 +79,13 @@ const shown = (value: string | null | undefined) => (value && value.trim() ? val
 
 function Letterhead({ title, children, lines }: { title: string; children: React.ReactNode; /** A subscriber's own brokerage: name, address, phone and email. Ours when left out. */ lines?: string[] }) {
   const [brand, ...rest] = lines ?? [LDR_LEASING.brand, `${LDR_LEASING.poBox} • ${LDR_LEASING.cityLine}`, `${LDR_LEASING.phone} • ${LDR_LEASING.email}`];
-  return <div className="flex items-start justify-between gap-4 border-b-2 border-[#1a1a1a] pb-3">
-    <div className="min-w-0 flex-1">
+  /* On a phone the two halves stack, so a long brokerage name wraps at its words and is never cut mid-word. */
+  return <div className="flex flex-col gap-2 border-b-2 border-[#1a1a1a] pb-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 print:flex-row print:items-start print:justify-between print:gap-4">
+    <div className="min-w-0 sm:flex-1 print:flex-1">
       <div className="break-words font-serif text-[15px] font-bold tracking-[0.12em]">{brand}</div>
       {rest.map((line) => <div key={line} className="break-words text-[10px] text-[#666]">{line}</div>)}
     </div>
-    <div className="max-w-[58%] shrink-0 text-right"><div className="font-serif text-[17px] font-bold tracking-[0.06em]">{title}</div><div className="text-[10.5px] leading-relaxed text-[#444]">{children}</div></div>
+    <div className="sm:max-w-[58%] sm:shrink-0 sm:text-right print:max-w-[58%] print:shrink-0 print:text-right"><div className="font-serif text-[17px] font-bold tracking-[0.06em]">{title}</div><div className="text-[10.5px] leading-relaxed text-[#444]">{children}</div></div>
   </div>;
 }
 function Block({ title, name, rows }: { title: string; name: string; rows: Array<string | null | undefined> }) {
@@ -175,8 +176,8 @@ export function LeasingDocument({ kind, payload, today, brokerage, documents }: 
     <div className="mt-4 grid grid-cols-2 gap-4 bg-[#f3f1ea] px-3 py-2"><div><div className={kicker}>Bill to</div><div className="text-[12.5px] font-semibold">{shown(listing.ownerName)}</div></div><div><div className={kicker}>Ship to</div><div className="text-[12.5px] font-semibold">{shown(listing.ownerName)}</div></div></div>
     <div className="mt-2 grid grid-cols-3 gap-2 text-[11px]"><div><div className={kicker}>Invoice no.</div>{shown(listing.number)}</div><div><div className={kicker}>Terms</div>{doc.payTerms}</div><div><div className={kicker}>Invoice date</div>{listing.date ? mdyDate(listing.date) : "—"}</div></div>
     <table className="mt-3 w-full border-collapse text-[11px]">
-      <thead><tr className="border-b-2 border-[#1a1a1a] text-left text-[9.5px] uppercase tracking-wide text-[#666]"><th className="py-1.5">#</th><th className="py-1.5">Product or service</th><th className="py-1.5">Description</th><th className="py-1.5 text-center">Qty</th><th className="py-1.5 text-right">Rate</th><th className="py-1.5 text-right">Amount</th></tr></thead>
-      <tbody><tr className="border-b border-[#e2dfd6] align-top"><td className="py-2">1.</td><td className="py-2 font-semibold">Residential Lease Invoice</td><td className="py-2">{shown(listing.address)}</td><td className="py-2 text-center">1</td><td className="py-2 text-right">${amount}</td><td className="py-2 text-right">${amount}</td></tr></tbody>
+      <thead><tr className="border-b-2 border-[#1a1a1a] text-left text-[9.5px] uppercase tracking-wide text-[#666]"><th className="py-1.5 pr-1">#</th><th className="py-1.5 pr-1.5">Product or service</th><th className="py-1.5 pr-1.5">Description</th><th className="px-1 py-1.5 text-center">Qty</th><th className="py-1.5 pl-1.5 text-right">Rate</th><th className="py-1.5 pl-1.5 text-right">Amount</th></tr></thead>
+      <tbody><tr className="border-b border-[#e2dfd6] align-top"><td className="py-2 pr-1">1.</td><td className="py-2 pr-1.5 font-semibold">Residential Lease Invoice</td><td className="py-2 pr-1.5">{shown(listing.address)}</td><td className="px-1 py-2 text-center">1</td><td className="py-2 pl-1.5 text-right">${amount}</td><td className="py-2 pl-1.5 text-right">${amount}</td></tr></tbody>
     </table>
     <div className="mt-2 ml-auto flex w-48 justify-between border-t-2 border-[#1a1a1a] py-1.5 text-[13px] font-bold"><span>Total</span><span data-invoice-total="true">${amount}</span></div>
     {pay.length > 0 && <div className="mt-3 text-[11px] leading-relaxed text-[#444]">{pay.map((row) => <div key={row}>{row}</div>)}</div>}

@@ -32,6 +32,14 @@ needs the real site. Each line under "After the deploy" came from a "NOT checked
 2. ChatGPT visual check of every screen. Fix what it finds.
 3. Peter's yes to deploy.
 
+**Dec 25 2026, about 1:20 PM, main chat:** steps 1 and 2 are done. Every walkthrough plus the renter page was
+shot again and looked at screen by screen (by Claude directly; ChatGPT was not used). Fixed and pushed:
+the sign-up page now lists what an agent gets (the pay line shows only while the owner's pay switch is on;
+`plan` returns `teamPay`); the lease card's go-back link reads "Undo: ..."; on a phone the document header
+stacks so a long brokerage name wraps at its words, and the listing invoice columns no longer touch.
+A pale active tab in a screenshot is the 200 ms colour fade caught mid-way, not a fault. Not built and not
+in the queue: any CRM other than Follow Up Boss for outside agents (waiting on Peter's answer). Step 3 is open.
+
 ## The one deploy (Manus; never from the daily run)
 
 - Merge `feat/apartments` into `main`, have Manus pull main at that sha.

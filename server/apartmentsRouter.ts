@@ -52,6 +52,9 @@ import { apartmentsSubscriberRouter } from "./apartmentsSubscriberRouter";
 import { SUBSCRIBER_TEAM_PAY_SETTING, forSubscriberClient, subscriberConsentText, subscriberNotices, subscriberOwner } from "./apartmentsSubscriberOffice";
 import { apartmentsOfficeRouter, openSubscriberById, subscriberTeamPay } from "./apartmentsSubscriberOfficeRouter";
 import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLeads";
+import { ROBOT_MODES, ROBOT_SETTING, seesRobotDesk } from "../shared/apartmentsRobotDesk";
+import { currentRobotMode, openRobotThreadFor } from "./apartmentsRobotLive";
+import { makeRobotRouter } from "./apartmentsRobotRouter";
 import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
@@ -466,6 +469,8 @@ export const apartmentsRouter = router({
       fubAttempts: 1,
       fubError: result.ok ? null : (result.error ?? "").slice(0, 500),
     }).where(eq(apartmentInquiries.id, inserted.id));
+    // The texting robot (practice only; it cannot send): one of the team's own form leads opens a conversation. Nothing happens while it is off.
+    await openRobotThreadFor({ inquiryId: inserted.id, subscriberId: null, locatorTeamId: who.agent?.teamId ?? null, locatorEmail: who.agent?.email ?? null, hasLocator: Boolean(who.agent), name: input.name, phoneE164: phone.e164 });
     return { ok: true as const, locatorFirstName: who.agent ? who.agent.firstName ?? who.agent.name : null };
   }),
 
@@ -488,6 +493,8 @@ export const apartmentsRouter = router({
         broker: isBrokerEmail(agent.email),
         /** Who gets the Books tab (every agent's invoices in one table): the broker and team leads. */
         books: teamLead || isBrokerEmail(agent.email),
+        /** Who gets the Robot tab (the texting robot's practice conversations): Peter and team leads. */
+        robot: seesRobotDesk({ email: agent.email, teamLead }),
         /** The locator's own apartment link for their socials: /apartments/u/<name>. */
         linkPath: page ? `/apartments/u/${page.slug}` : null,
       };
@@ -1036,6 +1043,12 @@ export const apartmentsRouter = router({
       const leads = await db.select().from(apartmentTeamLeads).orderBy(asc(apartmentTeamLeads.name));
       return { reveal: await revealMode(), teamLeads: leads.map((lead) => ({ id: lead.id, name: lead.name, email: lead.email, phoneE164: lead.phoneE164, fubUserId: lead.fubUserId, active: lead.active })) };
     }),
+    /** The texting robot: off, or practice (it writes what it would say and nothing leaves the site). There is no live setting here. */
+    robot: adminProcedure.query(async () => ({ mode: await currentRobotMode(), modes: ROBOT_MODES })),
+    setRobot: adminProcedure.input(z.object({ mode: z.enum(ROBOT_MODES) })).mutation(async ({ input }) => {
+      await setSiteSetting(ROBOT_SETTING, input.mode);
+      return { mode: await currentRobotMode() };
+    }),
     /** The owner's switch: may outside agents on the subscription see the pay numbers the team gathered? Off until Peter turns it on. */
     subscriberPay: adminProcedure.query(async () => ({ teamPay: await subscriberTeamPay() })),
     setSubscriberPay: adminProcedure.input(z.object({ teamPay: z.boolean() })).mutation(async ({ input }) => {
@@ -1117,6 +1130,12 @@ export const apartmentsRouter = router({
     }),
   }),
 
+  /** The texting robot's desk: Peter and team leads only. Practice conversations; nothing here can send. */
+  robot: makeRobotRouter(async (req) => {
+    const who = await requireLocator(req);
+    if (!seesRobotDesk({ email: who.agent.email, teamLead: who.teamLead })) throw new TRPCError({ code: "FORBIDDEN", message: "The Robot tab is for Peter and team leads." });
+    return who;
+  }),
   /** An outside agent's own account (sign up, sign in, their brokerage). Opens nothing behind the team's door. */
   subscriber: apartmentsSubscriberRouter,
   /** An outside agent's office, while their subscription is open: their own lists, leads, forms and guest cards. Never the team's. */

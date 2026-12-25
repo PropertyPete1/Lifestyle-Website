@@ -1200,3 +1200,76 @@ export type ApartmentSubscriberPay = typeof apartmentSubscriberPay.$inferSelect;
 export type ApartmentSubscriberSession = typeof apartmentSubscriberSessions.$inferSelect;
 export type ApartmentSubscriber = typeof apartmentSubscribers.$inferSelect;
 export type InsertApartmentSubscriber = typeof apartmentSubscribers.$inferInsert;
+
+/**
+ * The texting robot's conversations (Dec 24, 2026; queue item 7). One row per renter, keyed by their phone, so a
+ * person who fills in two forms has one conversation and a "stop" holds for every form they ever fill in.
+ * Nothing in these two tables is a sent text: `practice` rows are what the robot WOULD have sent.
+ */
+export const apartmentRobotThreads = mysqlTable(
+  "apartment_robot_threads",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    /** The newest inquiry from this person (apartment_inquiries.id). Null only on a made-up practice renter. */
+    inquiryId: int("inquiry_id"),
+    /** Whose lead it is on the team; null = came with no locator. */
+    locatorTeamId: int("locator_team_id"),
+    name: varchar("name", { length: 190 }).notNull(),
+    phoneE164: varchar("phone_e164", { length: 20 }).notNull(),
+    /** A made-up renter Peter added to try the robot: the only kind a reply can be typed in for. */
+    sandbox: boolean("sandbox").default(false).notNull(),
+    stage: mysqlEnum("stage", ["new", "hello_sent", "list_sent", "tour_wanted", "tour_set", "followed_up", "with_peter", "stopped"]).default("new").notNull(),
+    /** Peter paused this one conversation: the robot writes nothing more until he lets it go on. */
+    paused: boolean("paused").default(false).notNull(),
+    optedOutAt: timestamp("opted_out_at"),
+    lastInAt: timestamp("last_in_at"),
+    lastOutAt: timestamp("last_out_at"),
+    nudges: int("nudges").default(0).notNull(),
+    /** JSON array of community handles on the list the robot picked, in its order. */
+    listPicks: text("list_picks"),
+    /** The real list's token (apartment_client_lists.token), once one is made. None is made in practice. */
+    listToken: varchar("list_token", { length: 64 }),
+    tourCommunityId: int("tour_community_id"),
+    tourCommunity: varchar("tour_community", { length: 190 }),
+    tourEscortOnly: boolean("tour_escort_only").default(false).notNull(),
+    tourGuestCardSent: boolean("tour_guest_card_sent").default(false).notNull(),
+    /** The time as it is said in a text ("Saturday at 2 PM") and the moment itself. */
+    tourWhen: varchar("tour_when", { length: 120 }),
+    tourAt: timestamp("tour_at"),
+    /** Why the robot is waiting, in plain words, and when it looks again. */
+    waitingOn: varchar("waiting_on", { length: 300 }),
+    nextCheckAt: timestamp("next_check_at").defaultNow().notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [uniqueIndex("idx_apartment_robot_threads_phone").on(t.phoneE164), index("idx_apartment_robot_threads_due").on(t.paused, t.nextCheckAt), index("idx_apartment_robot_threads_inquiry").on(t.inquiryId)]
+);
+export type ApartmentRobotThread = typeof apartmentRobotThreads.$inferSelect;
+export type InsertApartmentRobotThread = typeof apartmentRobotThreads.$inferInsert;
+
+/**
+ * Every line of a robot conversation: a text it wrote (`out`), a text from the renter (`in`), and things for
+ * Peter (`note`). Status: `practice` = written while practising, never left the site; `draft` = waiting for
+ * Peter's tap; `approved` = Peter said send; `sent` = his Mac reported it sent; `dropped` = he threw it away;
+ * `received` = a text from the renter; `open` / `done` = a note for Peter and whether he dealt with it.
+ */
+export const apartmentRobotMessages = mysqlTable(
+  "apartment_robot_messages",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    threadId: int("thread_id").notNull(),
+    direction: mysqlEnum("direction", ["out", "in", "note"]).notNull(),
+    kind: mysqlEnum("kind", ["text", "tell_peter", "guest_card"]).default("text").notNull(),
+    body: text("body").notNull(),
+    /** The robot's reason for this line, for Peter's eyes. */
+    why: varchar("why", { length: 300 }),
+    status: mysqlEnum("status", ["practice", "draft", "approved", "sent", "dropped", "received", "open", "done"]).notNull(),
+    /** True for a text the robot started on its own (counted toward its three a day); false for an answer. */
+    counts: boolean("counts").default(false).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    settledAt: timestamp("settled_at"),
+  },
+  (t) => [index("idx_apartment_robot_messages_thread").on(t.threadId, t.createdAt), index("idx_apartment_robot_messages_status").on(t.status, t.createdAt)]
+);
+export type ApartmentRobotMessage = typeof apartmentRobotMessages.$inferSelect;
+export type InsertApartmentRobotMessage = typeof apartmentRobotMessages.$inferInsert;

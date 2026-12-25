@@ -795,6 +795,8 @@ export const apartmentCommunities = mysqlTable(
     commissionConfirmedOn: varchar("commission_confirmed_on", { length: 10 }),
     /** The row's id in the list it was loaded from (the commission sheet's Complex ID), so a renamed community still matches. */
     sourceKey: varchar("source_key", { length: 64 }),
+    /** What the commission sheet said about this community's pay the last time the daily read looked (shared/apartmentsSheetSync.ts, sheetPayMark). Null = never looked. */
+    sheetPaySeen: varchar("sheet_pay_seen", { length: 64 }),
     /** Where the row came from and the page it is read from. */
     source: mysqlEnum("source", ["manual", "bulk", "site"]).default("manual").notNull(),
     sourceUrl: text("source_url"),

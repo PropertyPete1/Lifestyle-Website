@@ -79,7 +79,7 @@ export const APARTMENT_LOCATOR_ONLY_COLUMNS = [
 ] as const;
 
 /** Bookkeeping columns: never sent to a renter, sent to a locator only where named in LocatorApartment. */
-export const APARTMENT_INTERNAL_COLUMNS = ["id", "specialsUpdatedAt", "source", "sourceUrl", "sourceKey", "lastSyncAt", "status", "createdAt", "updatedAt"] as const;
+export const APARTMENT_INTERNAL_COLUMNS = ["id", "specialsUpdatedAt", "source", "sourceUrl", "sourceKey", "sheetPaySeen", "lastSyncAt", "status", "createdAt", "updatedAt"] as const;
 
 /**
  * "hidden": the renter sees the area, prices, photos and features, not the

@@ -295,6 +295,13 @@
       "when": 1798173615606,
       "tag": "0041_apartment_robot_mac",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "5",
+      "when": 1798180873415,
+      "tag": "0042_apartment_sheet_seen",
+      "breakpoints": true
     }
   ]
 }

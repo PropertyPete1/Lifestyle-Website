@@ -89,6 +89,7 @@ function fullRow(overrides: Partial<ApartmentCommunity> = {}): ApartmentCommunit
     paysLocators: "yes",
     commissionConfirmedOn: "2026-12-21",
     sourceKey: "w494999487",
+    sheetPaySeen: "yes|137|151||263|2026-12-21|",
     source: "bulk",
     sourceUrl: SECRET.sourceUrl,
     lastSyncAt: new Date("2026-12-21T09:00:00Z"),
@@ -100,6 +101,16 @@ function fullRow(overrides: Partial<ApartmentCommunity> = {}): ApartmentCommunit
 }
 
 describe("apartment columns are all classified", () => {
+  it("never hands anyone what the commission sheet last said (it holds the pay)", () => {
+    const row = fullRow({ commissionPercent: 137, commissionEscortPercent: 151, commissionBonus: 263 });
+    for (const out of [toPublicApartment(row, "hidden"), toPublicApartment(row, "named"), toLocatorApartment(row)]) {
+      const json = JSON.stringify(out);
+      expect(json).not.toContain("sheetPaySeen");
+      expect(json).not.toContain("yes|137");
+    }
+    expect(APARTMENT_INTERNAL_COLUMNS).toContain("sheetPaySeen");
+  });
+
   it("puts every column of apartment_communities in exactly one list", () => {
     const columns = Object.keys(getTableColumns(apartmentCommunities)).sort();
     const classified = [...APARTMENT_PUBLIC_COLUMNS, ...APARTMENT_REVEAL_COLUMNS, ...APARTMENT_LOCATOR_ONLY_COLUMNS, ...APARTMENT_INTERNAL_COLUMNS];

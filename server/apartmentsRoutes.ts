@@ -111,7 +111,7 @@ export async function commissionsImportHandler(req: Request, res: Response) {
     if ("error" in envelope) return res.status(400).json({ ok: false, error: envelope.error });
     let result;
     try {
-      result = await commitBulkCommissions(db, { text: envelope.csv, defaultMarket: envelope.defaultMarket, confirmed: envelope.confirmed, makeLive: envelope.makeLive, setBy: { teamId: null, name: envelope.setByName }, via: "sheet" });
+      result = await commitBulkCommissions(db, { text: envelope.csv, defaultMarket: envelope.defaultMarket, confirmed: envelope.confirmed, makeLive: envelope.makeLive, setBy: { teamId: null, name: envelope.setByName }, via: "sheet", keepAppPay: true });
     } catch (error) {
       if (error instanceof Error && error.message === "too_many_rows") return res.status(400).json({ ok: false, error: "too_many_rows" });
       throw error;

@@ -58,6 +58,8 @@ import { makeRobotRouter } from "./apartmentsRobotRouter";
 import { ROBOT_OPEN_HOURS_SETTING, TOUR_HOURS, WEEK_DAYS, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { macKeyStatus, makeMacKey, removeMacKey, wipeRealPractice } from "./apartmentsRobotMacLive";
 import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
+import { SHEET_SYNC_SETTING } from "../shared/apartmentsSheetSync";
+import { sheetLookNow, sheetSyncStatus } from "./apartmentsSheetSyncLive";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { agentForLead, agentForTeamId, type DealsAgent } from "./dealsClientLinks";
@@ -1109,6 +1111,18 @@ export const apartmentsRouter = router({
       await setSiteSetting(CAMPAIGN_HANDOFF_SETTING, input.on ? "on" : "off");
       return { on: await campaignHandoffIsOn() };
     }),
+    /**
+     * The daily read of the commission sheet (queue item 8). Off until Peter turns it on. "check" downloads the
+     * Commissions tab and says what would change, writing nothing; "load" loads it now. A load the brake holds
+     * changes nothing unless he sends force after reading why. Counts and row notes only: no pay figure is returned.
+     */
+    sheetSync: adminProcedure.query(async () => sheetSyncStatus()),
+    setSheetSync: adminProcedure.input(z.object({ on: z.boolean() })).mutation(async ({ input }) => {
+      await setSiteSetting(SHEET_SYNC_SETTING, input.on ? "on" : "off");
+      return sheetSyncStatus();
+    }),
+    checkSheet: adminProcedure.mutation(async () => sheetLookNow("check")),
+    loadSheet: adminProcedure.input(z.object({ force: z.boolean().default(false) })).mutation(async ({ input }) => ({ look: await sheetLookNow("load", input.force), status: await sheetSyncStatus() })),
     /** The two payment keys: whether each is saved and how it ends. Never a key. */
     billingKeys: adminProcedure.query(async () => billingKeyStatus(await loadBillingKeys(billingSettingsStore))),
     /** Peter pastes his own keys here. They are sealed before they are saved and are never sent back. */

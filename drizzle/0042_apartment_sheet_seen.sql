@@ -1,0 +1,1 @@
+ALTER TABLE `apartment_communities` ADD `sheet_pay_seen` varchar(64);

@@ -65,6 +65,22 @@ export default function ApartmentsAdmin() {
     onSuccess: (result) => { toast.success(result.on ? "On. Sign-ups now go to Follow Up Boss with their tags." : "Off. Nothing more is sent to Follow Up Boss."); void utils.apartments.admin.campaign.invalidate(); },
     onError: () => toast.error("That did not save. Try again."),
   });
+  const sheet = trpc.apartments.admin.sheetSync.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  /* What the last press of "Check the sheet" or "Load it now" answered. Counts and row notes only; it is gone on reload. */
+  const [sheetLook, setSheetLook] = useState<{ status: string; message: string; reasons: string[]; notes: string[] } | null>(null);
+  const setSheet = trpc.apartments.admin.setSheetSync.useMutation({
+    onSuccess: (result) => { toast.success(result.on ? "On. The site reads your sheet every morning." : "Off. The site no longer reads your sheet."); void utils.apartments.admin.sheetSync.invalidate(); },
+    onError: () => toast.error("That did not save. Try again."),
+  });
+  const checkSheet = trpc.apartments.admin.checkSheet.useMutation({
+    onSuccess: (result) => setSheetLook(result),
+    onError: () => toast.error("That did not work. Try again."),
+  });
+  const loadSheet = trpc.apartments.admin.loadSheet.useMutation({
+    onSuccess: (result) => { setSheetLook(result.look); void utils.apartments.admin.sheetSync.invalidate(); },
+    onError: () => toast.error("That did not work. Try again."),
+  });
+  const sheetWhen = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" }) : null);
   const shell = (children: React.ReactNode) => <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-admin="true">
     <header className="border-b border-border/70 px-4 py-4 sm:px-6"><p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Owner settings</p><p className="font-serif text-xl font-semibold text-foreground">{OFFICE_NAME}</p></header>
     <section className="mx-auto max-w-2xl px-4 pb-16 pt-8 sm:px-6">{children}</section>
@@ -174,6 +190,31 @@ export default function ApartmentsAdmin() {
         <p className="mt-2 text-base text-muted-foreground">Clears everything the robot wrote to real renters while practising and sets those conversations back to new. Practice renters stay. Anyone who said stop is left exactly as they are. While practice is on, the robot will write a new hello for each of them.</p>
         <Button type="button" variant="outline" disabled={wipeRobot.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => { if (window.confirm("Clear the robot's practice lines for every real renter?")) wipeRobot.mutate(); }} data-robot-wipe-button="true">{wipeRobot.isPending ? "Clearing…" : "Clear practice lines"}</Button>
       </div>
+    </section>
+
+    <section className="mt-12 border-t border-border pt-8" data-sheet-sync={sheet.data ? (sheet.data.on ? "on" : "off") : "loading"}>
+      <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">Commission sheet</h2>
+      <p className="mt-2 text-base text-muted-foreground">When this is on, the site reads the {sheet.data?.tab ?? "Commissions"} tab of your sheet by itself every morning at 5:30, so what you type there shows in the agent office the same day. It only reads. It never writes to your sheet and never opens another tab. The sheet must stay shared as "Anyone with the link can view".</p>
+      <p className="mt-4 text-lg font-semibold text-foreground">{sheet.data ? (sheet.data.on ? "On: your sheet is read every morning." : "Off: the site does not read your sheet.") : "Loading…"}</p>
+      {sheet.data && <p className="mt-1 break-words text-base text-foreground" data-sheet-last={sheet.data.state.status}>{sheet.data.state.status === "never" ? "It has not looked yet." : `Last look, ${sheetWhen(sheet.data.state.at)}: ${sheet.data.state.message}`}</p>}
+      {sheet.data && sheet.data.state.status === "held" && <div className="mt-3 rounded-2xl border border-destructive/40 bg-destructive/5 p-4" role="alert" data-sheet-held="true">
+        <p className="text-base font-semibold text-foreground">Needs your OK</p>
+        <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-foreground">{sheet.data.state.reasons.map((reason) => <li key={reason} className="break-words">{reason}</li>)}</ul>
+        <p className="mt-2 text-sm text-muted-foreground">Nothing was changed. Open your sheet and look. If the sheet is right, load it anyway. If it is wrong, fix the sheet; tomorrow morning's read will pick it up.</p>
+        <Button type="button" variant="outline" disabled={loadSheet.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => { if (window.confirm("Load the sheet as it is now, even though it was held?")) loadSheet.mutate({ force: true }); }} data-sheet-force="true">{loadSheet.isPending ? "Loading…" : "The sheet is right. Load it anyway"}</Button>
+      </div>}
+      {sheet.data && <div className="mt-3 flex flex-wrap gap-2">
+        <Button type="button" variant="outline" disabled={setSheet.isPending} className="min-h-12 px-6 text-base" onClick={() => { if (sheet.data.on || window.confirm("Have the site read your commission sheet every morning?")) setSheet.mutate({ on: !sheet.data.on }); }} data-sheet-toggle="true">{setSheet.isPending ? "Saving…" : sheet.data.on ? "Turn it off" : "Turn it on"}</Button>
+        <Button type="button" variant="outline" disabled={checkSheet.isPending || loadSheet.isPending} className="min-h-12 px-6 text-base" onClick={() => checkSheet.mutate()} data-sheet-check="true">{checkSheet.isPending ? "Looking…" : "Check the sheet (changes nothing)"}</Button>
+        <Button type="button" variant="outline" disabled={checkSheet.isPending || loadSheet.isPending} className="min-h-12 px-6 text-base" onClick={() => loadSheet.mutate({ force: false })} data-sheet-load="true">{loadSheet.isPending ? "Loading…" : "Load it now"}</Button>
+      </div>}
+      {sheetLook && <div className="mt-3 rounded-2xl border border-border bg-card p-4" data-sheet-look={sheetLook.status}>
+        <p className="break-words text-base font-semibold text-foreground">{sheetLook.message}</p>
+        {sheetLook.reasons.length > 0 && <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-foreground">{sheetLook.reasons.map((reason) => <li key={reason} className="break-words">{reason}</li>)}</ul>}
+        {sheetLook.notes.length > 0 && <><p className="mt-2 text-sm font-medium text-foreground">Rows to look at in the sheet</p><ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-muted-foreground">{sheetLook.notes.map((note) => <li key={note} className="break-words">{note}</li>)}</ul></>}
+      </div>}
+      {sheet.data && !sheetLook && sheet.data.state.notes.length > 0 && <><p className="mt-3 text-sm font-medium text-foreground">Rows to look at in the sheet</p><ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-muted-foreground">{sheet.data.state.notes.map((note) => <li key={note} className="break-words">{note}</li>)}</ul></>}
+      <p className="mt-3 text-xs text-muted-foreground">Pay an agent typed or reported in the office stays until you change that complex's row in the sheet. A read that would take the pay off many complexes, or change most of them at once, changes nothing and waits here for you.</p>
     </section>
 
     <section className="mt-12 border-t border-border pt-8" data-campaign={campaign.data ? (campaign.data.on ? "on" : "off") : "loading"}>

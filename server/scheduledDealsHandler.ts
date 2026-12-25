@@ -256,6 +256,8 @@ async function handleScheduledDealsCall(req: Request, res: Response, job: string
       void import("./apartmentsCampaignLive").then(({ runDueCampaign }) => runDueCampaign({ hour, weekday })).catch(() => undefined);
       // The texting robot's practice round rides on this job too. It cannot send: it only writes what it would say, and nothing while it is off.
       void import("./apartmentsRobotLive").then(({ runDueRobot }) => runDueRobot()).catch(() => undefined);
+      // The daily read of the commission sheet rides here as well: once a day from 5:30 AM Central, and nothing at all until the owner turns it on.
+      void import("./apartmentsSheetSyncLive").then(({ runDueSheetSyncLive }) => runDueSheetSyncLive()).catch(() => undefined);
       if (hour < DAILY_FIRST_HOUR || hour >= DAILY_LAST_HOUR) return res.json({ ok: true, result: { skipped: "outside_apartment_hours_chicago" } });
       return res.json({ ok: true, result: await answerWithin(refreshDueApartmentSites(), () => ({ partial: true, detail: "answered before the batch finished; the site in flight finishes after the answer" })) });
     }

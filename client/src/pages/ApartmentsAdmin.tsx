@@ -31,6 +31,11 @@ export default function ApartmentsAdmin() {
     onSuccess: (result) => { toast.success(result.state === "approved" ? "Approved. They can start their free trial." : "Declined. Their trial stays off."); void utils.apartments.admin.licenseQueue.invalidate(); },
     onError: () => toast.error("That did not save. Try again."),
   });
+  const robot = trpc.apartments.admin.robot.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const setRobot = trpc.apartments.admin.setRobot.useMutation({
+    onSuccess: (result) => { toast.success(result.mode === "practice" ? "Practice is on. The robot writes what it would say; nothing is sent." : "The robot is off."); void utils.apartments.admin.robot.invalidate(); },
+    onError: () => toast.error("That did not save. Try again."),
+  });
   const campaign = trpc.apartments.admin.campaign.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
   const setCampaign = trpc.apartments.admin.setCampaign.useMutation({
     onSuccess: (result) => { toast.success(result.on ? "On. Sign-ups now go to Follow Up Boss with their tags." : "Off. Nothing more is sent to Follow Up Boss."); void utils.apartments.admin.campaign.invalidate(); },
@@ -90,6 +95,14 @@ export default function ApartmentsAdmin() {
       <p className="mt-4 text-lg font-semibold text-foreground">{pay.data ? (pay.data.teamPay ? "On: licensed outside agents with an open office see the team's pay numbers." : "Off: outside agents see only the pay they type in themselves.") : "Loading…"}</p>
       {pay.data && <Button type="button" variant="outline" disabled={setPay.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => { if (pay.data.teamPay || window.confirm("Show every outside agent what each community pays your team?")) setPay.mutate({ teamPay: !pay.data.teamPay }); }} data-subscriber-pay-toggle="true">{setPay.isPending ? "Saving…" : pay.data.teamPay ? "Turn it off" : "Turn it on"}</Button>}
       <p className="mt-3 text-xs text-muted-foreground">Either way they never see who on your team set a number, your team's clients, lists, leads, leases or books.</p>
+    </section>
+
+    <section className="mt-12 border-t border-border pt-8" data-robot-setting={robot.data ? robot.data.mode : "loading"}>
+      <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">Texting robot</h2>
+      <p className="mt-2 text-base text-muted-foreground">The robot cannot send a text yet: no phone is connected and there is no setting here that sends. Practice lets it write what it would text each new renter from your forms, so you can read it on the Robot tab of the agent office and try it on made-up renters. The first real text waits for your own go.</p>
+      <p className="mt-4 text-lg font-semibold text-foreground">{robot.data ? (robot.data.mode === "practice" ? "Practice: it writes, nothing is sent." : "Off: it reads nothing and writes nothing.") : "Loading…"}</p>
+      {robot.data && <Button type="button" variant="outline" disabled={setRobot.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => setRobot.mutate({ mode: robot.data.mode === "practice" ? "off" : "practice" })} data-robot-setting-toggle="true">{setRobot.isPending ? "Saving…" : robot.data.mode === "practice" ? "Turn it off" : "Turn practice on"}</Button>}
+      <p className="mt-3 text-xs text-muted-foreground">It takes only renters who filled in one of your own forms with no other agent's link. Another agent's leads and outside agents' leads are never its.</p>
     </section>
 
     <section className="mt-12 border-t border-border pt-8" data-campaign={campaign.data ? (campaign.data.on ? "on" : "off") : "loading"}>

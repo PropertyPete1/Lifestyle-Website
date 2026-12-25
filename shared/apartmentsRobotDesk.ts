@@ -199,7 +199,7 @@ export function deskView(row: DeskRow, lines: readonly DeskSavedLine[], names: R
   const picks = parsePicks(row.listPicks);
   return {
     id: row.id, name: row.name, phone: phoneLabel(row.phoneE164), sandbox: row.sandbox, stage: row.stage, stageLabel: ROBOT_STAGE_LABELS[row.stage], paused: row.paused, stopped: Boolean(row.optedOutAt) || row.stage === "stopped",
-    waitingOn: row.paused ? "You paused this one." : row.waitingOn, nextCheckAt: row.nextCheckAt.toISOString(), startedAt: row.createdAt.toISOString(),
+    waitingOn: row.optedOutAt || row.stage === "stopped" ? "They said stop. Nothing more is written to them." : row.paused ? "You paused this one." : row.waitingOn, nextCheckAt: row.nextCheckAt.toISOString(), startedAt: row.createdAt.toISOString(),
     list: picks.map((handle) => ({ handle, name: names.get(handle) ?? "Removed community" })),
     tour: row.tourCommunity ? { community: row.tourCommunity, escortOnly: row.tourEscortOnly, guestCardSent: row.tourGuestCardSent, when: row.tourWhen } : null,
     needsYou: lines.filter((line) => line.direction === "note" && line.status === "open").length,

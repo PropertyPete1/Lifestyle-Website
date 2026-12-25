@@ -11,6 +11,7 @@ import { LeasingTools, type LeasingStart } from "@/components/apartments/Leasing
 import { LeadForms } from "@/components/apartments/LeadForms";
 import { Books } from "@/components/apartments/Books";
 import { Leases } from "@/components/apartments/Leases";
+import { Robot } from "@/components/apartments/Robot";
 import { ReportPaySheet, type ReportPayStart } from "@/components/apartments/ReportPay";
 import { OfficeDashboard, OfficeGrid, PickTray } from "@/components/apartments/Office";
 import { GRID_DEFAULT_SORT, LIST_MAX_PICKS, OFFICE_NAME, pickAllShown, sortGrid, type GridSort } from "@shared/apartmentsOffice";
@@ -30,7 +31,8 @@ import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondCh
 /** Rows shown before "Show more". */
 const PAGE = 50;
 /* "Books" (every agent's invoices) is shown to the broker and team leads only; the server refuses anyone else. */
-const TABS = ["Communities", "Tools", "Leases", "Books", "Lists", "Leads", "Forms", "Load pay"] as const;
+/* "Robot" (the texting robot's practice conversations) is shown to Peter and team leads only; the server refuses anyone else. */
+const TABS = ["Communities", "Tools", "Leases", "Books", "Lists", "Leads", "Forms", "Load pay", "Robot"] as const;
 type Tab = (typeof TABS)[number];
 /* An outside agent on the subscription gets the screens that are theirs. Books and Load pay are the team's (the server has no such route for them). */
 const SUBSCRIBER_TABS: readonly Tab[] = ["Communities", "Tools", "Leases", "Lists", "Leads", "Forms"];
@@ -386,7 +388,7 @@ export function OfficeScreens() {
         ? <p className="text-sm text-muted-foreground" data-office-hello="subscriber">Hi {me.data.firstName}. This is your office: your clients, your lists and your leads. Nobody else sees them.</p>
         : <p className="text-sm text-muted-foreground">Hi {me.data.firstName}. {me.data.teamLead ? "Team lead: you see everyone's lists and leads." : "Put your link on your socials. Whoever inquires through it is your lead."} <Link href="/apartments" className="text-gold underline">What renters see</Link></p>}
       <div className="mt-4 flex gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1" role="tablist">
-        {TABS.filter((name) => (subscriber ? SUBSCRIBER_TABS.includes(name) : name !== "Books" || me.data.books)).map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => { setTab(name); if (name === "Tools") setToolsOpened(true); }} className={`min-h-11 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium ${tab === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name}</button>)}
+        {TABS.filter((name) => (subscriber ? SUBSCRIBER_TABS.includes(name) : name === "Books" ? me.data.books : name === "Robot" ? me.data.robot : true)).map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => { setTab(name); if (name === "Tools") setToolsOpened(true); }} className={`min-h-11 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium ${tab === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name}</button>)}
       </div>
 
       {tab === "Communities" && <>
@@ -416,6 +418,7 @@ export function OfficeScreens() {
       {tab === "Leads" && <Leads />}
       {tab === "Forms" && <LeadForms />}
       {tab === "Load pay" && !subscriber && <LoadPay onLoaded={refresh} />}
+      {tab === "Robot" && !subscriber && me.data.robot && <Robot />}
     </section>
 
     {picked.length > 0 && tab === "Communities" && <PickTray picks={pickedApartments} onRemove={togglePick} onClear={() => setPicked([])} onSend={() => setSending(true)} />}

@@ -121,6 +121,7 @@ for (const width of [1440, 1024, 390]) {
       else if (path === "apartments.admin.subscriberPay") answers.push(ok({ teamPay: true }));
       else if (path === "apartments.admin.licenseQueue") answers.push(ok({ source: "Texas Real Estate Commission", waiting: [] }));
       else if (path === "apartments.admin.campaign") answers.push(ok({ on: false, connected: true, counts: {}, standingTags: {}, sendTags: { keep: "keep", winback: "win back" }, unsubscribePath: "/apartments/unsubscribe" }));
+      else if (path === "apartments.admin.sheetSync") answers.push(ok({ on: false, state: { day: null, at: null, status: "never", message: "It has not looked yet.", counts: null, reasons: [], tries: 0, lastRows: null, loadedAt: null, notes: [] }, tab: "Commissions", firstMinute: 330 }));
       else answers.push(ok([]));
     }
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(url.searchParams.has("batch") ? answers : answers[0]) });

@@ -21,6 +21,7 @@ import { DealsFooter, formatChicagoDate, useInstagramEmbeds } from "@/components
 import { BrowseBar, BROWSE_COPY } from "@/components/deals/BrowseBar";
 import { LandingBrowse, type PublicHome, type UseCommunityHomes } from "@/components/deals/LandingBrowse";
 import { BROWSE_PAGE, BROWSE_SORTS, EMPTY_FILTERS, landingMatches, newThisWeekKnown, sortLandingCommunities, storiesKnown, type BrowseFilters } from "@/lib/dealsBrowse";
+import { peopleForTyped } from "@shared/clientSuggest";
 
 const sourceLabel = "This week's best new-build deals in San Antonio.";
 
@@ -229,6 +230,11 @@ function Team() {
     document.getElementById("deals-agent-tools")?.scrollIntoView({ behavior: "smooth", block: "start" });
     window.setTimeout(() => document.getElementById("deals-client-name")?.focus({ preventScroll: true }), 450);
   };
+  // Dec 23, 2026: the client name box looks the agent's own Follow Up Boss contacts up as they type (faint suggestion, Enter fills).
+  const [clientTerm, setClientTerm] = useState("");
+  const [clientTyped, setClientTyped] = useState("");
+  const clientLookup = trpc.deals.team.searchClients.useQuery({ query: clientTerm }, { enabled: clientTerm.length >= 2, staleTime: 30_000, retry: false, placeholderData: (previous) => previous });
+  const clientMatches = peopleForTyped(clientTyped, clientTerm, clientLookup.data?.people, clientLookup.isPlaceholderData || clientLookup.isFetching);
   const setPicks = trpc.deals.team.setClientLinkPicks.useMutation({ onSuccess: () => { clearPicks(); void workspace.refetch(); } });
   // A new link made with picks takes them with it; the tray empties so the next client starts fresh.
   const create = trpc.deals.team.createClientLink.useMutation({ onSuccess: (result) => { if (result.pickCount) clearPicks(); void workspace.refetch(); } });
@@ -257,7 +263,8 @@ function Team() {
     created={create.data ?? null} creating={create.isPending} createError={create.isError ? create.error.message : null}
     onCreate={(input) => create.mutate(input)} onRevoke={(id) => revoke.mutate({ id })} onRestore={(id) => restore.mutate({ id })} onRemove={(id) => remove.mutate({ id })} onCopy={(url) => { void copy(url); }} copiedUrl={copiedUrl}
     onText={(input) => text.mutateAsync(input)} texting={text.isPending}
-    picked={picked} onClearPicks={clearPicks} onSetPicks={(input) => setPicks.mutateAsync(input)} settingPicks={setPicks.isPending} defaultClientsOpen={false} listShare={listShare} />;
+    picked={picked} onClearPicks={clearPicks} onSetPicks={(input) => setPicks.mutateAsync(input)} settingPicks={setPicks.isPending} defaultClientsOpen={false} listShare={listShare}
+    clientSearch={{ people: clientMatches.people, note: clientMatches.fresh ? clientLookup.data?.note ?? null : null, failed: clientMatches.fresh && clientLookup.isError }} onClientTerm={(term) => { setClientTerm(term); setClientTyped(term); }} />;
   // Agents send the list; their own view has no Save hearts (a heart there would belong to no client). Pick buttons stand in.
   return <>
     <GatedCatalog lead={mine.data.lead} communities={communities} featured={mine.data.featured as FeaturedDealsData} tools={tools} onExpire={() => { void mine.refetch(); }} comingSoon={comingSoon.data} pick={pick} onListChange={setListShare} />

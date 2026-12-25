@@ -127,6 +127,31 @@ function loadMapScript(): Promise<void> {
   return mapScriptPromise;
 }
 
+/**
+ * The script is requested with `loading=async`, so its load event fires a moment
+ * before the map classes exist (measured on the live site: `google.maps.Map` and
+ * `importLibrary` are both undefined at load and appear about 50 ms later).
+ * Without this wait `new google.maps.Map` throws on every cold load and the
+ * page shows its fallback. Waits for the map and marker classes, up to a limit.
+ */
+const LIBRARIES_TIMEOUT_MS = 7000;
+
+async function ensureMapLibraries(): Promise<void> {
+  const started = Date.now();
+  let asked = false;
+  for (;;) {
+    const maps = window.google?.maps;
+    if (maps && !asked && typeof maps.importLibrary === "function") {
+      asked = true;
+      await Promise.all([maps.importLibrary("maps"), maps.importLibrary("marker")]);
+      continue;
+    }
+    if (typeof maps?.Map === "function" && maps.marker?.AdvancedMarkerElement) return;
+    if (Date.now() - started > LIBRARIES_TIMEOUT_MS) throw new Error("Google Maps library unavailable");
+    await new Promise((resolve) => window.setTimeout(resolve, 50));
+  }
+}
+
 interface MapViewProps {
   className?: string;
   initialCenter?: google.maps.LatLngLiteral;
@@ -168,6 +193,7 @@ export function MapView({
 
     try {
       await loadMapScript();
+      await ensureMapLibraries();
       if (settled) return; // timed out while the script was loading
       if (!mapContainer.current) {
         showFallback("Map container unavailable");

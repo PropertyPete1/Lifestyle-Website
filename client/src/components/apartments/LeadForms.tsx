@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet } from "@/components/apartments/Sheet";
 import { trpc } from "@/lib/trpc";
+import { useOffice } from "@/components/apartments/officeApi";
 import { LEAD_FORM_KINDS, LEAD_FORM_KIND_LABELS, LEAD_FORM_MAX_FIELDS, cleanFields, type LeadFormField, type LeadFormKind } from "@shared/apartmentsForms";
 
 /**
@@ -21,11 +22,12 @@ const selectClass = "mt-1 min-h-12 w-full rounded-xl border border-input bg-card
 const toDraftFields = (fields: LeadFormField[]) => fields.map((field) => ({ ...field, optionsText: field.options.join("\n") }));
 
 function FormSheet({ initial, onClose, onSaved }: { initial: Draft; onClose: () => void; onSaved: () => void }) {
+  const { api } = useOffice();
   const [draft, setDraftState] = useState<Draft>(initial);
   // Problems show above the Save button, not as a toast: on a phone a toast sits on top of the button.
   const [problem, setProblem] = useState<string | null>(null);
   const setDraft: typeof setDraftState = (next) => { setProblem(null); setDraftState(next); };
-  const save = trpc.apartments.locator.saveForm.useMutation({ onSuccess: () => { toast.success("Form saved."); onSaved(); onClose(); }, onError: (error) => setProblem(error.message) });
+  const save = api.saveForm.useMutation({ onSuccess: () => { toast.success("Form saved."); onSaved(); onClose(); }, onError: (error) => setProblem(error.message) });
   const setField = (index: number, patch: Partial<Draft["fields"][number]>) => setDraft((current) => ({ ...current, fields: current.fields.map((field, at) => (at === index ? { ...field, ...patch } : field)) }));
   const move = (index: number, by: number) => setDraft((current) => { const next = [...current.fields]; const to = index + by; if (to < 0 || to >= next.length) return current; [next[index], next[to]] = [next[to], next[index]]; return { ...current, fields: next }; });
   return <Sheet title={draft.id ? "Edit form" : "New form"} onClose={onClose} wide>
@@ -62,11 +64,11 @@ function FormSheet({ initial, onClose, onSaved }: { initial: Draft; onClose: () 
 }
 
 export function LeadForms() {
-  const forms = trpc.apartments.locator.forms.useQuery(undefined, { staleTime: 15_000 });
-  const utils = trpc.useUtils();
+  const { api, officeUtils } = useOffice();
+  const forms = api.forms.useQuery(undefined, { staleTime: 15_000 });
   const [editing, setEditing] = useState<Draft | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const setActive = trpc.apartments.locator.setFormActive.useMutation({ onSuccess: () => void utils.apartments.locator.forms.invalidate(), onError: (error) => toast.error(error.message) });
+  const setActive = api.setFormActive.useMutation({ onSuccess: () => void officeUtils.forms.invalidate(), onError: (error) => toast.error(error.message) });
   const copy = async (path: string) => { const url = `${window.location.origin}${path}`; try { await navigator.clipboard.writeText(url); setCopied(path); window.setTimeout(() => setCopied(null), 1800); } catch { toast.error("Copy did not work. Press and hold the link instead."); } };
   if (forms.isLoading) return <p className="mt-6 text-sm text-muted-foreground">Loading forms…</p>;
   const list = forms.data?.forms ?? [];
@@ -88,6 +90,6 @@ export function LeadForms() {
         <Button type="button" variant="outline" className="min-h-11" disabled={setActive.isPending} onClick={() => setActive.mutate({ id: form.id, active: !form.active })}>{form.active ? "Pause" : "Turn on"}</Button>
       </div>
     </li>)}</ul>
-    {editing && <FormSheet initial={editing} onClose={() => setEditing(null)} onSaved={() => void utils.apartments.locator.forms.invalidate()} />}
+    {editing && <FormSheet initial={editing} onClose={() => setEditing(null)} onSaved={() => void officeUtils.forms.invalidate()} />}
   </div>;
 }

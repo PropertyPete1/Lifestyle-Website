@@ -209,6 +209,83 @@ export function splitLine(line: string, delimiter: "\t" | ","): string[] {
   return cells;
 }
 
+/** A quoted cell longer than this is not one cell: the quote is treated as plain text. */
+const MAX_QUOTED_CELL = 6000;
+
+/** Index of the quote that closes the quoted cell opened at `open`, or -1. A closing quote is followed by the delimiter, a line end or the end. */
+function closingQuote(src: string, open: number, delimiter: "\t" | ","): number {
+  for (let i = open + 1; i < src.length && i - open <= MAX_QUOTED_CELL; i += 1) {
+    if (src[i] !== '"') continue;
+    if (src[i + 1] === '"') { i += 1; continue; }
+    let next = i + 1;
+    while (src[next] === " ") next += 1;
+    if (next >= src.length || src[next] === delimiter || src[next] === "\n") return i;
+  }
+  return -1;
+}
+
+/**
+ * Splits pasted or exported sheet text into rows. A sheet cell can hold line breaks (a note written on
+ * three lines); the export wraps that cell in quotes, and splitting on every line break would cut the row
+ * in pieces. Line breaks inside a quoted cell become " | " so the row stays whole. `line` is the line the
+ * row starts on, for messages. A quote that never closes is left as plain text.
+ */
+export function splitRecords(text: string, delimiter: "\t" | ","): Array<{ line: number; text: string }> {
+  const src = text.replace(/\r\n?/g, "\n");
+  const records: Array<{ line: number; text: string }> = [];
+  let record = "";
+  let line = 1;
+  let startLine = 1;
+  let cellStart = true;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === '"' && cellStart) {
+      const close = closingQuote(src, i, delimiter);
+      if (close > i) {
+        const inner = src.slice(i + 1, close);
+        if (inner.includes("\n")) {
+          const flat = inner.split("\n").map((part) => part.trim()).filter(Boolean).join(" | ");
+          record += delimiter === "\t" ? flat.replace(/""/g, '"') : `"${flat}"`;
+          line += inner.split("\n").length - 1;
+        } else {
+          record += src.slice(i, close + 1);
+        }
+        i = close;
+        cellStart = false;
+        continue;
+      }
+    }
+    if (ch === "\n") {
+      records.push({ line: startLine, text: record });
+      record = "";
+      line += 1;
+      startLine = line;
+      cellStart = true;
+      continue;
+    }
+    record += ch;
+    cellStart = ch === delimiter;
+  }
+  records.push({ line: startLine, text: record });
+  return records;
+}
+
+/**
+ * The locator's bonus from a "Bonus / special" cell. Money there is the locator's only when the cell is
+ * nothing but an amount ("$200", "200") or the amount is tied to the word bonus ("$250 bonus on 12+ month
+ * leases", "bonus: $300"). "$500 off first month" and "$99 deposit" are specials for the renter, not pay.
+ */
+export function bonusFromCell(cell: string): number | null {
+  const text = cell.trim();
+  if (!text) return null;
+  if (/^\$?\s*[\d,]+(\.\d+)?$/.test(text)) return dollars(text);
+  const before = text.match(/\$\s?([\d,]+(?:\.\d+)?)\s*(?:locator|agent|realtor|broker)?\s*bonus\b/i);
+  if (before) return dollars(before[1]);
+  const after = text.match(/\bbonus\b[^$\d|]{0,20}\$\s?([\d,]+(?:\.\d+)?)/i);
+  if (after) return dollars(after[1]);
+  return null;
+}
+
 function dollars(value: string): number | null {
   const match = value.replace(/,/g, "").match(/\$?\s*(\d+(?:\.\d+)?)/);
   if (!match) return null;
@@ -278,26 +355,29 @@ export function payChange(onFile: PayOnFile | null, row: Pick<BulkRow, "percent"
 
 /** The paste box and the sheet upload both end up here: a header row, then one community per line. */
 export function parseBulkCommissions(text: string, options: { defaultMarket?: ApartmentMarket | null } = {}): BulkParse {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const firstLine = text.replace(/\r\n?/g, "\n").split("\n").find((line) => line.trim().length > 0);
+  if (firstLine === undefined) return { rows: [], errors: [{ line: 1, message: "Nothing to load. Paste the rows with their header row." }], columns: [] };
+  const delimiter: "\t" | "," = firstLine.includes("\t") ? "\t" : ",";
+  const records = splitRecords(text, delimiter);
+  const lines = records.map((record) => record.text);
+  const lineOf = (index: number) => records[index]?.line ?? index + 1;
   const firstIndex = lines.findIndex((line) => line.trim().length > 0);
-  if (firstIndex < 0) return { rows: [], errors: [{ line: 1, message: "Nothing to load. Paste the rows with their header row." }], columns: [] };
-  const delimiter: "\t" | "," = lines[firstIndex].includes("\t") ? "\t" : ",";
   // "Pays locators? (Yes/No/Call back)" and "Flat fee $" read as "pays locators" and "flat fee".
   const header = splitLine(lines[firstIndex], delimiter).map((cell) => cell.toLowerCase().replace(/\(.*?\)/g, " ").replace(/[?$]/g, " ").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim());
   const fields = header.map((cell) => HEADER_ALIASES[cell] ?? null);
   const columns = fields.filter((field): field is NonNullable<typeof field> => field !== null);
   const errors: BulkParse["errors"] = [];
   if (!columns.includes("name")) {
-    return { rows: [], errors: [{ line: firstIndex + 1, message: 'The first row needs a "Community" column (also read: Name, Complex, Property).' }], columns };
+    return { rows: [], errors: [{ line: lineOf(firstIndex), message: 'The first row needs a "Community" column (also read: Name, Complex, Property).' }], columns };
   }
   const rows: BulkRow[] = [];
   for (let i = firstIndex + 1; i < lines.length; i += 1) {
     if (!lines[i].trim()) continue;
-    if (rows.length >= BULK_MAX_ROWS) { errors.push({ line: i + 1, message: `Only the first ${BULK_MAX_ROWS} rows are loaded at a time.` }); break; }
+    if (rows.length >= BULK_MAX_ROWS) { errors.push({ line: lineOf(i), message: `Only the first ${BULK_MAX_ROWS} rows are loaded at a time.` }); break; }
     const cells = splitLine(lines[i], delimiter);
     const get = (field: string) => { const at = fields.indexOf(field as never); return at >= 0 ? (cells[at] ?? "").trim() : ""; };
     const name = get("name");
-    if (!name) { errors.push({ line: i + 1, message: "No community name on this row." }); continue; }
+    if (!name) { errors.push({ line: lineOf(i), message: "No community name on this row." }); continue; }
     const warnings: string[] = [];
     const pay = parsePay(get("percent"));
     if (pay.warning) warnings.push(pay.warning);
@@ -306,7 +386,7 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
     const flatCell = get("flat") ? dollars(get("flat")) : null;
     // "$200" or "200" is money; "1 month free look and lease" is a special in words, not a $1 bonus.
     const bonusPlain = /^\s*\$?\s*[\d,]+(\.\d+)?\s*$/.test(get("bonus"));
-    const bonusCell = get("bonus") && (/\$/.test(get("bonus")) || bonusPlain) ? dollars(get("bonus")) : null;
+    const bonusCell = bonusFromCell(get("bonus"));
     if (get("flat") && flatCell === null) warnings.push(`Could not read "${get("flat")}" as a flat fee`);
     const city = get("city") || null;
     const marketCell = get("market").toLowerCase().replace(/\s+/g, "-");
@@ -332,7 +412,7 @@ export function parseBulkCommissions(text: string, options: { defaultMarket?: Ap
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) warnings.push(`"${email}" does not look like an email`);
     const website = get("websiteUrl");
     rows.push({
-      line: i + 1,
+      line: lineOf(i),
       name: name.slice(0, 190),
       address: get("address").slice(0, 255) || null,
       city: city ? city.slice(0, 120) : null,

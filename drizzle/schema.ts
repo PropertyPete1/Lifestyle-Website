@@ -795,6 +795,8 @@ export const apartmentCommunities = mysqlTable(
     commissionConfirmedOn: varchar("commission_confirmed_on", { length: 10 }),
     /** The row's id in the list it was loaded from (the commission sheet's Complex ID), so a renamed community still matches. */
     sourceKey: varchar("source_key", { length: 64 }),
+    /** What the commission sheet said about this community's pay the last time the daily read looked (shared/apartmentsSheetSync.ts, sheetPayMark). Null = never looked. */
+    sheetPaySeen: varchar("sheet_pay_seen", { length: 64 }),
     /** Where the row came from and the page it is read from. */
     source: mysqlEnum("source", ["manual", "bulk", "site"]).default("manual").notNull(),
     sourceUrl: text("source_url"),
@@ -868,8 +870,12 @@ export const apartmentCommissionHistory = mysqlTable(
     confirmed: boolean("confirmed").default(false).notNull(),
     setByTeamId: int("set_by_team_id"),
     setByName: varchar("set_by_name", { length: 190 }),
-    /** edit = one community changed in the app, bulk = the paste box, sheet = the daily read of the team's commission sheet. */
-    via: mysqlEnum("via", ["edit", "bulk", "sheet"]).default("edit").notNull(),
+    /** edit = one community changed in the app, bulk = the paste box, sheet = the daily read of the team's commission sheet, report = "Report this pay". */
+    via: mysqlEnum("via", ["edit", "bulk", "sheet", "report"]).default("edit").notNull(),
+    /** A report's own day (YYYY-MM-DD): when the agent learned this pay. Null for everything that is not a report. */
+    asOf: varchar("as_of", { length: 10 }),
+    /** False when a report was older than the pay on file, so it was kept here and changed nothing. */
+    applied: boolean("applied").default(true).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (t) => [index("idx_apartment_commission_history").on(t.communityId, t.createdAt)]
@@ -883,6 +889,8 @@ export const apartmentInquiries = mysqlTable(
     communityId: int("community_id"),
     floorplanId: int("floorplan_id"),
     locatorTeamId: int("locator_team_id"),
+    /** Set on a row that belongs to an outside agent on the subscription (apartment_subscribers.id). Such a row is never the team's: its team id is 0. */
+    subscriberId: int("subscriber_id"),
     leadFormId: int("lead_form_id"),
     clientListId: int("client_list_id"),
     name: varchar("name", { length: 190 }).notNull(),
@@ -904,7 +912,7 @@ export const apartmentInquiries = mysqlTable(
     fubError: text("fub_error"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
-  (t) => [index("idx_apartment_inquiries_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_inquiries_fub").on(t.fubStatus, t.createdAt)]
+  (t) => [index("idx_apartment_inquiries_subscriber").on(t.subscriberId, t.createdAt), index("idx_apartment_inquiries_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_inquiries_fub").on(t.fubStatus, t.createdAt)]
 );
 export type ApartmentInquiry = typeof apartmentInquiries.$inferSelect;
 
@@ -915,6 +923,8 @@ export const apartmentLeadForms = mysqlTable(
     id: int("id").autoincrement().primaryKey(),
     token: varchar("token", { length: 64 }).notNull().unique(),
     ownerTeamId: int("owner_team_id").notNull(),
+    /** Set on a row that belongs to an outside agent on the subscription (apartment_subscribers.id). Such a row is never the team's: its team id is 0. */
+    subscriberId: int("subscriber_id"),
     title: varchar("title", { length: 190 }).notNull(),
     intro: varchar("intro", { length: 500 }),
     /** JSON array of field definitions (id, label, kind, required, options). */
@@ -925,7 +935,7 @@ export const apartmentLeadForms = mysqlTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },
-  (t) => [index("idx_apartment_lead_forms_owner").on(t.ownerTeamId, t.createdAt)]
+  (t) => [index("idx_apartment_lead_forms_subscriber").on(t.subscriberId, t.createdAt), index("idx_apartment_lead_forms_owner").on(t.ownerTeamId, t.createdAt)]
 );
 export type ApartmentLeadForm = typeof apartmentLeadForms.$inferSelect;
 
@@ -936,6 +946,8 @@ export const apartmentClientLists = mysqlTable(
     id: int("id").autoincrement().primaryKey(),
     token: varchar("token", { length: 64 }).notNull().unique(),
     locatorTeamId: int("locator_team_id").notNull(),
+    /** Set on a row that belongs to an outside agent on the subscription (apartment_subscribers.id). Such a row is never the team's: its team id is 0. */
+    subscriberId: int("subscriber_id"),
     clientName: varchar("client_name", { length: 190 }).notNull(),
     clientPhoneE164: varchar("client_phone_e164", { length: 20 }),
     clientEmail: varchar("client_email", { length: 320 }),
@@ -952,7 +964,7 @@ export const apartmentClientLists = mysqlTable(
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },
-  (t) => [index("idx_apartment_client_lists_locator").on(t.locatorTeamId, t.createdAt)]
+  (t) => [index("idx_apartment_client_lists_subscriber").on(t.subscriberId, t.createdAt), index("idx_apartment_client_lists_locator").on(t.locatorTeamId, t.createdAt)]
 );
 export type ApartmentClientList = typeof apartmentClientLists.$inferSelect;
 
@@ -963,6 +975,8 @@ export const apartmentLeasingDocs = mysqlTable(
     id: int("id").autoincrement().primaryKey(),
     kind: mysqlEnum("kind", ["guest_card", "lease_confirmation", "apartment_invoice", "listing_invoice"]).notNull(),
     locatorTeamId: int("locator_team_id").notNull(),
+    /** Set on a row that belongs to an outside agent on the subscription (apartment_subscribers.id). Such a row is never the team's: its team id is 0. */
+    subscriberId: int("subscriber_id"),
     communityId: int("community_id"),
     clientName: varchar("client_name", { length: 190 }),
     clientEmail: varchar("client_email", { length: 320 }),
@@ -975,7 +989,7 @@ export const apartmentLeasingDocs = mysqlTable(
     sentAt: timestamp("sent_at"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
-  (t) => [index("idx_apartment_leasing_docs_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_leasing_docs_community").on(t.communityId)]
+  (t) => [index("idx_apartment_leasing_docs_subscriber").on(t.subscriberId, t.createdAt), index("idx_apartment_leasing_docs_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_leasing_docs_community").on(t.communityId)]
 );
 export type ApartmentLeasingDoc = typeof apartmentLeasingDocs.$inferSelect;
 
@@ -1011,3 +1025,258 @@ export const apartmentImportKeys = mysqlTable("apartment_import_keys", {
   revokedAt: timestamp("revoked_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+/**
+ * One row per signed apartment lease (Dec 24, 2026). It is the site's side of a deal in Follow Up Boss's
+ * existing "Lease Applications" pipeline: the stage is worked out from the timestamps here
+ * (shared/apartmentsLeaseFlow.ts) and pushed to the deal. Locator-only; money is whole cents.
+ */
+export const apartmentLeases = mysqlTable(
+  "apartment_leases",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    locatorTeamId: int("locator_team_id").notNull(),
+    /** Set on a row that belongs to an outside agent on the subscription (apartment_subscribers.id). Such a row is never the team's: its team id is 0. */
+    subscriberId: int("subscriber_id"),
+    communityId: int("community_id"),
+    communityName: varchar("community_name", { length: 190 }).notNull(),
+    clientName: varchar("client_name", { length: 190 }).notNull(),
+    clientEmail: varchar("client_email", { length: 320 }),
+    clientPhone: varchar("client_phone", { length: 40 }),
+    fubPersonId: varchar("fub_person_id", { length: 80 }),
+    unit: varchar("unit", { length: 40 }),
+    /** YYYY-MM-DD. */
+    moveInDate: varchar("move_in_date", { length: 10 }),
+    rentCents: int("rent_cents"),
+    commissionCents: int("commission_cents"),
+    signedAt: timestamp("signed_at").defaultNow().notNull(),
+    confirmationSentAt: timestamp("confirmation_sent_at"),
+    invoiceSentAt: timestamp("invoice_sent_at"),
+    invoiceNumber: varchar("invoice_number", { length: 40 }),
+    paidAt: timestamp("paid_at"),
+    paidCents: int("paid_cents"),
+    enteredInQbAt: timestamp("entered_in_qb_at"),
+    enteredInQbByName: varchar("entered_in_qb_by_name", { length: 190 }),
+    fubDealId: varchar("fub_deal_id", { length: 80 }),
+    /** The stage the Follow Up Boss deal was last put in by us. */
+    fubStage: varchar("fub_stage", { length: 40 }),
+    fubStatus: mysqlEnum("fub_status", ["pending", "synced", "failed"]).default("pending").notNull(),
+    fubError: varchar("fub_error", { length: 500 }),
+    fubAttempts: int("fub_attempts").default(0).notNull(),
+    fubSyncedAt: timestamp("fub_synced_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [index("idx_apartment_leases_subscriber").on(t.subscriberId, t.createdAt), index("idx_apartment_leases_locator").on(t.locatorTeamId, t.createdAt), index("idx_apartment_leases_fub").on(t.fubStatus, t.updatedAt)]
+);
+export type ApartmentLease = typeof apartmentLeases.$inferSelect;
+export type InsertApartmentLease = typeof apartmentLeases.$inferInsert;
+
+/**
+ * An agent outside the brokerage on the $19.99 a month subscription (Dec 24, 2026). One row per subscriber: who
+ * they are, their own broker's details for the guest card, how the subscription stands, and their own CRM
+ * connection. No card or bank detail is ever stored here: only the payment company's ids for the customer and
+ * the subscription. The CRM key is stored encrypted (server/apartmentsSecrets.ts) and never sent to a browser.
+ */
+export const apartmentSubscribers = mysqlTable(
+  "apartment_subscribers",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    name: varchar("name", { length: 190 }).notNull(),
+    email: varchar("email", { length: 320 }).notNull(),
+    /** The mobile they sign in with. */
+    phoneE164: varchar("phone_e164", { length: 20 }).notNull(),
+    brokerageName: varchar("brokerage_name", { length: 120 }),
+    brokerageLicense: varchar("brokerage_license", { length: 10 }),
+    brokerName: varchar("broker_name", { length: 120 }),
+    brokerPhone: varchar("broker_phone", { length: 20 }),
+    brokerEmail: varchar("broker_email", { length: 320 }),
+    brokerAddressLine: varchar("broker_address_line", { length: 160 }),
+    brokerCityLine: varchar("broker_city_line", { length: 120 }),
+    /** A link to their own brokerage's Information About Brokerage Services form, shown on the pages their clients see. https only. */
+    brokerIabsUrl: varchar("broker_iabs_url", { length: 500 }),
+    /**
+     * For the lease confirmation and the invoices (shared/apartmentsSubscription.ts, BrokerBilling): the name a check is made out to,
+     * an optional EIN, how the brokerage is paid (check, portal or "contact my broker") and one optional line. Never a bank detail.
+     */
+    brokerLegalName: varchar("broker_legal_name", { length: 160 }),
+    brokerTaxId: varchar("broker_tax_id", { length: 10 }),
+    brokerPayBy: varchar("broker_pay_by", { length: 10 }),
+    brokerPayNote: varchar("broker_pay_note", { length: 200 }),
+    status: mysqlEnum("status", ["none", "trialing", "active", "past_due", "canceled"]).default("none").notNull(),
+    /** The end of what has been paid for, or of the trial. */
+    periodEndsAt: timestamp("period_ends_at"),
+    pastDueSince: timestamp("past_due_since"),
+    billingCustomerId: varchar("billing_customer_id", { length: 120 }),
+    billingSubscriptionId: varchar("billing_subscription_id", { length: 120 }),
+    crmKind: mysqlEnum("crm_kind", ["none", "follow_up_boss"]).default("none").notNull(),
+    /** The subscriber's own CRM key, encrypted. Never selected into anything a browser receives. */
+    crmKeyCipher: text("crm_key_cipher"),
+    /** The last four characters, so they can tell which key is connected. */
+    crmKeyLast4: varchar("crm_key_last4", { length: 4 }),
+    crmConnectedAt: timestamp("crm_connected_at"),
+    /** Their own Texas (TREC) license number, asked for at sign-up. Texas only for now. */
+    licenseNumber: varchar("license_number", { length: 10 }),
+    /** When they ticked the sign-up terms. */
+    termsAgreedAt: timestamp("terms_agreed_at"),
+    /** Set once, the first time a free trial starts: one trial per person. */
+    trialStartedAt: timestamp("trial_started_at"),
+    /** When the newest payment message applied to this row was made, so an older one arriving late changes nothing. */
+    billingEventAt: timestamp("billing_event_at"),
+    /**
+     * How their own license stands with the Texas Real Estate Commission's public records (shared/apartmentsLicense.ts).
+     * "active": the records say so and the name matches. "review": a machine could not settle it; Peter decides.
+     * "approved" / "declined": Peter's answer. "inactive": the records say it is not active. Only "active" and
+     * "approved" may start a trial or see the team's pay.
+     */
+    licenseState: mysqlEnum("license_state", ["unchecked", "active", "review", "approved", "declined", "inactive"]).default("unchecked").notNull(),
+    licenseCheckedAt: timestamp("license_checked_at"),
+    /** What the records said, in plain words, for Peter's "Needs your OK" list. */
+    licenseNote: varchar("license_note", { length: 300 }),
+    licenseHolderName: varchar("license_holder_name", { length: 190 }),
+    /** YYYY-MM-DD. */
+    licenseExpiresOn: varchar("license_expires_on", { length: 10 }),
+    /** Set when they unsubscribe from the monthly email. Never cleared by the site: it stops for good. */
+    emailOptOutAt: timestamp("email_opt_out_at"),
+    /** Their own unsubscribe link's token. Opens nothing else. */
+    emailToken: varchar("email_token", { length: 64 }),
+    /** The monthly email hand-off to the brokerage's own Follow Up Boss: the contact made for them and the tag last set. */
+    campaignPersonId: varchar("campaign_person_id", { length: 80 }),
+    campaignTag: varchar("campaign_tag", { length: 60 }),
+    campaignSyncedAt: timestamp("campaign_synced_at"),
+    /** When the site last said "send this person's monthly email", and which of the two emails it was. */
+    campaignPulseAt: timestamp("campaign_pulse_at"),
+    campaignPulseTag: varchar("campaign_pulse_tag", { length: 60 }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_apartment_subscribers_phone").on(t.phoneE164), uniqueIndex("idx_apartment_subscribers_email").on(t.email), index("idx_apartment_subscribers_billing").on(t.billingCustomerId),
+    // One account, and so one free trial, per license number.
+    uniqueIndex("idx_apartment_subscribers_license").on(t.licenseNumber), uniqueIndex("idx_apartment_subscribers_email_token").on(t.emailToken), index("idx_apartment_subscribers_license_state").on(t.licenseState),
+  ]
+);
+
+/**
+ * A subscriber's signed-in browser (Dec 24, 2026). Only the SHA-256 of the cookie's value is kept, so a copy of
+ * this table signs nobody in. Separate from the team's session on purpose: a subscriber is never a team member.
+ */
+export const apartmentSubscriberSessions = mysqlTable(
+  "apartment_subscriber_sessions",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    subscriberId: int("subscriber_id").notNull(),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    revokedAt: timestamp("revoked_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex("idx_apartment_subscriber_sessions_token").on(t.tokenHash), index("idx_apartment_subscriber_sessions_subscriber").on(t.subscriberId)]
+);
+/**
+ * What a community pays, as ONE subscriber typed it in for themselves (Dec 24, 2026). Kept apart from the pay
+ * on apartment_communities, which is the team's: a subscriber never changes that, and (unless the owner's
+ * switch is on) never sees it. One row per subscriber and community.
+ */
+export const apartmentSubscriberPay = mysqlTable(
+  "apartment_subscriber_pay",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    subscriberId: int("subscriber_id").notNull(),
+    communityId: int("community_id").notNull(),
+    commissionPercent: int("commission_percent"),
+    commissionEscortPercent: int("commission_escort_percent"),
+    commissionFlat: int("commission_flat"),
+    commissionBonus: int("commission_bonus"),
+    commissionBasis: mysqlEnum("commission_basis", ["market_rent", "net_effective", "flat", "unknown"]).default("unknown").notNull(),
+    commissionNotes: text("commission_notes"),
+    /** YYYY-MM-DD the subscriber confirmed it with the community; null when they have not. */
+    confirmedOn: varchar("confirmed_on", { length: 10 }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [uniqueIndex("idx_apartment_subscriber_pay_one").on(t.subscriberId, t.communityId)]
+);
+export type ApartmentSubscriberPay = typeof apartmentSubscriberPay.$inferSelect;
+
+export type ApartmentSubscriberSession = typeof apartmentSubscriberSessions.$inferSelect;
+export type ApartmentSubscriber = typeof apartmentSubscribers.$inferSelect;
+export type InsertApartmentSubscriber = typeof apartmentSubscribers.$inferInsert;
+
+/**
+ * The texting robot's conversations (Dec 24, 2026; queue item 7). One row per renter, keyed by their phone, so a
+ * person who fills in two forms has one conversation and a "stop" holds for every form they ever fill in.
+ * Nothing in these two tables is a sent text: `practice` rows are what the robot WOULD have sent.
+ */
+export const apartmentRobotThreads = mysqlTable(
+  "apartment_robot_threads",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    /** The newest inquiry from this person (apartment_inquiries.id). Null only on a made-up practice renter. */
+    inquiryId: int("inquiry_id"),
+    /** Whose lead it is on the team; null = came with no locator. */
+    locatorTeamId: int("locator_team_id"),
+    name: varchar("name", { length: 190 }).notNull(),
+    phoneE164: varchar("phone_e164", { length: 20 }).notNull(),
+    /** A made-up renter Peter added to try the robot: the only kind a reply can be typed in for. */
+    sandbox: boolean("sandbox").default(false).notNull(),
+    stage: mysqlEnum("stage", ["new", "hello_sent", "list_sent", "tour_wanted", "tour_set", "followed_up", "with_peter", "stopped"]).default("new").notNull(),
+    /** Peter paused this one conversation: the robot writes nothing more until he lets it go on. */
+    paused: boolean("paused").default(false).notNull(),
+    optedOutAt: timestamp("opted_out_at"),
+    lastInAt: timestamp("last_in_at"),
+    lastOutAt: timestamp("last_out_at"),
+    nudges: int("nudges").default(0).notNull(),
+    /** JSON array of community handles on the list the robot picked, in its order. */
+    listPicks: text("list_picks"),
+    /** The real list's token (apartment_client_lists.token), once one is made. None is made in practice. */
+    listToken: varchar("list_token", { length: 64 }),
+    tourCommunityId: int("tour_community_id"),
+    tourCommunity: varchar("tour_community", { length: 190 }),
+    tourEscortOnly: boolean("tour_escort_only").default(false).notNull(),
+    tourGuestCardSent: boolean("tour_guest_card_sent").default(false).notNull(),
+    /** The time as it is said in a text ("Saturday at 2 PM") and the moment itself. */
+    tourWhen: varchar("tour_when", { length: 120 }),
+    tourAt: timestamp("tour_at"),
+    /** Why the robot is waiting, in plain words, and when it looks again. */
+    waitingOn: varchar("waiting_on", { length: 300 }),
+    nextCheckAt: timestamp("next_check_at").defaultNow().notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (t) => [uniqueIndex("idx_apartment_robot_threads_phone").on(t.phoneE164), index("idx_apartment_robot_threads_due").on(t.paused, t.nextCheckAt), index("idx_apartment_robot_threads_inquiry").on(t.inquiryId)]
+);
+export type ApartmentRobotThread = typeof apartmentRobotThreads.$inferSelect;
+export type InsertApartmentRobotThread = typeof apartmentRobotThreads.$inferInsert;
+
+/**
+ * Every line of a robot conversation: a text it wrote (`out`), a text from the renter (`in`), and things for
+ * Peter (`note`). Status: `practice` = written while practising, never left the site; `draft` = waiting for
+ * Peter's tap; `approved` = Peter said send; `sent` = his Mac reported it sent; `dropped` = he threw it away;
+ * `received` = a text from the renter; `open` / `done` = a note for Peter and whether he dealt with it;
+ * `rehearsed` = an approved practice text his Mac showed him and did NOT send (practice renters only).
+ */
+export const apartmentRobotMessages = mysqlTable(
+  "apartment_robot_messages",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    threadId: int("thread_id").notNull(),
+    direction: mysqlEnum("direction", ["out", "in", "note"]).notNull(),
+    kind: mysqlEnum("kind", ["text", "tell_peter", "guest_card"]).default("text").notNull(),
+    body: text("body").notNull(),
+    /** The robot's reason for this line, for Peter's eyes. */
+    why: varchar("why", { length: 300 }),
+    status: mysqlEnum("status", ["practice", "draft", "approved", "sent", "dropped", "received", "open", "done", "rehearsed"]).notNull(),
+    /** True for a text the robot started on its own (counted toward its three a day); false for an answer. */
+    counts: boolean("counts").default(false).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    settledAt: timestamp("settled_at"),
+    /** When an approved text was last handed to Peter's Mac. It may be handed out again if the Mac never reports back. */
+    handedAt: timestamp("handed_at"),
+    /** On a text the Mac reported as received: the Mac's own id for it, so the same text is never read twice. */
+    macRef: varchar("mac_ref", { length: 80 }),
+  },
+  (t) => [index("idx_apartment_robot_messages_thread").on(t.threadId, t.createdAt), index("idx_apartment_robot_messages_status").on(t.status, t.createdAt), uniqueIndex("idx_apartment_robot_messages_mac_ref").on(t.macRef)]
+);
+export type ApartmentRobotMessage = typeof apartmentRobotMessages.$inferSelect;
+export type InsertApartmentRobotMessage = typeof apartmentRobotMessages.$inferInsert;

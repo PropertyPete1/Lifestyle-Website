@@ -635,6 +635,27 @@ export const dealsRouter = router({
       const page = await agentPageForLead(session.lead).catch(() => null);
       return { lead: leadPresentation(session.lead), agent: { name: workspace.agent.name, email: workspace.agent.email, fubLinked: Boolean(workspace.agent.fubUserId) }, clients: workspace.clients, assigned: workspace.assigned, pagePath: page?.path ?? null };
     }),
+    /**
+     * The client name box on the agent bar (Dec 23, 2026, Peter: "The builder site should work like this too"): the
+     * agent's own Follow Up Boss contacts by name, through the site's stored connection. A team lead finds anyone's.
+     * It only reads names, phones and emails; nothing is written to Follow Up Boss here.
+     */
+    searchClients: publicProcedure.input(z.object({ query: z.string().trim().max(80) })).query(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const session = await isLiveDealSession(ctx.req);
+      if (!session) throw new TRPCError({ code: "UNAUTHORIZED" });
+      if (session.lead.status !== "team") throw new TRPCError({ code: "FORBIDDEN" });
+      const { agentForLead } = await import("./dealsClientLinks");
+      const agent = await agentForLead(session.lead);
+      if (!agent || !agent.active) throw new TRPCError({ code: "FORBIDDEN" });
+      const { isTeamLead } = await import("./apartmentsRouter");
+      const teamLead = await isTeamLead(agent);
+      if (!teamLead && !agent.fubUserId) return { people: [], note: "Your team row is not linked to Follow Up Boss yet, so there are no clients to search. Type the client's name in." };
+      const { searchFubPeople } = await import("./fub");
+      const result = await searchFubPeople({ query: input.query, assignedUserId: agent.fubUserId, everyone: teamLead });
+      if (!result.ok) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Client search is unavailable. Type the client's name in." });
+      return { people: result.people, note: null };
+    }),
     createClientLink: publicProcedure.input(z.object({ clientName: z.string().trim().min(2).max(190), clientPhone: z.string().trim().max(60).optional(), note: z.string().trim().max(500).optional(), picks: z.array(z.string().regex(/^[a-f0-9]{20}$/)).max(30).optional() })).mutation(async ({ input, ctx }) => {
       dealsPublicHeaders(ctx.res);
       const session = await isLiveDealSession(ctx.req);

@@ -79,7 +79,7 @@ export const APARTMENT_LOCATOR_ONLY_COLUMNS = [
 ] as const;
 
 /** Bookkeeping columns: never sent to a renter, sent to a locator only where named in LocatorApartment. */
-export const APARTMENT_INTERNAL_COLUMNS = ["id", "specialsUpdatedAt", "source", "sourceUrl", "sourceKey", "lastSyncAt", "status", "createdAt", "updatedAt"] as const;
+export const APARTMENT_INTERNAL_COLUMNS = ["id", "specialsUpdatedAt", "source", "sourceUrl", "sourceKey", "sheetPaySeen", "lastSyncAt", "status", "createdAt", "updatedAt"] as const;
 
 /**
  * "hidden": the renter sees the area, prices, photos and features, not the
@@ -334,6 +334,20 @@ export const FREE_MOVERS_MIN_PERCENT = 100;
 export function qualifiesForMoveInPerk(row: Pick<ApartmentCommunity, "commissionPercent" | "commissionEscortPercent" | "paysLocators">): boolean {
   if (row.paysLocators === "no") return false;
   return (row.commissionPercent ?? row.commissionEscortPercent ?? 0) >= FREE_MOVERS_MIN_PERCENT;
+}
+
+/**
+ * The order renters see with no search of their own: communities with the free movers or cleaning
+ * offer first (Peter, Dec 23 2026: "the incentives are gonna motivate people to use us"), then the ones
+ * with photos, then the ones with a rent, then by name. It reads only what a renter already receives
+ * (a yes or no for the offer, never the pay behind it), so the order tells them nothing new.
+ */
+export function renterOrder<T extends Pick<PublicApartment, "title" | "moveInPerk" | "photos" | "rentMin" | "rentByBeds">>(apartments: T[]): T[] {
+  const rank = (apartment: T) => (apartment.moveInPerk ? 0 : 4) + (apartment.photos.length > 0 ? 0 : 2) + (apartment.rentMin !== null || apartment.rentByBeds.length > 0 ? 0 : 1);
+  return apartments
+    .map((apartment, index) => ({ apartment, index, rank: rank(apartment) }))
+    .sort((a, b) => a.rank - b.rank || a.apartment.title.localeCompare(b.apartment.title) || a.index - b.index)
+    .map((entry) => entry.apartment);
 }
 
 export function presentCommission(row: ApartmentCommunity): ApartmentCommission {

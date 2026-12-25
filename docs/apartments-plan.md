@@ -473,3 +473,83 @@ Not verified:
   with a December 15 close-by date, which has now passed).
 
 - Dec 23 2026, 1:15 PM: Peter asked for a new link to the sheet. It was copied to a new file (id `1RkNbuU_7Hp6kLsnTouQGS-u-8UvsR8dBOqyMbhDoIkk`, anyone with the link can view, Peter owns it). The old file (`1EsBaM9Z3t6q...`) is renamed "OLD - do not use", link viewing off, only Peter can open it. The sync reads the new file.
+
+## Dec 23 2026, afternoon: launched
+
+- Peter said launch ("get it launched", then "Yeah"). main is at 8034777 (merge of feat/apartments).
+  Manus pulled it, applied drizzle/0029_apartments.sql with drizzle-kit migrate (10 apartment_ tables,
+  deal_communities kept its 980 rows), 153 focused tests and the build passed, checkpoint saved and
+  published. /apartments and /apartments/team answer on lifestyledesignrealty.com.
+- Loaded the sheet's Commissions tab once through the locator page's bulk load (Peter's session, 10
+  batches of 500, confirmed: false, makeLive: true): 4,996 created, 2 merged, no errors. Renters see
+  3,670 communities; 85 carry the free movers or cleaning badge. Names are hidden (reveal "hidden").
+- What Peter put in the Commissions tab (150 San Antonio rows with pay, 145 Yes, 5 Call back, "Date
+  confirmed" and "Confirmed by" blank) is his entry; the "SA • Lease Pay" tab was not read.
+- Fixes made in the page before sending, not in the server: line breaks inside Notes were flattened
+  (the server's reader splits rows on line breaks, so a quoted multi-line cell breaks it), and the
+  "Bonus / special" cell was split: "$N locator bonus" stays as the bonus, the rest went to Notes as
+  "Special: ...". Without that, a cell like "2 months free ... $500 gift card" is read as a $2 bonus.
+  Both are server bugs to fix before the next sheet load (parseBulkCommissions).
+- Sheet: Lat and Lng columns (AB, AC) were added to the Commissions tab; they read the coordinates out
+  of the Map link. Only the 601 original San Antonio rows have coordinates.
+- Not done: the daily sheet sync task and its import key (needs Peter's yes); websites for the 93 new
+  San Antonio rows (no website means no floor plans, photos or special from the daily check); the
+  renters' default order does not yet put badge communities first.
+- Not verified: the map on the live page (it fell back to "not available" in the automated browser,
+  which may not paint map tiles); the daily site check's first real run.
+- Manus shows "monthly hosting spending limit has been reached" on the project. Peter asked on Dec 23
+  to be conservative with Manus and to turn off what is not needed. Not audited yet. Known load: seven
+  photo-queue scheduler jobs added Oct 24 for the onboarding backlog (a call about every 15 seconds),
+  the catalog job every 2 minutes, and now the apartments job every 5 minutes.
+- Asked for, not built: $19.99 a month subscription for agents outside the brokerage, with their own
+  broker details on the guest card; the texting robot.
+
+## Dec 23 2026, 1:55 PM: Peter's direction for the agent side (said by voice)
+
+- The agent side should feel like an office, not a shopping site: "This is my database. This is my
+  office. This is my clients." Name at the top: Lifestyle Design Locators ("that's our domain").
+- Agents open on a dashboard and a dense grid ("how the spreadsheet looks"), one row per complex, pay
+  in columns, highest pay first. A box on the left of each row to tick; ticked complexes go into a list
+  ("shopping cart") that they send to whoever they want. Renters keep the apartments.com-style cards.
+- Subscription based for outside agents; "make it look good".
+- Connect to CRMs, Follow Up Boss and the other big ones agents use, so their leads are already there
+  and nobody types leads in.
+- Client name box: as they type, the best match shows as a faint suggestion only ("placeholder
+  autofills"). Nothing is filled in until they press Enter. With several people of the same name it
+  must never fill the wrong person so that they have to delete it.
+- Already built that this builds on: Cards / Table switch with a tick per row feeding "Send N to a
+  client", client lists, Follow Up Boss type-ahead (ClientPicker). To do: make the grid the home
+  screen with a dashboard above it, the Lifestyle Design Locators title, the faint-suggestion and
+  Enter behavior, a per-subscriber CRM connection (each subscriber enters their own key), billing.
+- Our own layout and look (ivory and gold). Nothing taken from Smart Apartment Data.
+
+- Dec 23 2026, 1:55 PM (voice): "The builder site should work like this too. That's a good feature." Builder Deals agent side gets the same client name box (faint suggestion, Enter to fill, same-name people told apart) and the tick-rows-then-send list. Whether he also wants the full office grid as the Builder Deals agent home is not confirmed.
+
+- Dec 23 2026, 1:57 PM (voice): movers or cleaning incentive on Builder Deals is on hold. Peter will ask Steven (the broker decides); do nothing on it until he says so. "Get everything built, and let me know, update me. Any recommendations you think. I want it to look modern, like our builder site."
+
+- Dec 23 2026, 1:58 PM (voice), decided: Builder Deals keeps its layout (photo cards, front of the house). No office grid there: "house commissions don't work like apartments... we need to be able to see the front of the house and what we're sending our clients." Builder Deals only gets the two features: the client name box (faint suggestion, Enter to fill) and tick-homes-then-send list. Not built yet as of this note.
+
+- Dec 23 2026, 1:59 PM (voice), approved: the three additions (money board per agent: invoices sent, owed, overdue, paid this month; a "report this pay" button that corrects a complex's pay with a date; move-date reminders to the agent). Also: "Steven should have his own... apartment view, and he can see all the invoices and everything. And everything's nice and organized on Steven's screen." So a broker view for Steven: every agent's invoices and deals in one organized screen. Not built yet.
+
+- Dec 23 2026, 2:01 PM (voice): Follow Up Boss deals, automatic. "As soon as a client signs the lease, it should go automatically in Follow Up Boss's deals section. That lease is pending. And then when the lease confirmation is sent, we should be tracking that the client moved in because lease confirmation sent means client moved in. And then that's when we need to chase the invoice. It should automatically update Follow Up Boss's deal section of where they are." Goal: agents work only in this system and never touch Follow Up Boss; it stays organized on its own. Stages to mirror: lease signed (deal created, pending) -> lease confirmation sent (moved in) -> invoice sent / being chased -> paid. Not built. Needs a look at his Follow Up Boss pipelines and his OK before any pipeline or stage is created there.
+
+- Dec 23 2026, 2:02 PM (voice), Follow Up Boss pipeline: "there already is one. If you don't see it, definitely make one." Could not look: Chrome on his Mac is signed out of Follow Up Boss (it lands on the Zillow login page) and I do not sign in for him. Build it so the site looks through its own Follow Up Boss connection: use the existing lease or apartment pipeline when one is there, and create "Apartment Leases" (pending, moved in, invoice sent, paid) only when none is found. Show which pipeline was picked on Steven's screen so a wrong match is seen.
+
+- Dec 23 2026, 2:06 PM: Looked at Follow Up Boss Deals in Chrome after Peter signed in. The pipeline already exists: "Lease Applications" (deals URL ends /2/deals/6). Other pipelines: Buyers, Sellers, Residential Lease Listings, Referral Fees. Stages in order: (1) Application Approved - Not moved in yet, (2) Lease Complete - Tenant Moved In, (3) Ready To Invoice - All Info Confirmed, (4) Invoice outstanding - Tenant Moved - In, (5) Invoice Paid, (6) Entered in QB. Counts seen: 7 / 0 / 2 / 8 / 56 / 5. DO NOT create a new pipeline. Mapping to build: lease signed -> create deal in stage 1; lease confirmation sent -> stage 2; rent, commission and move-in date all filled -> stage 3; invoice sent to the complex -> stage 4 (money board + Steven screen show owed); payment recorded -> stage 5; stage 6 is a button on Steven screen only. Look stages up by name through the site connection, never hard-code ids. Supersedes the earlier note about creating "Apartment Leases".
+
+- Dec 23 2026, 2:10 PM (typed): Peter: "make sure it's not on our public link until like everything's done, even the subscription is done and the apartment robot's done so I can connect the phone to the computer so we can text from it." Checked the code: nothing links to /apartments (no menu, footer, /links button or sitemap entry; only form options named "Apartment search"). RULE: add no public link, menu entry, /links button, social post or story to /apartments until the agent side, the subscription and the texting robot are all done and Peter says go. robots.txt now disallows /apartments on this branch; REMOVE that line at public launch.
+- Dec 23 2026: Live map bug found and fixed in code (not deployed). The shared Map component started the map the instant the script loaded, but with loading=async the map classes arrive about 50 ms later (measured in Chrome on the live page), so every cold load threw and showed "The map is not available right now". Fix: wait for the map and marker classes first (client/src/components/Map.tsx, ensureMapLibraries). Ships in the next deploy.
+- Dec 23 2026: ChatGPT check of the live renter page: names real, filter 3,670 -> 85, badge and small print on all 85, no pay or bonus shown, no layout breaks on desktop or phone. Gaps it listed: map down (bug above), no rents (85 of 85), no bedrooms (84 of 85), no photos. Those three fill in once websites are loaded and the daily reader runs.
+
+- Dec 23 2026, 2:20 PM: Websites. ChatGPT found official sites for 100 of the 150 paying complexes (95 high confidence, 47 not found or blocked, 3 withheld). Wrote 89 into the sheet Website column (Commissions!Y, blanks only; 18 rows already had one and were kept; 3 of those differ from ChatGPT: Artisan on the Bluff, Brooksfield, Berkshire at the Rim). 107 of 150 now have a website; 43 still blank. Loaded to the live site through Chrome with ONLY the columns Metro, Complex, City, Website, Complex ID so pay could not change: 89 updated, 18 unchanged, 0 created, 0 pay changes. The daily reader now has real sites to read; it has never run on one, so check its results.
+- Dec 23 2026, 2:20 PM: Manus cut-down audit. Manus automations: ACTIVE "Legend Homes San Antonio daily inventory import" (daily 6 AM, feeds Builder Deals, 82 homes today; keep; it emails Peter every day, which he does not want). PAUSED BY ME TODAY: "Weekly iCloud Real Estate Video Pipeline" (Fridays 6 AM; it could not start, scripts missing and iCloud sign-in blocked, so every run was wasted). Already paused before: FUB approved daily automation, Daily IG Reels Auto-Poster, LDR Unified 4am Morning Health Report, Lifestyle Design Realty Daily Growth System. Site scheduler: 22 jobs. Heavy ones: 7 photo-queue lanes (a call about every 17 s, all day), catalog refresh every 2 min, discovery-resume every 5 min, apartments reader every 5 min. Proposed for the next deploy, after checking the photo queue is drained: photo lanes 7 -> 2, catalog refresh 2 -> 10 min. Never click Increase limit.
+
+- Dec 23 2026, 2:30 PM: Peter on the Legend Homes import email: "i dont care just update the builder site dont care about an email to me". Left the automation exactly as it is (still Active, daily 6 AM, prompt unchanged at 7,664 characters, verified after reload). DO NOT edit that prompt in the Manus editor: the box cuts a prompt to about 5,000 characters on any change, which would delete the start of the import instructions. Two test edits were discarded without saving.
+
+- Dec 23 2026, 2:59 PM: Peter: "Why don't we just launch it to Manus all at once at the very end once everything is built so I don't just keep spending Manus credits unless you need to or want to, it's fine. I'm just trying to conserve." DECISION: ONE Manus deploy at the very end, after the agent side, subscription, texting robot, map fix, server fixes and scheduler cut-down are all built and tested here. No deploys in between. Only exception: something broken on a page the public can reach, and ask Peter first. Open point to check and report: whether the 7 photo-queue jobs are idle, since they cost hosting every day until that deploy.
+
+- Dec 23 2026, 3:08 PM: Peter: "do what you recommend to save the best money just as long as everything is done in the end perfectly, and you can use ChatGPT as your eyes to check everything, and you can use Manus too if you want a triple check" and "I want everything maximized and incredibly efficient." And he does not want to remind me to work each day. Set up the scheduled task "Build apartment locator daily" (trig_01Trm7utDiT1wi4FDcutLNed), every day 3:33 AM Central, cloud only, automatic approval, push notification with the report. It works docs/apartments-build-queue.md top to bottom on feat/apartments and never deploys. Visual checks with ChatGPT happen from the main chat at milestones, since the daily run has no browser.
+
+- Dec 23 2026, 3:17 PM: First check of the daily reader on real sites (55 min after the websites were loaded). It works. 10 paying complexes read so far (9 of the 85 badge ones): 6 with rents, 10 with bedrooms, 6 with open-unit counts, 6 specials, photos on 19 of the 85. Sample: Casa Del Sol $629-$1,129, studio to 2 bed, 7 open; Artesia at Medina Valley special "Lease today and receive up to 8 weeks FREE!"; Artisan at Creekside $1,030-$1,390, 0 open. No wrong-looking numbers. Some sites give bedrooms but hide prices. Pace is about 11 sites an hour (one per 5-minute call, since a site uses most of the 20 s budget), so all 107 take about 10 hours: roughly 60 more by 9 PM tonight, the rest after 3 AM. The reader only reads paying complexes. Capacity is about 200 sites a day at this pace; raise the pace before the paying list grows past that.
+
+- Dec 24 2026 (daily run): the three additions Peter approved on Dec 23 at 1:59 PM are all built on feat/apartments, not deployed: money board, "Report this pay", move-date reminders, plus Steven's Books tab. Details and what was not checked are under item 5 in `docs/apartments-build-queue.md`. Two migrations now wait for the one deploy: 0030 (leases) and 0031 (pay report day on the pay history).

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listPath, listTextMessage, parseHandles, toggleLoved, buildInquiryNote, marketForCity, marketForMetro, matchKey, newHandle, newToken, parseBulkCommissions, parsePay, parsePaysLocators, parseSheetDate, payChange, payOnFile, shownToRenters, sortByPay, splitLine } from "./apartmentsService";
+import { listPath, listTextMessage, parseHandles, toggleLoved, buildInquiryNote, marketForCity, marketForMetro, matchKey, newHandle, newToken, parseBulkCommissions, bonusFromCell, splitRecords, parsePay, parsePaysLocators, parseSheetDate, payChange, payOnFile, shownToRenters, sortByPay, splitLine } from "./apartmentsService";
 import { payIsStale } from "../shared/apartments";
 import { planBulk } from "./apartmentsBulk";
 import { bearerToken, hashImportKey, newImportKey, readImportBody } from "./apartmentsRoutes";
@@ -403,5 +403,48 @@ describe("the sheet's second-chance columns", () => {
     const parsed = parseBulkCommissions([header, "Austin,Elm Row,Yes,1,,,,,,,,Yes,No,,Yes,1 Elm St,Austin,78701,,,Open map,w1", "Austin,Oak,,,,,,,,,,,,,,2 Oak St,Austin,78701,,,Open map,w2"].join("\n"));
     expect(parsed.rows[0]).toMatchObject({ acceptsBrokenLease: true, acceptsEviction: false, acceptsLowCredit: null, incomeRestricted: true, address: "1 Elm St", city: "Austin", sourceKey: "w1", percent: 100 });
     expect(parsed.rows[1]).toMatchObject({ acceptsBrokenLease: null, acceptsEviction: null, acceptsLowCredit: null, incomeRestricted: null, sourceKey: "w2" });
+  });
+});
+
+describe("sheet rows with line breaks and specials (Dec 23 2026 live load)", () => {
+  it("keeps a row whole when a quoted cell holds line breaks", () => {
+    const text = ['Complex,City,Commission %,Notes,Website', 'Oak Park,San Antonio,100%,"Guest card first', 'Ask for Dana', '', 'Tours by appointment",https://oakpark.example', 'Elm Row,Austin,75%,,'].join("\n");
+    expect(splitRecords(text, ",").map((record) => record.line)).toEqual([1, 2, 6]);
+    const parsed = parseBulkCommissions(text);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.rows).toHaveLength(2);
+    expect(parsed.rows[0]).toMatchObject({ line: 2, name: "Oak Park", percent: 100, notes: "Guest card first | Ask for Dana | Tours by appointment", websiteUrl: "https://oakpark.example" });
+    expect(parsed.rows[1]).toMatchObject({ line: 6, name: "Elm Row", city: "Austin", percent: 75 });
+  });
+
+  it("does the same for rows pasted from the sheet with tabs", () => {
+    const text = ['Complex\tCity\tCommission\tNotes', 'Oak Park\tSan Antonio\t100%\t"Says ""call first""', 'second line"', 'Elm Row\tAustin\t75%\t'].join("\n");
+    const parsed = parseBulkCommissions(text);
+    expect(parsed.rows).toHaveLength(2);
+    expect(parsed.rows[0]).toMatchObject({ name: "Oak Park", notes: 'Says "call first" | second line' });
+    expect(parsed.rows[1]).toMatchObject({ line: 4, name: "Elm Row" });
+  });
+
+  it("leaves a quote that never closes as plain text", () => {
+    const text = ['Complex\tCity\tCommission\tNotes', '"The Oaks" Apartments\tSan Antonio\t100%\t6" pipe', 'Elm Row\tAustin\t75%\t'].join("\n");
+    const parsed = parseBulkCommissions(text);
+    expect(parsed.rows.map((row) => row.name)).toEqual(['"The Oaks" Apartments', "Elm Row"]);
+    expect(splitRecords('a,"b\nc', ",")).toEqual([{ line: 1, text: 'a,"b' }, { line: 2, text: "c" }]);
+  });
+
+  it("reads money in the bonus cell as the locator's bonus only when it is one", () => {
+    expect(bonusFromCell("$200")).toBe(200);
+    expect(bonusFromCell("200")).toBe(200);
+    expect(bonusFromCell("$250 bonus on 12+ month leases")).toBe(250);
+    expect(bonusFromCell("$1,000 locator bonus | 6 weeks free")).toBe(1000);
+    expect(bonusFromCell("Bonus: $300 through January")).toBe(300);
+    expect(bonusFromCell("$500 off first month")).toBeNull();
+    expect(bonusFromCell("1 month free | $99 deposit")).toBeNull();
+    expect(bonusFromCell("$2 application fee special")).toBeNull();
+    expect(bonusFromCell("1 month free look and lease")).toBeNull();
+    expect(bonusFromCell("")).toBeNull();
+    const parsed = parseBulkCommissions(["Complex,City,Commission %,Bonus / special", "Oak Park,San Antonio,100%,$500 off first month", "Elm Row,Austin,100%,$200 locator bonus | 6 weeks free"].join("\n"));
+    expect(parsed.rows[0]).toMatchObject({ bonus: null, notes: "Bonus / special: $500 off first month" });
+    expect(parsed.rows[1]).toMatchObject({ bonus: 200, notes: "Bonus / special: $200 locator bonus | 6 weeks free" });
   });
 });

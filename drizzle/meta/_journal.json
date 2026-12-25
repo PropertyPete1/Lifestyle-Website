@@ -211,6 +211,97 @@
       "when": 1797903539899,
       "tag": "0029_apartments",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "5",
+      "when": 1798105334811,
+      "tag": "0030_apartment_leases",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "5",
+      "when": 1798139047821,
+      "tag": "0031_apartment_pay_reports",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "5",
+      "when": 1798140590584,
+      "tag": "0032_apartment_subscribers",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "5",
+      "when": 1798149513779,
+      "tag": "0033_apartment_subscriber_signin",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "5",
+      "when": 1798150927397,
+      "tag": "0034_apartment_subscriber_billing_event",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "5",
+      "when": 1798152686068,
+      "tag": "0035_apartment_subscriber_office",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "5",
+      "when": 1798156381155,
+      "tag": "0036_apartment_subscriber_license",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "5",
+      "when": 1798156797521,
+      "tag": "0037_apartment_subscriber_campaign",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "5",
+      "when": 1798157465443,
+      "tag": "0038_apartment_subscriber_iabs",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "5",
+      "when": 1798159320142,
+      "tag": "0039_apartment_subscriber_billing",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "5",
+      "when": 1798166440619,
+      "tag": "0040_apartment_robot",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "5",
+      "when": 1798173615606,
+      "tag": "0041_apartment_robot_mac",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "5",
+      "when": 1798180873415,
+      "tag": "0042_apartment_sheet_seen",
+      "breakpoints": true
     }
   ]
 }

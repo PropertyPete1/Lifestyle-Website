@@ -341,11 +341,25 @@ export async function searchFubPeople(input: FubPeopleSearchInput): Promise<{ ok
   if (assignedUserId && !/^\d+$/.test(assignedUserId)) return { ok: false, error: "Invalid FUB user" };
   const apiKey = process.env.FUB_API_KEY;
   if (!apiKey) return { ok: false, error: "FUB_API_KEY not configured" };
+  return searchFubPeopleWithKey(apiKey, { ...input, query, assignedUserId });
+}
+
+/**
+ * The same search with the key passed in. The site's own search above passes the site's key; an outside agent
+ * on the subscription passes their own (server/apartmentsSubscriberCrm.ts) and never reaches the site's.
+ */
+export async function searchFubPeopleWithKey(apiKey: string, input: FubPeopleSearchInput, fetcher: typeof fetch = fetch): Promise<{ ok: true; people: FubPersonMatch[] } | { ok: false; error: string }> {
+  const query = input.query.trim().replace(/\s+/g, " ");
+  if (!apiKey.trim()) return { ok: false, error: "No key" };
+  if (query.length < FUB_PEOPLE_SEARCH_MIN) return { ok: true, people: [] };
+  const assignedUserId = input.assignedUserId?.trim() || null;
+  if (!input.everyone && !assignedUserId) return { ok: true, people: [] };
+  if (assignedUserId && !/^\d+$/.test(assignedUserId)) return { ok: false, error: "Invalid FUB user" };
   const limit = Math.max(1, Math.min(input.limit ?? FUB_PEOPLE_SEARCH_MAX, FUB_PEOPLE_SEARCH_MAX));
   const params = new URLSearchParams({ name: query.slice(0, 80), limit: String(limit), sort: "-lastActivity", fields: "id,name,firstName,lastName,emails,phones" });
   if (!input.everyone && assignedUserId) params.set("assignedUserId", assignedUserId);
   try {
-    const res = await fetch(`${FUB_API_URL}/people?${params.toString()}`, { method: "GET", headers: fubHeaders(apiKey) });
+    const res = await fetcher(`${FUB_API_URL}/people?${params.toString()}`, { method: "GET", headers: fubHeaders(apiKey) });
     if (!res.ok) return { ok: false, error: `FUB ${res.status}` };
     const data = (await res.json().catch(() => ({}))) as { people?: FubPersonRow[] };
     const people = (data.people ?? []).map(presentFubPerson).filter((person): person is FubPersonMatch => person !== null).slice(0, limit);

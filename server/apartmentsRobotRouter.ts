@@ -1,0 +1,105 @@
+import { TRPCError } from "@trpc/server";
+import { z } from "zod";
+import { ROBOT_HOURS, ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY } from "../shared/apartmentsRobot";
+import { deskView } from "../shared/apartmentsRobotDesk";
+import type { TrpcContext } from "./_core/context";
+import { publicProcedure, router } from "./_core/trpc";
+import { deskAct, robotHeart, robotReceive, startSandbox, type DeskResult } from "./apartmentsRobotDesk";
+import { currentRobotMode, robotDbStore, robotDeskRows } from "./apartmentsRobotLive";
+import { approveLine, dropLine, takeBackLine } from "./apartmentsRobotMac";
+import { macDbStore, macKeyStatus } from "./apartmentsRobotMacLive";
+import { getDb } from "./db";
+import { dealsPublicHeaders } from "./dealsService";
+
+/**
+ * The Robot tab's routes (Dec 24, 2026; queue item 7, part 3). For Peter and team leads only: `requireDesk` is
+ * handed in by the team's router and refuses everyone else, so no outside agent and no plain agent gets here.
+ *
+ * NOTHING HERE SENDS A TEXT. These routes show what the robot wrote while practising and let Peter steer a
+ * conversation. A renter's reply can be typed in only for a made-up practice renter, never for a real lead.
+ */
+
+type Req = TrpcContext["req"];
+const idInput = z.number().int().positive();
+
+export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
+  const open = async (ctx: Pick<TrpcContext, "req" | "res">) => {
+    dealsPublicHeaders(ctx.res);
+    await requireDesk(ctx.req);
+    const db = await getDb();
+    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "The robot's desk is unavailable right now." });
+    return { db, store: robotDbStore(db) };
+  };
+  const done = (result: DeskResult | { ok: true; id: number } | { ok: false; problem: string }) => {
+    if (!result.ok) throw new TRPCError({ code: "BAD_REQUEST", message: result.problem });
+    return { ok: true as const };
+  };
+  /** Typing a reply and tapping a heart are for made-up practice renters only. */
+  const sandboxOnly = async (store: ReturnType<typeof robotDbStore>, id: number) => {
+    const row = await store.thread(id);
+    if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "That conversation is gone." });
+    if (!row.sandbox) throw new TRPCError({ code: "FORBIDDEN", message: "A reply can only be typed in for a practice renter. A real renter's texts come from the phone." });
+  };
+
+  return router({
+    /** Every conversation, newest first, with what the robot wrote and why. Community names only; no pay figure. */
+    desk: publicProcedure.query(async ({ ctx }) => {
+      const { db } = await open(ctx);
+      const mode = await currentRobotMode();
+      const { rows, lines, names } = await robotDeskRows(db);
+      const threads = rows.map((row) => deskView(row, lines.get(row.id) ?? [], names));
+      return {
+        mode,
+        /** Whether a key for Peter's Mac is on file and when the Mac last asked. Never the key. */
+        mac: await macKeyStatus(),
+        rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES },
+        needsYou: threads.reduce((sum, thread) => sum + thread.needsYou, 0),
+        threads,
+      };
+    }),
+
+    /** A made-up renter to try the robot on. */
+    practiceRenter: publicProcedure.input(z.object({ name: z.string().trim().min(2).max(80) })).mutation(async ({ input, ctx }) => {
+      const { store } = await open(ctx);
+      return done(await startSandbox(store, input.name, new Date()));
+    }),
+
+    /** What a practice renter "texts back". */
+    practiceReply: publicProcedure.input(z.object({ id: idInput, text: z.string().trim().min(1).max(1000) })).mutation(async ({ input, ctx }) => {
+      const { store } = await open(ctx);
+      await sandboxOnly(store, input.id);
+      return done(await robotReceive(store, input.id, input.text, new Date()));
+    }),
+
+    /** A practice renter "taps the heart" on one community from their list. */
+    practiceHeart: publicProcedure.input(z.object({ id: idInput, handle: z.string().regex(/^[a-f0-9]{16}$/) })).mutation(async ({ input, ctx }) => {
+      const { store } = await open(ctx);
+      await sandboxOnly(store, input.id);
+      return done(await robotHeart(store, input.id, input.handle, new Date()));
+    }),
+
+    /**
+     * A practice renter's text: approve it for the Mac, throw it away, or take an approval back. The server refuses
+     * all three for a real renter. Approving sends nothing: the helper on the Mac shows the text and reports "shown".
+     */
+    line: publicProcedure.input(z.object({ id: idInput, do: z.enum(["approve", "drop", "take_back"]) })).mutation(async ({ input, ctx }) => {
+      const { db } = await open(ctx);
+      const mac = macDbStore(db);
+      const now = new Date();
+      return done(input.do === "approve" ? await approveLine(mac, input.id, now) : input.do === "drop" ? await dropLine(mac, input.id, now) : await takeBackLine(mac, input.id, now));
+    }),
+
+    /** Pause, take over, hand back, guest card sent, tour time, a note dealt with; and for a practice renter, skip a day or remove. */
+    act: publicProcedure.input(z.object({
+      id: idInput,
+      action: z.discriminatedUnion("do", [
+        z.object({ do: z.literal("pause") }), z.object({ do: z.literal("resume") }), z.object({ do: z.literal("take") }), z.object({ do: z.literal("hand_back") }), z.object({ do: z.literal("guest_card_sent") }),
+        z.object({ do: z.literal("tour_time"), at: z.string().datetime() }), z.object({ do: z.literal("note_done"), id: idInput }), z.object({ do: z.literal("skip_day") }), z.object({ do: z.literal("remove") }),
+      ]),
+    })).mutation(async ({ input, ctx }) => {
+      const { store } = await open(ctx);
+      const action = input.action.do === "tour_time" ? { do: "tour_time" as const, at: new Date(input.action.at) } : input.action;
+      return done(await deskAct(store, input.id, action, new Date()));
+    }),
+  });
+}

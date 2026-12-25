@@ -9,9 +9,17 @@ import { Sheet } from "@/components/apartments/Sheet";
 import { ClientPicker, type PickedClient } from "@/components/apartments/ClientPicker";
 import { LeasingTools, type LeasingStart } from "@/components/apartments/LeasingTools";
 import { LeadForms } from "@/components/apartments/LeadForms";
+import { Books } from "@/components/apartments/Books";
+import { Leases } from "@/components/apartments/Leases";
+import { Robot } from "@/components/apartments/Robot";
+import { ReportPaySheet, type ReportPayStart } from "@/components/apartments/ReportPay";
+import { OfficeDashboard, OfficeGrid, PickTray } from "@/components/apartments/Office";
+import { GRID_DEFAULT_SORT, LIST_MAX_PICKS, OFFICE_NAME, pickAllShown, sortGrid, type GridSort } from "@shared/apartmentsOffice";
 import { embedSnippet } from "@shared/apartmentsForms";
 import { trpc } from "@/lib/trpc";
+import { useOffice } from "@/components/apartments/officeApi";
 import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, commissionLabel, estimateCommission, matchesFilters, payIsStale, type ApartmentFilters, type ApartmentMarket, type LocatorApartment } from "@shared/apartments";
+import { dayLabel } from "@shared/apartmentsPayReport";
 import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
 
 /**
@@ -20,8 +28,14 @@ import { APARTMENTS_COPY, bedsLabel, rentLabel, secondChanceChips, type SecondCh
  * is the same phone-and-code as Builder Deals' agent tools.
  */
 
-const TABS = ["Communities", "Tools", "Lists", "Leads", "Forms", "Load pay"] as const;
+/** Rows shown before "Show more". */
+const PAGE = 50;
+/* "Books" (every agent's invoices) is shown to the broker and team leads only; the server refuses anyone else. */
+/* "Robot" (the texting robot's practice conversations) is shown to Peter and team leads only; the server refuses anyone else. */
+const TABS = ["Communities", "Tools", "Leases", "Books", "Lists", "Leads", "Forms", "Load pay", "Robot"] as const;
 type Tab = (typeof TABS)[number];
+/* An outside agent on the subscription gets the screens that are theirs. Books and Load pay are the team's (the server has no such route for them). */
+const SUBSCRIBER_TABS: readonly Tab[] = ["Communities", "Tools", "Leases", "Lists", "Leads", "Forms"];
 const selectClass = "min-h-12 w-full rounded-xl border border-input bg-card px-3 text-base text-foreground";
 const money = (n: number) => `$${n.toLocaleString("en-US")}`;
 const shortDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" }) : null);
@@ -32,14 +46,17 @@ function useCopy() {
   return { copied, copy: async (text: string) => { try { await navigator.clipboard.writeText(text); setCopied(text); toast.success("Copied"); window.setTimeout(() => setCopied(null), 2000); } catch { toast.error("Couldn't copy. Press and hold the link to copy it."); } } };
 }
 
-function SignIn({ message }: { message: string }) {
+function SignIn({ message, subscriber = false, closed = false }: { message: string; subscriber?: boolean; closed?: boolean }) {
   return <main className="deals-light flex min-h-screen items-center justify-center bg-background px-5" data-apartments-team-signin="true">
     <section className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center">
-      <h1 className="font-serif text-2xl font-semibold text-foreground">Locator tools</h1>
+      <p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Agent office</p>
+      <h1 className="mt-1 font-serif text-2xl font-semibold text-foreground">{OFFICE_NAME}</h1>
       <p className="mt-2 text-sm text-muted-foreground">{message}</p>
-      <a href="/deals/team" className="mt-5 inline-flex min-h-12 w-full items-center justify-center rounded-xl bg-gold px-5 text-base font-semibold text-primary-foreground">Sign in with your team number</a>
-      <p className="mt-3 text-xs text-muted-foreground">After the code, come back to this page.</p>
-      <Link href="/apartments" className="mt-4 inline-block text-sm text-gold underline">Back to apartments</Link>
+      {subscriber
+        ? <a href="/apartments/agents" className="mt-5 inline-flex min-h-12 w-full items-center justify-center rounded-xl bg-gold px-5 text-base font-semibold text-primary-foreground" data-office-account="true">{closed ? "Go to my account" : "Sign in or sign up"}</a>
+        : <><a href="/deals/team" className="mt-5 inline-flex min-h-12 w-full items-center justify-center rounded-xl bg-gold px-5 text-base font-semibold text-primary-foreground">Sign in with your team number</a>
+          <p className="mt-3 text-xs text-muted-foreground">After the code, come back to this page.</p>
+          <Link href="/apartments" className="mt-4 inline-block text-sm text-gold underline">Back to apartments</Link></>}
     </section>
   </main>;
 }
@@ -61,6 +78,7 @@ function PayBadge({ apartment }: { apartment: LocatorApartment }) {
 }
 
 function CommunityCard({ apartment, picked, onPick, onEditPay, onEdit, onGuestCard }: { apartment: LocatorApartment; picked: boolean; onPick: () => void; onEditPay: () => void; onEdit: () => void; onGuestCard: () => void }) {
+  const { subscriber } = useOffice();
   const chips = secondChanceChips(apartment.secondChance);
   const contact = apartment.leasingContact;
   return <article className={`rounded-2xl border bg-card p-4 ${picked ? "border-gold ring-1 ring-gold" : "border-border"}`} data-locator-card={apartment.handle}>
@@ -82,54 +100,29 @@ function CommunityCard({ apartment, picked, onPick, onEditPay, onEdit, onGuestCa
       {(contact.phone || apartment.named.phone) && <a className="text-gold underline" href={`tel:${(contact.phone || apartment.named.phone)!.replace(/[^0-9+]/g, "")}`}>{contact.phone || apartment.named.phone}</a>}
       {contact.email && <> · <a className="text-gold underline" href={`mailto:${contact.email}`}>{contact.email}</a></>}
     </p>}
-    <div className="mt-4 grid grid-cols-3 gap-2">
+    <div className={`mt-4 grid gap-2 ${subscriber ? "grid-cols-2" : "grid-cols-3"}`}>
       <Button type="button" variant={picked ? "default" : "outline"} className={`min-h-11 ${picked ? "bg-gold text-primary-foreground hover:bg-gold/90" : ""}`} onClick={onPick} aria-pressed={picked}>{picked ? <><Check className="mr-1 h-4 w-4" />Picked</> : <><Plus className="mr-1 h-4 w-4" />Pick</>}</Button>
       <Button type="button" variant="outline" className="min-h-11" onClick={onEditPay}>Pay</Button>
-      <Button type="button" variant="outline" className="min-h-11" onClick={onEdit}><Pencil className="mr-1 h-4 w-4" />Edit</Button>
+      {!subscriber && <Button type="button" variant="outline" className="min-h-11" onClick={onEdit}><Pencil className="mr-1 h-4 w-4" />Edit</Button>}
     </div>
     <Button type="button" variant="outline" className="mt-2 min-h-11 w-full border-gold/70" onClick={onGuestCard} data-guest-card={apartment.handle}><UserCheck className="mr-2 h-4 w-4 text-gold" />Guest card</Button>
   </article>;
 }
 
-/**
- * The same communities as a table for a wide screen (Dec 21, 2026): one row
- * each with pay split into send, escort and bonus, so a locator at a desk can
- * scan a market and tick the ones to send. A phone keeps the cards.
- */
-function CommunityTable({ apartments, picked, onPick, onEditPay, onGuestCard }: { apartments: LocatorApartment[]; picked: string[]; onPick: (handle: string) => void; onEditPay: (handle: string) => void; onGuestCard: (handle: string) => void }) {
-  const cell = "px-3 py-2 align-top";
-  const pct = (value: number | null) => (value === null ? "" : `${value}%`);
-  return <div className="mt-4 overflow-x-auto rounded-2xl border border-border bg-card" data-locator-table={apartments.length}>
-    <table className="w-full min-w-[1100px] border-collapse text-sm">
-      <thead><tr className="border-b border-border text-left text-[11px] uppercase tracking-wide text-muted-foreground">
-        <th className={cell}><span className="sr-only">Pick</span></th><th className={cell}>Community</th><th className={cell}>Management</th><th className={cell}>Special</th><th className={cell}>Area</th><th className={cell}>Built</th><th className={cell}>Beds</th><th className={cell}>Rent</th>
-        <th className={`${cell} text-right`}>Send</th><th className={`${cell} text-right`}>Escort</th><th className={`${cell} text-right`}>Bonus</th><th className={cell}><span className="sr-only">Actions</span></th>
-      </tr></thead>
-      <tbody>{apartments.map((apartment) => { const pay = apartment.commission; const isPicked = picked.includes(apartment.handle); return <tr key={apartment.handle} className={`border-b border-border/60 last:border-0 ${isPicked ? "bg-gold/10" : ""}`} data-locator-row={apartment.handle}>
-        <td className={cell}><input type="checkbox" aria-label={`Pick ${apartment.named.name}`} className="h-5 w-5" checked={isPicked} onChange={() => onPick(apartment.handle)} /></td>
-        <td className={cell}><div className="font-medium text-foreground">{apartment.named.name}</div><div className="text-xs text-muted-foreground">{[apartment.named.address, apartment.city].filter(Boolean).join(", ")}</div>{pay.freeMovers && <div className="mt-0.5 text-[11px] font-semibold text-gold">Free movers or cleaning</div>}</td>
-        <td className={`${cell} text-muted-foreground`}>{apartment.named.managementCompany ?? ""}</td>
-        <td className={`${cell} max-w-[14rem] font-medium text-gold`}>{apartment.specials ?? ""}</td>
-        <td className={`${cell} text-muted-foreground`}>{apartment.areaLabel ?? ""}</td>
-        <td className={`${cell} text-muted-foreground`}>{apartment.yearBuilt ?? ""}</td>
-        <td className={`${cell} whitespace-nowrap text-muted-foreground`}>{bedsLabel(apartment)}</td>
-        <td className={`${cell} whitespace-nowrap text-muted-foreground`}>{rentLabel(apartment)}</td>
-        <td className={`${cell} text-right font-semibold text-foreground`}>{pay.flat !== null ? `${money(pay.flat)} flat` : pct(pay.percent)}</td>
-        <td className={`${cell} text-right text-foreground`}>{pay.flat !== null ? "" : pct(pay.escortPercent ?? pay.percent)}</td>
-        <td className={`${cell} text-right text-foreground`}>{pay.bonus !== null ? money(pay.bonus) : ""}</td>
-        <td className={`${cell} whitespace-nowrap text-right`}><button type="button" className="min-h-9 rounded-lg border border-border px-3 text-xs font-medium text-foreground" onClick={() => onEditPay(apartment.handle)}>Pay</button> <button type="button" className="min-h-9 rounded-lg border border-gold/70 px-3 text-xs font-medium text-foreground" onClick={() => onGuestCard(apartment.handle)}>Guest card</button></td>
-      </tr>; })}</tbody>
-    </table>
-  </div>;
-}
-
-function PaySheet({ apartment, onClose, onSaved }: { apartment: LocatorApartment; onClose: () => void; onSaved: () => void }) {
+function PaySheet({ apartment, onClose, onSaved, onReport }: { apartment: LocatorApartment; onClose: () => void; onSaved: () => void; onReport: () => void }) {
+  const { api, subscriber } = useOffice();
   const pay = apartment.commission;
   const [form, setForm] = useState({ percent: pay.percent?.toString() ?? "", escort: pay.escortPercent?.toString() ?? "", flat: pay.flat?.toString() ?? "", bonus: pay.bonus?.toString() ?? "", basis: pay.basis, notes: pay.notes ?? "", confirmed: pay.confirmed });
-  const history = trpc.apartments.locator.history.useQuery({ handle: apartment.handle }, { staleTime: 10_000 });
-  const save = trpc.apartments.locator.setCommission.useMutation({ onSuccess: () => { toast.success("Pay saved"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "That didn't save.") });
+  const history = api.history.useQuery({ handle: apartment.handle }, { staleTime: 10_000 });
+  const save = api.setCommission.useMutation({ onSuccess: () => { toast.success("Pay saved"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "That didn't save.") });
   const number = (value: string) => { const n = Number(value.replace(/[^0-9]/g, "")); return value.trim() && n > 0 ? n : null; };
-  return <Sheet title={`Pay: ${apartment.named.name}`} onClose={onClose}>
+  return <Sheet title={`${subscriber ? "My pay" : "Pay"}: ${apartment.named.name}`} onClose={onClose}>
+    {subscriber
+      ? <p className="mb-3 rounded-xl border border-gold/60 bg-card px-3 py-2 text-sm text-foreground" data-own-pay-note="true">What this community pays you. You type it in, and only you see it. Clear every box and save to take it away.</p>
+      : <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gold/60 bg-card px-3 py-2 text-sm text-foreground">
+        <span className="min-w-0">Did they pay or quote something else?</span>
+        <Button type="button" variant="outline" className="min-h-10 shrink-0" onClick={onReport} data-report-pay-open="true">Report this pay</Button>
+      </div>}
     <form className="space-y-3" onSubmit={(event) => {
       event.preventDefault();
       const percent = number(form.percent);
@@ -154,7 +147,7 @@ function PaySheet({ apartment, onClose, onSaved }: { apartment: LocatorApartment
     {(history.data?.length ?? 0) > 0 && <div className="mt-5">
       <h3 className="text-[11px] uppercase tracking-widest text-muted-foreground">History</h3>
       <ul className="mt-2 divide-y divide-border rounded-xl border border-border text-sm">
-        {history.data!.map((entry, index) => <li key={index} className="flex flex-wrap justify-between gap-x-3 px-3 py-2"><span className="font-medium text-foreground">{commissionLabel(entry)}</span><span className="text-muted-foreground">{shortDate(entry.at)} · {entry.setByName ?? "Unknown"}{entry.via !== "edit" ? ` · ${entry.via}` : ""}</span></li>)}
+        {history.data!.map((entry, index) => <li key={index} className="flex flex-wrap justify-between gap-x-3 px-3 py-2"><span className="font-medium text-foreground">{commissionLabel(entry)}</span><span className="text-muted-foreground">{shortDate(entry.at)} · {entry.setByName ?? "Unknown"}{entry.via === "report" ? ` · reported${entry.asOf ? `, as of ${dayLabel(entry.asOf, false)}` : ""}${entry.applied ? "" : " (kept here only: newer pay was on file)"}` : entry.via !== "edit" ? ` · ${entry.via}` : ""}</span>{entry.via === "report" && entry.notes ? <span className="w-full text-xs text-muted-foreground">{entry.notes}</span> : null}</li>)}
       </ul>
     </div>}
   </Sheet>;
@@ -173,9 +166,10 @@ function fromApartment(apartment: LocatorApartment): CommunityForm {
  * current special. It runs in the background and this asks how it went every few seconds. Pay and contacts are never touched.
  */
 function WebsiteRefresh({ handle, savedWebsite, onDone }: { handle: string; savedWebsite: string; onDone: () => void }) {
+  const { api } = useOffice();
   const [asked, setAsked] = useState(false);
-  const status = trpc.apartments.locator.refreshStatus.useQuery({ handle }, { refetchInterval: (query) => (asked && (query.state.data?.running ?? true) ? 3000 : false), staleTime: 0 });
-  const start = trpc.apartments.locator.refreshFromWebsite.useMutation({ onSuccess: () => { setAsked(true); void status.refetch(); }, onError: (error) => toast.error(error.message) });
+  const status = api.refreshStatus.useQuery({ handle }, { refetchInterval: (query) => (asked && (query.state.data?.running ?? true) ? 3000 : false), staleTime: 0 });
+  const start = api.refreshFromWebsite.useMutation({ onSuccess: () => { setAsked(true); void status.refetch(); }, onError: (error) => toast.error(error.message) });
   const running = start.isPending || (asked && (status.data?.running ?? true));
   const result = asked && !running ? status.data?.result ?? null : null;
   const finished = Boolean(result?.ok);
@@ -195,8 +189,9 @@ function WebsiteRefresh({ handle, savedWebsite, onDone }: { handle: string; save
 }
 
 function CommunitySheet({ initial, onClose, onSaved }: { initial: CommunityForm; onClose: () => void; onSaved: () => void }) {
+  const { api } = useOffice();
   const [form, setForm] = useState(initial);
-  const save = trpc.apartments.locator.saveCommunity.useMutation({ onSuccess: () => { toast.success("Saved"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "Check the address, city and website, then try again.") });
+  const save = api.saveCommunity.useMutation({ onSuccess: () => { toast.success("Saved"); onSaved(); onClose(); }, onError: (error) => toast.error(error.message || "Check the address, city and website, then try again.") });
   const text = (key: keyof CommunityForm, label: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => <div><Label htmlFor={`community-${key}`}>{label}</Label><Input id={`community-${key}`} value={form[key] as string} onChange={(event) => setForm({ ...form, [key]: event.target.value })} className="mt-1 min-h-12 text-base" {...props} /></div>;
   const flag = (key: "acceptsBrokenLease" | "acceptsEviction" | "acceptsLowCredit" | "incomeRestricted" | "acceptsFelony" | "acceptsMisdemeanor" | "acceptsForeclosure" | "acceptsBankruptcy", label: string) => <label className="flex min-h-11 items-center gap-2 text-sm text-foreground"><input type="checkbox" checked={form[key]} onChange={(event) => setForm({ ...form, [key]: event.target.checked })} className="h-5 w-5 accent-[var(--gold)]" />{label}</label>;
   const orNull = (value: string) => value.trim() || null;
@@ -233,10 +228,11 @@ function CommunitySheet({ initial, onClose, onSaved }: { initial: CommunityForm;
 }
 
 function SendListSheet({ picks, firstName, onClose, onSent }: { picks: LocatorApartment[]; firstName: string; onClose: () => void; onSent: () => void }) {
+  const { api } = useOffice();
   const [client, setClient] = useState<PickedClient>({ id: null, name: "", email: "", phone: "" });
   const [note, setNote] = useState("");
   const { copied, copy } = useCopy();
-  const create = trpc.apartments.locator.createList.useMutation({ onSuccess: () => onSent(), onError: (error) => toast.error(error.message || "That didn't send.") });
+  const create = api.createList.useMutation({ onSuccess: () => onSent(), onError: (error) => toast.error(error.message || "That didn't send.") });
   const made = create.data;
   if (made) {
     const url = absolute(made.path);
@@ -262,12 +258,12 @@ function SendListSheet({ picks, firstName, onClose, onSent }: { picks: LocatorAp
 }
 
 function Lists() {
-  const lists = trpc.apartments.locator.lists.useQuery(undefined, { staleTime: 15_000 });
-  const utils = trpc.useUtils();
-  const revoke = trpc.apartments.locator.revokeList.useMutation({ onSuccess: () => { toast.success("Link turned off"); void utils.apartments.locator.lists.invalidate(); } });
+  const { api, officeUtils } = useOffice();
+  const lists = api.lists.useQuery(undefined, { staleTime: 15_000 });
+  const revoke = api.revokeList.useMutation({ onSuccess: () => { toast.success("Link turned off"); void officeUtils.lists.invalidate(); } });
   const { copied, copy } = useCopy();
   if (lists.isLoading) return <p className="mt-6 text-sm text-muted-foreground">Loading lists…</p>;
-  if (!lists.data?.length) return <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-lists-empty="true">No lists yet. On Communities, tap Pick on a few places, then Send to client.</p>;
+  if (!lists.data?.length) return <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-lists-empty="true">No lists yet. On Communities, tick a few places, then Send to a client.</p>;
   return <ul className="mt-4 space-y-3" data-lists="true">{lists.data.map((list) => {
     const url = absolute(list.path);
     return <li key={list.id} className={`rounded-2xl border border-border bg-card p-4 ${list.revoked ? "opacity-60" : ""}`}>
@@ -285,9 +281,10 @@ function Lists() {
 }
 
 function Leads() {
-  const leads = trpc.apartments.locator.inquiries.useQuery(undefined, { staleTime: 15_000 });
+  const { api, subscriber } = useOffice();
+  const leads = api.inquiries.useQuery(undefined, { staleTime: 15_000 });
   if (leads.isLoading) return <p className="mt-6 text-sm text-muted-foreground">Loading leads…</p>;
-  if (!leads.data?.length) return <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-leads-empty="true">No inquiries yet. Put your link on your socials and they land here and in Follow Up Boss under your name.</p>;
+  if (!leads.data?.length) return <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-leads-empty="true">{subscriber ? "No leads yet. Send a client a list, or share a form link from the Forms tab. Whoever writes in lands here, and in your own Follow Up Boss when it is connected." : "No inquiries yet. Put your link on your socials and they land here and in Follow Up Boss under your name."}</p>;
   return <ul className="mt-4 space-y-3" data-leads="true">{leads.data.map((lead) => <li key={lead.id} className="rounded-2xl border border-border bg-card p-4">
     <div className="flex items-start justify-between gap-3"><h3 className="font-serif text-lg font-semibold text-foreground">{lead.name}</h3><span className="shrink-0 text-xs text-muted-foreground">{shortDate(lead.at)}</span></div>
     {lead.community && <p className="text-sm text-foreground">Asked about {lead.community.name}</p>}
@@ -300,16 +297,17 @@ function Leads() {
     <div className="mt-3 flex flex-wrap items-center gap-2">
       {lead.phoneE164 && <a href={`tel:${lead.phoneE164}`} className="inline-flex min-h-11 items-center rounded-xl bg-gold px-4 text-sm font-semibold text-primary-foreground">Call</a>}
       {lead.phoneE164 && <a href={`sms:${lead.phoneE164}`} className="inline-flex min-h-11 items-center rounded-xl border border-border px-4 text-sm font-medium text-foreground">Text</a>}
-      <span className="text-xs text-muted-foreground">{lead.inFollowUpBoss ? "In Follow Up Boss" : "Not in Follow Up Boss yet"}</span>
+      <span className="text-xs text-muted-foreground">{subscriber ? (lead.inFollowUpBoss ? "In your Follow Up Boss" : "Only here: not in your Follow Up Boss") : lead.inFollowUpBoss ? "In Follow Up Boss" : "Not in Follow Up Boss yet"}</span>
     </div>
   </li>)}</ul>;
 }
 
 function LoadPay({ onLoaded }: { onLoaded: () => void }) {
+  const { api } = useOffice();
   const [text, setText] = useState("");
   const [market, setMarket] = useState<ApartmentMarket | "">("");
-  const preview = trpc.apartments.locator.bulkPreview.useMutation({ onError: (error) => toast.error(error.message) });
-  const commit = trpc.apartments.locator.bulkCommit.useMutation({ onSuccess: (result) => { toast.success(`${result.payChanged} pay set, ${result.created} new, ${result.updated} updated`); setText(""); preview.reset(); onLoaded(); }, onError: (error) => toast.error(error.message) });
+  const preview = api.bulkPreview.useMutation({ onError: (error) => toast.error(error.message) });
+  const commit = api.bulkCommit.useMutation({ onSuccess: (result) => { toast.success(`${result.payChanged} pay set, ${result.created} new, ${result.updated} updated`); setText(""); preview.reset(); onLoaded(); }, onError: (error) => toast.error(error.message) });
   const data = preview.data;
   return <div className="mt-4" data-load-pay="true">
     <p className="text-sm text-muted-foreground">Paste rows from a sheet, header row included. It reads columns named Community, City, Commission, Flat fee, Bonus, Notes, Contact name, Contact phone / email, Address, ZIP, Website. Nothing changes until you tap Load.</p>
@@ -330,46 +328,55 @@ function LoadPay({ onLoaded }: { onLoaded: () => void }) {
   </div>;
 }
 
-export default function ApartmentsTeam() {
-  const me = trpc.apartments.locator.me.useQuery(undefined, { retry: false, staleTime: 60_000 });
+/** The office screens, for the team (the default) or for an outside agent on the subscription (inside an OfficeProvider that says so). */
+export function OfficeScreens() {
+  const { api, officeUtils, subscriber } = useOffice();
+  const me = api.me.useQuery(undefined, { retry: false, staleTime: 60_000 });
   const [tab, setTab] = useState<Tab>("Communities");
-  const [include, setInclude] = useState<"paying" | "all">("paying");
+  // A new subscriber has typed in no pay yet, so they open on every community rather than an empty list.
+  const [include, setInclude] = useState<"paying" | "all">(subscriber ? "all" : "paying");
   const [filters, setFilters] = useState<ApartmentFilters>({});
   const [search, setSearch] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
   const [payFor, setPayFor] = useState<string | null>(null);
+  const [reporting, setReporting] = useState<ReportPayStart | null>(null);
   const [editing, setEditing] = useState<CommunityForm | null>(null);
   const [sending, setSending] = useState(false);
   const [toolStart, setToolStart] = useState<LeasingStart | null>(null);
-  const [view, setView] = useState<"cards" | "table">("cards");
+  /* The grid is the home screen on a wide screen (Dec 23, 2026, Peter: "how the spreadsheet looks"); a phone always gets the cards. */
+  const [view, setView] = useState<"cards" | "table">("table");
+  const [sort, setSort] = useState<GridSort>(GRID_DEFAULT_SORT);
+  const [everyone, setEveryone] = useState(false);
   const [toolsOpened, setToolsOpened] = useState(false);
-  const [shown, setShown] = useState(30);
-  const catalog = trpc.apartments.locator.catalog.useQuery({ include, sort: "pay" }, { enabled: me.isSuccess, staleTime: 30_000 });
-  const utils = trpc.useUtils();
+  const [shown, setShown] = useState(PAGE);
+  const catalog = api.catalog.useQuery({ include, sort: "pay" }, { enabled: me.isSuccess, staleTime: 30_000 });
   const { copied, copy } = useCopy();
-  const refresh = () => { void utils.apartments.locator.catalog.invalidate(); };
+  const refresh = () => { void officeUtils.catalog.invalidate(); };
 
   const all = (catalog.data?.apartments ?? []) as LocatorApartment[];
   const matches = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return all.filter((apartment) => matchesFilters(apartment, filters) && (!term || `${apartment.named.name} ${apartment.named.address} ${apartment.city} ${apartment.areaLabel ?? ""}`.toLowerCase().includes(term)));
-  }, [all, filters, search]);
+    return sortGrid(all.filter((apartment) => matchesFilters(apartment, filters) && (!term || `${apartment.named.name} ${apartment.named.address} ${apartment.city} ${apartment.areaLabel ?? ""} ${apartment.named.managementCompany ?? ""}`.toLowerCase().includes(term))), sort);
+  }, [all, filters, search, sort]);
 
   if (me.isLoading) return <main className="deals-light min-h-screen bg-background p-6 text-sm text-muted-foreground">Loading…</main>;
+  if ((me.isError || !me.data) && subscriber) return <SignIn subscriber closed={me.error?.data?.code === "FORBIDDEN"} message={me.error?.data?.code === "FORBIDDEN" ? me.error.message : "Sign in to open your office: your clients, your lists and your leads."} />;
   if (me.isError || !me.data) return <SignIn message={me.error?.data?.code === "FORBIDDEN" ? me.error.message : "Sign in with the mobile number on the team list to see what communities pay, send lists and get your own link."} />;
 
   const linkUrl = me.data.linkPath ? absolute(me.data.linkPath) : null;
-  const togglePick = (handle: string) => setPicked((current) => current.includes(handle) ? current.filter((item) => item !== handle) : current.length >= 30 ? (toast.error("A list holds 30 at most."), current) : [...current, handle]);
+  const togglePick = (handle: string) => setPicked((current) => current.includes(handle) ? current.filter((item) => item !== handle) : current.length >= LIST_MAX_PICKS ? (toast.error(`A list holds ${LIST_MAX_PICKS} at most.`), current) : [...current, handle]);
   const openGuestCard = (handle: string) => { setToolStart({ kind: "guest_card", handle }); setToolsOpened(true); setTab("Tools"); };
   const embedCode = me.data.linkPath ? embedSnippet(window.location.origin, me.data.linkPath.split("/").pop() ?? "") : null;
+  const shownHandles = matches.slice(0, shown).map((apartment) => apartment.handle);
+  const pickAll = () => { const result = pickAllShown(picked, shownHandles); setPicked(result.picks); if (result.leftOut > 0) toast.error(`A list holds ${LIST_MAX_PICKS} at most. ${result.leftOut} not added.`); };
   const pickedApartments = picked.map((handle) => all.find((apartment) => apartment.handle === handle)).filter((apartment): apartment is LocatorApartment => Boolean(apartment));
   const payApartment = all.find((apartment) => apartment.handle === payFor) ?? null;
 
   return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background pb-28" data-apartments-team="true">
     <header className="border-b border-border/70 bg-background/95 px-4 sm:px-6">
       <div className="mx-auto flex min-h-16 max-w-[1600px] flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2">
-        <Link href="/apartments" className="font-serif text-xl font-semibold leading-none text-foreground sm:text-2xl">Apartments <span className="text-gold">· Locator</span></Link>
-        {linkUrl
+        <Link href={subscriber ? "/apartments/office" : "/apartments/team"} className="leading-none" data-office-name="true"><span className="block font-serif text-xl font-semibold text-foreground sm:text-2xl">Lifestyle Design <span className="text-gold">Locators</span></span><span className="mt-1 block text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">Agent office</span></Link>
+        {subscriber ? <a href="/apartments/agents" className="inline-flex min-h-11 items-center rounded-full border border-gold/70 bg-card px-4 text-sm font-medium text-foreground" data-office-account="true">My account</a> : linkUrl
           ? <button type="button" onClick={() => copy(linkUrl)} className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-full border border-gold/70 bg-card px-4 text-sm font-medium text-foreground" data-locator-link="true"><Copy className="h-4 w-4 shrink-0 text-gold" /><span className="truncate">{copied === linkUrl ? "Copied" : `Your link: ${linkUrl.replace(/^https?:\/\//, "")}`}</span></button>
           : <span className="text-xs text-muted-foreground">Your link shows here once your name is on the team list.</span>}
         {embedCode && <button type="button" onClick={() => copy(embedCode)} className="inline-flex min-h-11 items-center gap-2 rounded-full border border-border bg-card px-4 text-sm text-foreground" data-embed-code="true"><Copy className="h-4 w-4 shrink-0 text-gold" />{copied === embedCode ? "Copied" : "Copy search for my website"}</button>}
@@ -377,46 +384,53 @@ export default function ApartmentsTeam() {
     </header>
 
     <section className="mx-auto max-w-[1600px] px-4 pt-5 sm:px-6">
-      <p className="text-sm text-muted-foreground">Hi {me.data.firstName}. {me.data.teamLead ? "Team lead: you see everyone's lists and leads." : "Put your link on your socials. Whoever inquires through it is your lead."}</p>
+      {subscriber
+        ? <p className="text-sm text-muted-foreground" data-office-hello="subscriber">Hi {me.data.firstName}. This is your office: your clients, your lists and your leads. Nobody else sees them.</p>
+        : <p className="text-sm text-muted-foreground">Hi {me.data.firstName}. {me.data.teamLead ? "Team lead: you see everyone's lists and leads." : "Put your link on your socials. Whoever inquires through it is your lead."} <Link href="/apartments" className="text-gold underline">What renters see</Link></p>}
       <div className="mt-4 flex gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1" role="tablist">
-        {TABS.map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => { setTab(name); if (name === "Tools") setToolsOpened(true); }} className={`min-h-11 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium ${tab === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name}</button>)}
+        {TABS.filter((name) => (subscriber ? SUBSCRIBER_TABS.includes(name) : name === "Books" ? me.data.books : name === "Robot" ? me.data.robot : true)).map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => { setTab(name); if (name === "Tools") setToolsOpened(true); }} className={`min-h-11 shrink-0 flex-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium ${tab === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name}</button>)}
       </div>
 
       {tab === "Communities" && <>
+        <OfficeDashboard teamLead={me.data.teamLead} everyone={everyone} onEveryone={setEveryone} onOpen={setTab} paying={catalog.data && include === "paying" ? all.length : null} />
         <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Input aria-label="Search by name or street" placeholder="Search name or street" value={search} onChange={(event) => { setSearch(event.target.value); setShown(30); }} className="col-span-2 min-h-12 text-base" />
+          <Input aria-label="Search by name or street" placeholder="Search name, street or management" value={search} onChange={(event) => { setSearch(event.target.value); setShown(PAGE); }} className="col-span-2 min-h-12 text-base" />
           <select aria-label="Market" className={selectClass} value={filters.market ?? ""} onChange={(event) => setFilters({ ...filters, market: (event.target.value || null) as ApartmentMarket | null })}><option value="">All areas</option>{APARTMENT_MARKETS.map((market) => <option key={market} value={market}>{APARTMENT_MARKET_LABELS[market]}</option>)}</select>
-          <select aria-label="Which communities" className={selectClass} value={include} onChange={(event) => setInclude(event.target.value as "paying" | "all")}><option value="paying">Pay on file</option><option value="all">All, with drafts</option></select>
+          <select aria-label="Which communities" className={selectClass} value={include} onChange={(event) => setInclude(event.target.value as "paying" | "all")}><option value="paying">{subscriber ? "My pay on file" : "Pay on file"}</option><option value="all">{subscriber ? "All communities" : "All, with drafts"}</option></select>
         </div>
         <div className="mt-3 flex flex-wrap gap-2">{(Object.entries(APARTMENTS_COPY.needs) as [SecondChanceKey, string][]).map(([key, label]) => <button key={key} type="button" aria-pressed={Boolean(filters[key])} onClick={() => setFilters({ ...filters, [key]: !filters[key] })} className={`min-h-10 rounded-full border px-3 text-sm ${filters[key] ? "border-gold bg-gold text-primary-foreground" : "border-gold/60 bg-card text-foreground"}`}>{label}</button>)}</div>
         <div className="mt-4 flex items-center justify-between gap-3">
-          <p className="text-sm font-medium text-foreground" data-locator-count="true">{catalog.isLoading ? "Loading…" : `${matches.length.toLocaleString("en-US")} communities, best pay first`}{catalog.data && include === "paying" && catalog.data.withoutPay > 0 ? ` · ${catalog.data.withoutPay.toLocaleString("en-US")} more with no pay on file` : ""}</p>
+          <p className="text-sm font-medium text-foreground" data-locator-count="true">{catalog.isLoading ? "Loading…" : `${matches.length.toLocaleString("en-US")} communities${sort.key === "pay" ? ", best pay first" : ""}`}{catalog.data && include === "paying" && catalog.data.withoutPay > 0 ? ` · ${catalog.data.withoutPay.toLocaleString("en-US")} more with no pay on file` : ""}</p>
           <div className="flex shrink-0 items-center gap-2">
-            <div className="hidden rounded-xl border border-border bg-card p-1 lg:flex" role="group" aria-label="View">{(["cards", "table"] as const).map((name) => <button key={name} type="button" aria-pressed={view === name} onClick={() => setView(name)} className={`min-h-9 rounded-lg px-3 text-sm font-medium capitalize ${view === name ? "bg-gold text-primary-foreground" : "text-foreground"}`} data-view={name}>{name}</button>)}</div>
-            <Button type="button" variant="outline" className="min-h-11" onClick={() => setEditing(blankCommunity)}><Plus className="mr-1 h-4 w-4" />Add</Button>
+            <div className="hidden rounded-xl border border-border bg-card p-1 lg:flex" role="group" aria-label="View">{(["table", "cards"] as const).map((name) => <button key={name} type="button" aria-pressed={view === name} onClick={() => setView(name)} className={`min-h-9 rounded-lg px-3 text-sm font-medium ${view === name ? "bg-gold text-primary-foreground" : "text-foreground"}`} data-view={name}>{name === "table" ? "Grid" : "Cards"}</button>)}</div>
+            {!subscriber && <Button type="button" variant="outline" className="min-h-11" onClick={() => setEditing(blankCommunity)}><Plus className="mr-1 h-4 w-4" />Add</Button>}
           </div>
         </div>
-        {!catalog.isLoading && matches.length === 0 && <p className="mt-4 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-locator-empty="true">{all.length === 0 && include === "paying" ? "No pay on file yet. Load it on the Load pay tab, or switch to All to see the drafts." : "Nothing matches. Clear a filter or the search."}</p>}
-        {view === "table" && <div className="hidden lg:block"><CommunityTable apartments={matches.slice(0, shown)} picked={picked} onPick={togglePick} onEditPay={setPayFor} onGuestCard={openGuestCard} /></div>}
+        {!catalog.isLoading && matches.length === 0 && <p className="mt-4 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-locator-empty="true">{all.length === 0 && include === "paying" ? (subscriber ? "You have not typed in any pay yet. Switch to All communities, find one and tap Pay to add what it pays you." : "No pay on file yet. Load it on the Load pay tab, or switch to All to see the drafts.") : "Nothing matches. Clear a filter or the search."}</p>}
+        {view === "table" && matches.length > 0 && <div className="hidden lg:block"><OfficeGrid apartments={matches.slice(0, shown)} picked={picked} sort={sort} onSort={setSort} onPick={togglePick} onPickAll={pickAll} onClearShown={() => setPicked((current) => current.filter((handle) => !shownHandles.includes(handle)))} onEditPay={setPayFor} onEdit={(handle) => { const found = all.find((apartment) => apartment.handle === handle); if (found) setEditing(fromApartment(found)); }} onGuestCard={openGuestCard} /></div>}
         <div className={`mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3 ${view === "table" ? "lg:hidden" : ""}`}>{matches.slice(0, shown).map((apartment) => <CommunityCard key={apartment.handle} apartment={apartment} picked={picked.includes(apartment.handle)} onPick={() => togglePick(apartment.handle)} onEditPay={() => setPayFor(apartment.handle)} onEdit={() => setEditing(fromApartment(apartment))} onGuestCard={() => openGuestCard(apartment.handle)} />)}</div>
-        {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8" onClick={() => setShown((current) => current + 30)}>Show more ({(matches.length - shown).toLocaleString("en-US")} left)</Button></div>}
+        {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8" onClick={() => setShown((current) => current + PAGE)}>Show more ({(matches.length - shown).toLocaleString("en-US")} left)</Button></div>}
       </>}
       {toolsOpened && <div hidden={tab !== "Tools"}><LeasingTools me={{ name: me.data.name, email: me.data.email, phoneE164: me.data.phoneE164 }} communities={all} start={toolStart} onStarted={() => setToolStart(null)} /></div>}
+      {tab === "Leases" && <Leases communities={all} broker={me.data.broker} onTool={(start) => { setToolStart(start); setToolsOpened(true); setTab("Tools"); }} onReportPay={setReporting} />}
+      {tab === "Books" && me.data.books && <Books />}
       {tab === "Lists" && <Lists />}
       {tab === "Leads" && <Leads />}
       {tab === "Forms" && <LeadForms />}
-      {tab === "Load pay" && <LoadPay onLoaded={refresh} />}
+      {tab === "Load pay" && !subscriber && <LoadPay onLoaded={refresh} />}
+      {tab === "Robot" && !subscriber && me.data.robot && <Robot />}
     </section>
 
-    {picked.length > 0 && tab === "Communities" && <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-background/95 px-4 py-3 backdrop-blur" data-pick-bar="true">
-      <div className="mx-auto flex max-w-[1600px] items-center gap-3">
-        <button type="button" className="min-h-11 text-sm text-muted-foreground underline" onClick={() => setPicked([])}>Clear</button>
-        <Button type="button" className="min-h-12 flex-1 bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={() => setSending(true)}>Send {picked.length} to a client</Button>
-      </div>
-    </div>}
+    {picked.length > 0 && tab === "Communities" && <PickTray picks={pickedApartments} onRemove={togglePick} onClear={() => setPicked([])} onSend={() => setSending(true)} />}
 
-    {payApartment && <PaySheet apartment={payApartment} onClose={() => setPayFor(null)} onSaved={refresh} />}
-    {editing && <CommunitySheet initial={editing} onClose={() => setEditing(null)} onSaved={refresh} />}
-    {sending && <SendListSheet picks={pickedApartments} firstName={me.data.firstName} onClose={() => { setSending(false); }} onSent={() => { setPicked([]); void utils.apartments.locator.lists.invalidate(); }} />}
+    {payApartment && <PaySheet apartment={payApartment} onClose={() => setPayFor(null)} onSaved={refresh} onReport={() => { setReporting({ handle: payApartment.handle, name: payApartment.named.name, apartment: payApartment }); setPayFor(null); }} />}
+    {reporting && !subscriber && <ReportPaySheet start={reporting} onClose={() => setReporting(null)} onSaved={() => { refresh(); void officeUtils.history.invalidate(); }} />}
+    {editing && !subscriber && <CommunitySheet initial={editing} onClose={() => setEditing(null)} onSaved={refresh} />}
+    {sending && <SendListSheet picks={pickedApartments} firstName={me.data.firstName} onClose={() => { setSending(false); }} onSent={() => { setPicked([]); void officeUtils.lists.invalidate(); }} />}
   </main>;
+}
+
+/** /apartments/team: the team's office. */
+export default function ApartmentsTeam() {
+  return <OfficeScreens />;
 }

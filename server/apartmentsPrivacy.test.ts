@@ -18,6 +18,7 @@ import {
   toLocatorApartment,
   toPublicApartment,
 } from "../shared/apartments";
+import { seesTeamPay, subscriberCommission, teamPayOn, toSubscriberApartment, type OwnPay } from "./apartmentsSubscriberOffice";
 
 /** Every private value is a string that could not appear by coincidence, so a leak is found by searching the JSON. */
 const SECRET = {
@@ -88,6 +89,7 @@ function fullRow(overrides: Partial<ApartmentCommunity> = {}): ApartmentCommunit
     paysLocators: "yes",
     commissionConfirmedOn: "2026-12-21",
     sourceKey: "w494999487",
+    sheetPaySeen: "yes|137|151||263|2026-12-21|",
     source: "bulk",
     sourceUrl: SECRET.sourceUrl,
     lastSyncAt: new Date("2026-12-21T09:00:00Z"),
@@ -99,6 +101,16 @@ function fullRow(overrides: Partial<ApartmentCommunity> = {}): ApartmentCommunit
 }
 
 describe("apartment columns are all classified", () => {
+  it("never hands anyone what the commission sheet last said (it holds the pay)", () => {
+    const row = fullRow({ commissionPercent: 137, commissionEscortPercent: 151, commissionBonus: 263 });
+    for (const out of [toPublicApartment(row, "hidden"), toPublicApartment(row, "named"), toLocatorApartment(row)]) {
+      const json = JSON.stringify(out);
+      expect(json).not.toContain("sheetPaySeen");
+      expect(json).not.toContain("yes|137");
+    }
+    expect(APARTMENT_INTERNAL_COLUMNS).toContain("sheetPaySeen");
+  });
+
   it("puts every column of apartment_communities in exactly one list", () => {
     const columns = Object.keys(getTableColumns(apartmentCommunities)).sort();
     const classified = [...APARTMENT_PUBLIC_COLUMNS, ...APARTMENT_REVEAL_COLUMNS, ...APARTMENT_LOCATOR_ONLY_COLUMNS, ...APARTMENT_INTERNAL_COLUMNS];
@@ -317,5 +329,106 @@ describe("what the list says about a community's floor plans", () => {
     expect(matchesFilters(toPublicApartment(fullRow({ commissionPercent: 50 }), "hidden"), { perk: true })).toBe(false);
     expect(matchesFilters(toPublicApartment(fullRow({ specials: null }), "hidden"), { special: true })).toBe(false);
     expect(matchesFilters(toPublicApartment(fullRow({ commissionPercent: 50, specials: null }), "hidden"), {})).toBe(true);
+  });
+});
+
+describe("the order renters see by default", () => {
+  it("leads with the free movers offer, then photos, then a rent, then the name, and never needs pay to do it", async () => {
+    const { renterOrder } = await import("../shared/apartments");
+    const card = (title: string, moveInPerk: boolean, photos: number, rentMin: number | null) => ({ title, moveInPerk, photos: Array.from({ length: photos }, (_, index) => ({ url: `https://example.com/${index}.jpg` })) as never[], rentMin, rentByBeds: [] as Array<{ beds: number; from: number }> });
+    const ordered = renterOrder([card("Zed Plain", false, 0, null), card("Birch Photos", false, 3, 900), card("Oak Offer bare", true, 0, null), card("Elm Offer full", true, 3, 1100), card("Ash Offer photos", true, 2, null), card("Alder Rent", false, 0, 800)]);
+    expect(ordered.map((apartment) => apartment.title)).toEqual(["Elm Offer full", "Ash Offer photos", "Oak Offer bare", "Birch Photos", "Alder Rent", "Zed Plain"]);
+    expect(Object.keys(ordered[0]).some((key) => /commission|bonus|percent|flat|pay/i.test(key))).toBe(false);
+  });
+});
+
+/* An outside agent on the subscription (Dec 24, 2026). The pay the team gathered goes only to an outside agent with a verified active license and an open office, and only while the owner's switch is on (on by default since Dec 24). */
+describe("what a subscriber receives", () => {
+  /** fullRow's pay: 137 send, 151 escort, 263 bonus, paid on net effective, confirmed Dec 21, set by ZZSETTER. */
+  const TEAM_PAY = ["137", "151", "263", "net_effective", "2026-12-21", SECRET.commissionNotes, SECRET.commissionSetByName, "4417"];
+  const own: OwnPay = { communityId: 9173, commissionPercent: 88, commissionEscortPercent: null, commissionFlat: null, commissionBonus: 75, commissionBasis: "market_rent", commissionNotes: "MYNOTE send the card first", confirmedOn: "2026-12-24", updatedAt: new Date("2026-12-24T20:00:00Z") };
+
+  it("switch off: none of the team's pay, whatever else is on the row", () => {
+    const apartment = toSubscriberApartment(fullRow(), {}, { own: null, teamPay: false });
+    const json = JSON.stringify(apartment);
+    for (const value of TEAM_PAY) expect(json).not.toContain(value);
+    expect(apartment.payFrom).toBeNull();
+    expect(apartment.commission).toMatchObject({ percent: null, escortPercent: null, flat: null, bonus: null, notes: null, paysLocators: null, confirmedOn: null, setByName: null, confirmed: false, freeMovers: false });
+    // The community itself, its details and its leasing contact are theirs to use.
+    expect(apartment.named.name).toBe(SECRET.name);
+    expect(apartment.specials).toBe("6 weeks free");
+    expect(apartment.leasingContact.email).toBe(SECRET.leasingContactEmail);
+  });
+
+  it("switch off: their own pay shows, and still nothing of the team's", () => {
+    const apartment = toSubscriberApartment(fullRow(), {}, { own, teamPay: false });
+    const json = JSON.stringify(apartment);
+    for (const value of TEAM_PAY) expect(json).not.toContain(value);
+    expect(apartment.payFrom).toBe("mine");
+    expect(apartment.commission).toMatchObject({ percent: 88, bonus: 75, basis: "market_rent", notes: "MYNOTE send the card first", confirmedOn: "2026-12-24", setByName: "You" });
+  });
+
+  it("switch on: the team's numbers show, never who on the team set them", () => {
+    const apartment = toSubscriberApartment(fullRow(), {}, { own: null, teamPay: true });
+    expect(apartment.payFrom).toBe("team");
+    expect(apartment.commission).toMatchObject({ percent: 137, escortPercent: 151, bonus: 263, basis: "net_effective", paysLocators: "yes", confirmedOn: "2026-12-21", setByName: null });
+    expect(JSON.stringify(apartment)).not.toContain(SECRET.commissionSetByName);
+    expect(JSON.stringify(apartment)).not.toContain("4417");
+  });
+
+  it("switch on: pay they typed in themselves comes first", () => {
+    expect(subscriberCommission(fullRow(), own, true)).toMatchObject({ payFrom: "mine", commission: { percent: 88, escortPercent: null, bonus: 75 } });
+  });
+
+  it("never carries the brokerage's free movers offer, the source page or a team id, either way", () => {
+    for (const teamPay of [false, true]) {
+      const apartment = toSubscriberApartment(fullRow(), {}, { own: null, teamPay });
+      expect(apartment.moveInPerk).toBe(false);
+      expect(apartment.commission.freeMovers).toBe(false);
+      expect(apartment.sourceUrl).toBeNull();
+      expect(JSON.stringify(apartment)).not.toContain(SECRET.sourceUrl);
+      expect(Object.keys(apartment)).not.toContain("commissionSetByTeamId");
+    }
+  });
+
+  /* Peter, Dec 24 2026: the team's numbers go to our own agents, and to an outside agent with a verified active license whose office is open (the 7-day trial included). Nobody else, ever. */
+  it("who gets the team's pay: every subscription status against every license state", () => {
+    const soon = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+    const past = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const longPast = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const offices = [
+      { name: "never subscribed", open: false, row: { status: "none" as const, periodEndsAt: null, pastDueSince: null } },
+      { name: "in the free trial", open: true, row: { status: "trialing" as const, periodEndsAt: soon, pastDueSince: null } },
+      { name: "trial ran out", open: false, row: { status: "trialing" as const, periodEndsAt: past, pastDueSince: null } },
+      { name: "paid", open: true, row: { status: "active" as const, periodEndsAt: soon, pastDueSince: null } },
+      { name: "payment failed, in the grace days", open: true, row: { status: "past_due" as const, periodEndsAt: past, pastDueSince: past } },
+      { name: "payment failed, grace over", open: false, row: { status: "past_due" as const, periodEndsAt: longPast, pastDueSince: longPast } },
+      { name: "canceled, still paid through", open: true, row: { status: "canceled" as const, periodEndsAt: soon, pastDueSince: null } },
+      { name: "canceled and ended", open: false, row: { status: "canceled" as const, periodEndsAt: past, pastDueSince: null } },
+    ];
+    const licenses = [["unchecked", false], ["active", true], ["review", false], ["approved", true], ["declined", false], ["inactive", false]] as const;
+    let shown = 0;
+    for (const office of offices) for (const [licenseState, verified] of licenses) for (const switchOn of [true, false]) {
+      const sees = seesTeamPay({ ...office.row, licenseState }, switchOn);
+      expect(sees, `${office.name} / license ${licenseState} / switch ${switchOn ? "on" : "off"}`).toBe(office.open && verified && switchOn);
+      const apartment = toSubscriberApartment(fullRow(), {}, { own: null, teamPay: sees });
+      if (sees) { shown += 1; expect(apartment.payFrom).toBe("team"); }
+      else for (const value of TEAM_PAY) expect(JSON.stringify(apartment)).not.toContain(value);
+    }
+    // 4 open offices x 2 verified license states, switch on. Everything else got nothing.
+    expect(shown).toBe(8);
+  });
+
+  it("the switch is on unless Peter turned it off, and a missing license state is never a yes", () => {
+    expect([teamPayOn(undefined), teamPayOn(null), teamPayOn("on"), teamPayOn("off")]).toEqual([true, true, true, false]);
+    const open = { status: "active" as const, periodEndsAt: new Date(Date.now() + 86_400_000), pastDueSince: null };
+    expect(seesTeamPay({ ...open, licenseState: undefined as never }, true)).toBe(false);
+    expect(seesTeamPay({ ...open, licenseState: null as never }, true)).toBe(false);
+  });
+
+  it("a community with no pay of anyone's has none, switch on or off", () => {
+    const bare = fullRow({ commissionPercent: null, commissionEscortPercent: null, commissionFlat: null, commissionBonus: null, paysLocators: null, commissionNotes: "ZZPAYNOTE only a note" });
+    expect(toSubscriberApartment(bare, {}, { own: null, teamPay: true }).payFrom).toBeNull();
+    expect(JSON.stringify(toSubscriberApartment(bare, {}, { own: null, teamPay: true }))).not.toContain("ZZPAYNOTE");
   });
 });

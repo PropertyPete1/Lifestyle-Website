@@ -4,12 +4,14 @@ vi.mock("./_core/heartbeat", () => ({
   listHeartbeatJobs: vi.fn(),
   createHeartbeatJob: vi.fn(),
   updateHeartbeatJob: vi.fn(),
+  deleteHeartbeatJob: vi.fn(),
 }));
 
-import { createHeartbeatJob, listHeartbeatJobs, updateHeartbeatJob } from "./_core/heartbeat";
+import { createHeartbeatJob, deleteHeartbeatJob, listHeartbeatJobs, updateHeartbeatJob } from "./_core/heartbeat";
 import {
   DEALS_CRON_PATH,
   DEALS_JOB_DEFINITIONS,
+  DEALS_RETIRED_JOB_NAMES,
   dealsJobNeedsReconcile,
   ensureDealsCron,
   ensureStatsSyncCron,
@@ -21,11 +23,13 @@ import {
 const listMock = vi.mocked(listHeartbeatJobs);
 const createMock = vi.mocked(createHeartbeatJob);
 const updateMock = vi.mocked(updateHeartbeatJob);
+const deleteMock = vi.mocked(deleteHeartbeatJob);
 
 afterEach(() => {
   listMock.mockReset();
   createMock.mockReset();
   updateMock.mockReset();
+  deleteMock.mockReset();
 });
 
 describe("ensureStatsSyncCron", () => {
@@ -151,22 +155,33 @@ describe("Builder Deals cron registration", () => {
     expect(dealsJobNeedsReconcile({ cronExpression: " 13 */2 * * * * ", callbackPath: DEALS_CRON_PATH, callbackPayload: '{"job":"photos"}' }, photoJob)).toBe(false);
   });
 
-  it("spreads the photo jobs a quarter minute apart, so a call starts every 15 s and none lands on the catalog's start", () => {
+  it("runs three photo jobs half a minute apart, none on the catalog's start, now the backlog is cleared", () => {
     const photoJobs = DEALS_JOB_DEFINITIONS.filter((job) => job.payload.job === "photos");
     expect(photoJobs.map((job) => [job.name, job.cron])).toEqual([
       ["builder-deals-photo-queue", "13 */2 * * * *"],
       ["builder-deals-photo-queue-b", "43 */2 * * * *"],
       ["builder-deals-photo-queue-c", "43 1-59/2 * * * *"],
-      ["builder-deals-photo-queue-d", "28 */2 * * * *"],
-      ["builder-deals-photo-queue-e", "58 */2 * * * *"],
-      ["builder-deals-photo-queue-f", "28 1-59/2 * * * *"],
-      ["builder-deals-photo-queue-g", "58 1-59/2 * * * *"],
     ]);
     expect(new Set(DEALS_JOB_DEFINITIONS.map((job) => job.name)).size).toBe(DEALS_JOB_DEFINITIONS.length);
     // Second-of-the-2-minute-cycle each call starts at: photo jobs and the catalog call never share a start.
     const startsInCycle = (cron: string) => { const [sec, min] = cron.split(" "); return min === "*/2" ? [Number(sec)] : [60 + Number(sec)]; };
     const starts = [...photoJobs.flatMap((job) => startsInCycle(job.cron)), ...startsInCycle(DEALS_JOB_DEFINITIONS.find((job) => job.payload.job === "catalog")!.cron)].sort((a, b) => a - b);
-    expect(starts).toEqual([13, 28, 43, 58, 73, 88, 103, 118]);
+    expect(starts).toEqual([13, 43, 73, 103]);
+    // A retired name is never also a live definition.
+    expect(DEALS_JOB_DEFINITIONS.filter((job) => DEALS_RETIRED_JOB_NAMES.includes(job.name))).toEqual([]);
+  });
+
+  it("deletes the retired photo jobs an earlier build registered, and keeps going when one delete fails", async () => {
+    const live = DEALS_JOB_DEFINITIONS.map((job, index) => ({ taskUid: `live-${index}`, name: job.name, cronExpression: job.cron, callbackPath: job.path, callbackMethod: "POST", callbackPayload: JSON.stringify(job.payload), description: job.description, isEnable: true, nextExecutionAt: null }));
+    const retired = DEALS_RETIRED_JOB_NAMES.map((name, index) => ({ taskUid: `old-${index}`, name, cronExpression: "28 */2 * * * *", callbackPath: DEALS_CRON_PATH, callbackMethod: "POST", callbackPayload: '{"job":"photos"}', description: "", isEnable: true, nextExecutionAt: null }));
+    listMock.mockResolvedValue({ total: live.length + retired.length, actorUserId: "owner", jobs: [...live, ...retired] } as never);
+    deleteMock.mockRejectedValueOnce(new Error("scheduler busy")).mockResolvedValue(undefined);
+
+    await ensureDealsCron();
+
+    expect(deleteMock.mock.calls.map(([taskUid]) => taskUid)).toEqual(["old-0", "old-1", "old-2", "old-3"]);
+    expect(createMock).not.toHaveBeenCalled();
+    expect(updateMock).not.toHaveBeenCalled();
   });
 
 });

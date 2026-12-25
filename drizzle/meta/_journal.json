@@ -267,6 +267,13 @@
       "when": 1798156797521,
       "tag": "0037_apartment_subscriber_campaign",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "5",
+      "when": 1798157465443,
+      "tag": "0038_apartment_subscriber_iabs",
+      "breakpoints": true
     }
   ]
 }

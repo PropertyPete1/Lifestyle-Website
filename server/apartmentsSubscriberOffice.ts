@@ -5,7 +5,7 @@ import { LEASE_NEXT_STEP, LEASE_STAGE_LABELS, isIsoDay, leaseMissing, leaseStage
 import { LEASING_PAYLOAD_MAX, leasingSummary, parseLeasingPayload, type LeasingKind, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { officeSummary } from "../shared/apartmentsOffice";
 import { licenseVerified } from "../shared/apartmentsLicense";
-import { brokerProfileFromRow, brokerProfileProblems, guestCardBrokerage, subscriptionAccess } from "../shared/apartmentsSubscription";
+import { brokerProfileFromRow, brokerProfileProblems, guestCardBrokerage, subscriptionAccess, tidyNoticeUrl, type RenterNotices } from "../shared/apartmentsSubscription";
 import { normalizeUsPhone } from "../shared/deals";
 import { listPath, newToken, parseHandles, sortByPay } from "./apartmentsService";
 import type { SubscriberRow } from "./apartmentsSubscribers";
@@ -62,6 +62,14 @@ const firstNameOf = (name: string) => name.trim().split(/\s+/)[0] || name;
 /** The agent a renter sees on a subscriber's list or form: their name and their brokerage. Never ours. */
 export function subscriberOwner(sub: SubscriberRow): { name: string; firstName: string; brokerage: string | null } {
   return { name: sub.name, firstName: firstNameOf(sub.name), brokerage: sub.brokerageName?.trim() || null };
+}
+
+/**
+ * The notices on a page a subscriber's client sees: the agent, their brokerage, its license number and their own
+ * IABS link. The page shows these in place of Lifestyle Design Realty's header, menu and notices.
+ */
+export function subscriberNotices(sub: SubscriberRow): RenterNotices {
+  return { agent: sub.name, brokerage: sub.brokerageName?.trim() || null, license: sub.brokerageLicense?.trim() || null, iabsUrl: tidyNoticeUrl(sub.brokerIabsUrl) || null };
 }
 
 /** The consent a renter gives on a subscriber's list or form: to that agent and their brokerage, not to Lifestyle Design Realty. */

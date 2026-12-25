@@ -14,6 +14,7 @@ import {
   finishSubscriberCode,
   presentSubscriber,
   saveBrokerProfile,
+  saveNoticeLink,
   signOutSubscriber,
   startSubscriberCode,
   subscriberForToken,
@@ -229,6 +230,12 @@ export const apartmentsSubscriberRouter = router({
     const { row, store } = await requireSubscriber(ctx.req, ctx.res);
     const saved = await saveBrokerProfile(store, row.id, input);
     return { ok: true as const, broker: saved.profile, brokerProblems: saved.problems };
+  }),
+
+  /** Their brokerage's own IABS link, for the foot of the pages their clients see. */
+  saveNoticeLink: publicProcedure.input(z.object({ iabsUrl: z.string().max(600) })).mutation(async ({ ctx, input }) => {
+    const { row, store } = await requireSubscriber(ctx.req, ctx.res);
+    return saveNoticeLink(store, row.id, input.iabsUrl);
   }),
 
   /**

@@ -154,6 +154,33 @@ export function guestCardBrokerage(input: BrokerProfile): GuestCardBrokerage {
   };
 }
 
+/* ── their broker's notices on the pages their clients see ─────────── */
+
+/**
+ * A link a subscriber gives to their own brokerage's Information About Brokerage Services form. Only a plain
+ * https address is kept (no sign-in parts, no odd ports), because it is shown to their clients as a link.
+ * Returns "" when it cannot be one.
+ */
+export function tidyNoticeUrl(value: string | null | undefined): string {
+  const text = (value ?? "").trim();
+  if (!text || text.length > 500) return "";
+  let url: URL;
+  try { url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}`); } catch { return ""; }
+  if (url.protocol !== "https:" || url.username || url.password || url.port || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(url.hostname)) return "";
+  return url.toString().slice(0, 500);
+}
+
+/** What the page a subscriber's client sees says about who is serving them: that agent and their brokerage. Never Lifestyle Design Realty. */
+export type RenterNotices = { agent: string; brokerage: string | null; license: string | null; iabsUrl: string | null };
+/** The Texas Real Estate Commission's own Consumer Protection Notice: the same form for every brokerage. */
+export const TREC_CONSUMER_NOTICE_URL = "https://www.trec.texas.gov/forms/consumer-protection-notice";
+/** The line at the foot of a subscriber's client page. */
+export function renterNoticeLine(notices: RenterNotices): string {
+  const who = notices.brokerage ? `${notices.agent} of ${notices.brokerage}` : notices.agent;
+  const license = notices.brokerage && notices.license ? `, Texas brokerage license #${notices.license}` : "";
+  return `Rents, specials and availability change often and are set by each community. Apartment locating is free to renters. You are working with ${who}${license}. Equal housing opportunity.`;
+}
+
 /* ── signing up and signing in (an outside agent's own account) ────── */
 
 /** Card taken at sign-up, then this many days free. One trial per person (their phone and their email each open one account). */

@@ -13,6 +13,7 @@ import {
   signUpProblems,
   subscriptionAccess,
   tidyCode,
+  tidyNoticeUrl,
   type BrokerProfile,
   type SignUpInput,
 } from "../shared/apartmentsSubscription";
@@ -184,6 +185,15 @@ export async function saveBrokerProfile(store: SubscriberStore, subscriberId: nu
   return { profile, problems: brokerProfileProblems(profile) };
 }
 
+/** Saves their brokerage's IABS link. Blank takes it away; anything that is not a plain https address is refused. */
+export async function saveNoticeLink(store: SubscriberStore, subscriberId: number, typed: string): Promise<{ ok: true; iabsUrl: string | null } | { ok: false; message: string }> {
+  const text = typed.trim();
+  const url = tidyNoticeUrl(text);
+  if (text && !url) return { ok: false, message: "That does not look like a web address. Paste the full link to your brokerage's IABS form, starting with https://" };
+  await store.update(subscriberId, { brokerIabsUrl: url || null });
+  return { ok: true, iabsUrl: url || null };
+}
+
 /**
  * A subscriber as their own browser may see them. Built field by field: the sealed CRM key, the payment
  * company's ids and the row's id never leave the server.
@@ -204,6 +214,8 @@ export function presentSubscriber(row: SubscriberRow, now: Date = new Date()) {
     monthlyEmail: row.emailOptOutAt === null,
     broker,
     brokerProblems: brokerProfileProblems(broker),
+    /** Their own brokerage's IABS link, shown on the pages their clients see. */
+    iabsUrl: tidyNoticeUrl(row.brokerIabsUrl) || null,
     status: row.status,
     access,
     plan: { priceLabel: SUBSCRIPTION_PLAN.priceLabel, every: SUBSCRIPTION_PLAN.every, trialDays: SUBSCRIPTION_TRIAL_DAYS },

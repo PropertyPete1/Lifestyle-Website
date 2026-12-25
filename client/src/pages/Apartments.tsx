@@ -11,6 +11,7 @@ import { trpc } from "@/lib/trpc";
 import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, centralDate, matchesFilters, planOpening, type ApartmentFilters, type ApartmentMarket, type PublicApartment } from "@shared/apartments";
 import { APARTMENTS_COPY, bedName, bedsLabel, checkedLabel, distanceMiles, openingLabel, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
 import { SITE } from "@shared/site";
+import { TREC_CONSUMER_NOTICE_URL, renterNoticeLine, type RenterNotices } from "@shared/apartmentsSubscription";
 
 /**
  * Apartments (Dec 21, 2026). The renter's page: every live community, on the
@@ -50,6 +51,27 @@ function ApartmentsFooter() {
   return <footer className="border-t border-border/60 px-5 py-10 text-center text-[11px] leading-relaxed text-muted-foreground">
     <p>{APARTMENTS_COPY.footer}</p>
     <p className="mt-2"><a className="underline" href={SITE.iabsUrl} target="_blank" rel="noreferrer">Information About Brokerage Services</a> · <a className="underline" href={SITE.cpnUrl} target="_blank" rel="noreferrer">Consumer Protection Notice</a></p>
+    <p className="mt-2" data-osm-credit="true">Apartment locations © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>, available under the Open Database License.</p>
+  </footer>;
+}
+
+/**
+ * An outside agent's list: the page carries THEIR name and THEIR brokerage's notices. Lifestyle Design Realty's
+ * name, menu and notices are not on it, so the renter is never told the wrong brokerage is serving them.
+ */
+function BrokerHeader({ notices }: { notices: RenterNotices }) {
+  return <header className="border-b border-border/70 bg-background/95 px-4 sm:px-6" data-apartments-broker-header="true">
+    <div className="mx-auto flex min-h-16 max-w-[1600px] flex-col justify-center py-2">
+      <p className="break-words font-serif text-xl font-semibold leading-tight text-foreground sm:text-2xl">{notices.brokerage ?? notices.agent}</p>
+      {notices.brokerage && <p className="break-words text-xs text-muted-foreground">{notices.agent}</p>}
+    </div>
+  </header>;
+}
+
+function BrokerFooter({ notices }: { notices: RenterNotices }) {
+  return <footer className="border-t border-border/60 px-5 py-10 text-center text-[11px] leading-relaxed text-muted-foreground" data-apartments-broker-footer="true">
+    <p className="break-words">{renterNoticeLine(notices)}</p>
+    <p className="mt-2">{notices.iabsUrl && <><a className="underline" href={notices.iabsUrl} target="_blank" rel="noreferrer noopener" data-broker-iabs="true">Information About Brokerage Services</a> · </>}<a className="underline" href={TREC_CONSUMER_NOTICE_URL} target="_blank" rel="noreferrer">Consumer Protection Notice</a></p>
     <p className="mt-2" data-osm-credit="true">Apartment locations © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>, available under the Open Database License.</p>
   </footer>;
 }
@@ -296,6 +318,7 @@ export default function Apartments() {
   const markets = useMemo(() => APARTMENT_MARKETS.filter((market) => all.some((apartment) => apartment.market === market)), [all]);
   const byHandle = (handle: string | null) => (handle ? all.find((apartment) => apartment.handle === handle) ?? null : null);
   const locator = query.data?.locator ?? null;
+  const notices = query.data?.notices ?? null;
   const list = query.data?.list ?? null;
   const anyNeed = Object.values(needs).some(Boolean);
   const nearMe = () => {
@@ -317,7 +340,7 @@ export default function Apartments() {
   const consentText = query.data?.consentText ?? "";
 
   return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-page="true">
-    {!params.embed && <ApartmentsHeader />}
+    {notices ? <BrokerHeader notices={notices} /> : !params.embed && <ApartmentsHeader />}
     <section className={`mx-auto max-w-[1600px] px-4 pb-16 sm:px-6 ${params.embed ? "pt-4" : "pt-8"}`} data-apartments-embed={params.embed ? "true" : undefined}>
       {locator && <p className="eyebrow text-gold" data-apartments-locator="true">{list ? APARTMENTS_COPY.listFrom(locator.firstName, list.clientName) : APARTMENTS_COPY.sharedBy(locator.name)}{locator.brokerage ? ` · ${locator.brokerage}` : ""}</p>}
       <h1 className="mt-1 max-w-3xl font-serif text-3xl font-semibold leading-tight text-foreground sm:text-5xl">{list ? APARTMENTS_COPY.listTitle : APARTMENTS_COPY.title}</h1>
@@ -394,7 +417,7 @@ export default function Apartments() {
         <Button type="button" className="mt-4 min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={() => setAsking({ handle: null })}>{APARTMENTS_COPY.generalCta}</Button>
       </div>}
     </section>
-    <ApartmentsFooter />
+    {notices ? <BrokerFooter notices={notices} /> : <ApartmentsFooter />}
 
     {openApartment && !asking && <DetailSheet handle={openApartment.handle} list={params.list} fallback={openApartment} onClose={() => setOpen(null)} onAsk={() => setAsking({ handle: openApartment.handle })} />}
     {asking && <InquireSheet key={asking.handle ?? "general"} apartment={byHandle(asking.handle)} consentText={consentText} params={params} needs={needs} onClose={() => setAsking(null)} />}

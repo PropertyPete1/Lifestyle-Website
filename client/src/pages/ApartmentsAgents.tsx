@@ -112,6 +112,24 @@ const BROKER_FIELDS: Array<{ key: keyof BrokerProfile; label: string; hint?: str
   { key: "cityLine", label: "City, state and ZIP" },
 ];
 
+/** Their brokerage's own IABS link: it goes at the foot of every list and form their clients open, where ours would be. */
+function NoticeLink({ account, onSaved }: { account: NonNullable<Account>; onSaved: () => void }) {
+  const [url, setUrl] = useState(account.iabsUrl ?? "");
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => { setUrl(account.iabsUrl ?? ""); }, [account.iabsUrl]);
+  const save = trpc.apartments.subscriber.saveNoticeLink.useMutation({
+    onSuccess: (result) => { if (result.ok) { setProblem(null); toast.success(result.iabsUrl ? "Saved. Your clients see your brokerage's notice." : "Removed."); onSaved(); } else setProblem(result.message); },
+    onError: () => setProblem("That did not save. Try again."),
+  });
+  return <form className="mt-6 border-t border-border pt-5" onSubmit={(event) => { event.preventDefault(); save.mutate({ iabsUrl: url }); }} data-notice-link={account.iabsUrl ? "saved" : "none"}>
+    <Label htmlFor="br-iabs">Link to your brokerage's IABS form</Label>
+    <Input id="br-iabs" type="url" inputMode="url" maxLength={500} placeholder="https://" value={url} onChange={(event) => setUrl(event.target.value)} className={field} />
+    <p className="mt-1 text-xs text-muted-foreground">Information About Brokerage Services. It shows at the foot of every list and form your clients open, with your brokerage's name and license number. Ask your broker for the link if you do not have it.</p>
+    {problem && <div className="mt-2"><Problems lines={[problem]} /></div>}
+    <Button type="submit" variant="outline" disabled={save.isPending || url.trim() === (account.iabsUrl ?? "")} className="mt-3 min-h-12 px-6 text-base">{save.isPending ? "Saving…" : "Save link"}</Button>
+  </form>;
+}
+
 function MyBrokerage({ account, onSaved }: { account: NonNullable<Account>; onSaved: () => void }) {
   const [profile, setProfile] = useState<BrokerProfile>(account.broker);
   const [saved, setSaved] = useState(true);
@@ -136,6 +154,7 @@ function MyBrokerage({ account, onSaved }: { account: NonNullable<Account>; onSa
         <Button type="submit" disabled={save.isPending || saved} className="min-h-12 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90 sm:w-auto sm:px-8">{save.isPending ? "Saving…" : saved ? "Saved" : "Save"}</Button>
       </div>
     </form>
+    <NoticeLink account={account} onSaved={onSaved} />
     {card && <div className="mt-5" data-card-preview="true">
       <p className="text-sm font-medium text-foreground">The top of your guest card will read:</p>
       <div className="mt-2 max-w-full overflow-hidden rounded-lg border border-[#e2dfd6] bg-white p-4 text-[#1a1a1a]">

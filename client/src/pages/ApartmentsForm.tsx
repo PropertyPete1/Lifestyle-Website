@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { trpc } from "@/lib/trpc";
 import { isFormToken, type LeadFormField } from "@shared/apartmentsForms";
+import { TREC_CONSUMER_NOTICE_URL, renterNoticeLine, type RenterNotices } from "@shared/apartmentsSubscription";
 
 /**
  * A locator's lead form as a renter sees it (Dec 21, 2026): /apartments/f/<token>.
@@ -26,10 +27,17 @@ function Question({ field, value, onChange }: { field: LeadFormField; value: str
   return <div>{label}<Input id={id} required={field.required} maxLength={500} value={value} onChange={(event) => onChange(event.target.value)} className="mt-1 min-h-12 text-base" /></div>;
 }
 
-function Shell({ children }: { children: React.ReactNode }) {
+/** `notices` is set on an outside agent's form: the page then carries their brokerage's name and notices, not ours. */
+function Shell({ children, notices = null }: { children: React.ReactNode; notices?: RenterNotices | null }) {
   return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-form="true">
-    <header className="border-b border-border/70 px-4 py-4 sm:px-6"><Link href="/apartments" className="font-serif text-xl font-semibold text-foreground">Lifestyle Design Realty</Link></header>
+    <header className="border-b border-border/70 px-4 py-4 sm:px-6">{notices
+      ? <p className="break-words font-serif text-xl font-semibold text-foreground" data-form-broker="true">{notices.brokerage ?? notices.agent}</p>
+      : <Link href="/apartments" className="font-serif text-xl font-semibold text-foreground">Lifestyle Design Realty</Link>}</header>
     <section className="mx-auto max-w-xl px-4 pb-16 pt-8 sm:px-6">{children}</section>
+    {notices && <footer className="border-t border-border/60 px-5 py-8 text-center text-[11px] leading-relaxed text-muted-foreground" data-form-broker-footer="true">
+      <p className="break-words">{renterNoticeLine(notices)}</p>
+      <p className="mt-2">{notices.iabsUrl && <><a className="underline" href={notices.iabsUrl} target="_blank" rel="noreferrer noopener">Information About Brokerage Services</a> · </>}<a className="underline" href={TREC_CONSUMER_NOTICE_URL} target="_blank" rel="noreferrer">Consumer Protection Notice</a></p>
+    </footer>}
   </main>;
 }
 
@@ -54,15 +62,17 @@ export default function ApartmentsForm() {
   if (form.isLoading || !form.data || !form.data.open) return <Shell><p className="text-sm text-muted-foreground">Loading…</p></Shell>;
   const data = form.data;
 
-  if (sent !== undefined) return <Shell>
+  const notices = data.notices ?? null;
+  if (sent !== undefined) return <Shell notices={notices}>
     <h1 className="font-serif text-3xl font-semibold text-foreground" data-form-sent="true">Got it. Thank you.</h1>
     <p className="mt-3 text-base text-muted-foreground">{sent ?? data.locatorFirstName} will reach out shortly with places that fit.</p>
-    <Link href="/apartments" className="mt-5 inline-flex min-h-12 items-center rounded-xl border border-border px-6 text-base font-medium text-foreground">Look at apartments meanwhile</Link>
+    {/* An outside agent's client is not sent on to our own apartment search. */}
+    {!notices && <Link href="/apartments" className="mt-5 inline-flex min-h-12 items-center rounded-xl border border-border px-6 text-base font-medium text-foreground">Look at apartments meanwhile</Link>}
   </Shell>;
 
   const missingYesNo = data.fields.find((field) => field.kind === "yesno" && field.required && !answers[field.id]);
-  return <Shell>
-    <p className="eyebrow text-gold">With {data.locatorFirstName} at Lifestyle Design Realty</p>
+  return <Shell notices={notices}>
+    <p className="eyebrow text-gold" data-form-with="true">{notices ? `With ${data.locatorFirstName}${notices.brokerage ? ` at ${notices.brokerage}` : ""}` : `With ${data.locatorFirstName} at Lifestyle Design Realty`}</p>
     <h1 className="mt-1 font-serif text-3xl font-semibold leading-tight text-foreground sm:text-4xl">{data.title}</h1>
     {data.intro && <p className="mt-3 text-base text-muted-foreground">{data.intro}</p>}
     <form className="mt-6 space-y-4" onSubmit={(event) => {

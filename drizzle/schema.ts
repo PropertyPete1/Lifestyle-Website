@@ -1091,6 +1091,8 @@ export const apartmentSubscribers = mysqlTable(
     brokerEmail: varchar("broker_email", { length: 320 }),
     brokerAddressLine: varchar("broker_address_line", { length: 160 }),
     brokerCityLine: varchar("broker_city_line", { length: 120 }),
+    /** A link to their own brokerage's Information About Brokerage Services form, shown on the pages their clients see. https only. */
+    brokerIabsUrl: varchar("broker_iabs_url", { length: 500 }),
     status: mysqlEnum("status", ["none", "trialing", "active", "past_due", "canceled"]).default("none").notNull(),
     /** The end of what has been paid for, or of the trial. */
     periodEndsAt: timestamp("period_ends_at"),

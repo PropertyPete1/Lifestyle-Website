@@ -49,7 +49,7 @@ import { changeLease, leaseFromDoc, leasesToRetry, liveLeaseFubApi, openLease, s
 import { billingKeyStatus, loadBillingKeys, saveBillingKeys } from "./apartmentsBillingDoor";
 import { billingSettingsStore, newImportKey } from "./apartmentsRoutes";
 import { apartmentsSubscriberRouter } from "./apartmentsSubscriberRouter";
-import { SUBSCRIBER_TEAM_PAY_SETTING, forSubscriberClient, subscriberConsentText, subscriberOwner } from "./apartmentsSubscriberOffice";
+import { SUBSCRIBER_TEAM_PAY_SETTING, forSubscriberClient, subscriberConsentText, subscriberNotices, subscriberOwner } from "./apartmentsSubscriberOffice";
 import { apartmentsOfficeRouter, openSubscriberById, subscriberTeamPay } from "./apartmentsSubscriberOfficeRouter";
 import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLeads";
 import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
@@ -312,6 +312,8 @@ export const apartmentsRouter = router({
       locator: who.subscriber ? subscriberOwner(who.subscriber) : who.agent ? { name: who.agent.name, firstName: who.agent.firstName ?? who.agent.name, brokerage: null } : null,
       list: who.list ? { clientName: who.list.clientName, note: who.list.note ?? null, loved: parseHandles(who.list.loved) } : null,
       consentText: who.subscriber ? subscriberConsentText(who.subscriber) : APARTMENTS_CONSENT_TEXT,
+      /** Set on an outside agent's list: the page then carries THEIR brokerage's name and notices, not ours. */
+      notices: who.subscriber ? subscriberNotices(who.subscriber) : null,
     };
   }),
 
@@ -338,7 +340,7 @@ export const apartmentsRouter = router({
     if (!form || !form.active || (!agent?.active && !subscriber)) return { open: false as const };
     await db.update(apartmentLeadForms).set({ openCount: sql`${apartmentLeadForms.openCount} + 1` }).where(eq(apartmentLeadForms.id, form.id));
     const first = subscriber ? subscriberOwner(subscriber).firstName : agent!.firstName ?? agent!.name;
-    return { open: true as const, title: form.title, intro: form.intro ?? null, fields: parseFields(form.fields), locatorFirstName: first, consentText: subscriber ? subscriberConsentText(subscriber) : APARTMENTS_CONSENT_TEXT };
+    return { open: true as const, title: form.title, intro: form.intro ?? null, fields: parseFields(form.fields), locatorFirstName: first, consentText: subscriber ? subscriberConsentText(subscriber) : APARTMENTS_CONSENT_TEXT, notices: subscriber ? subscriberNotices(subscriber) : null };
   }),
 
   /** The heart on a sent list: the client marks the ones they like and their locator sees it. */

@@ -1,0 +1,1 @@
+ALTER TABLE `apartment_subscribers` ADD `broker_iabs_url` varchar(500);

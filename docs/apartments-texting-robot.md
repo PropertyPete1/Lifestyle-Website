@@ -31,11 +31,18 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
      along (`escortOnly`) is Peter's: he is told, with up to three open times, and the renter is offered them.
      The follow-up goes out the day after the tour.
    - Every text it writes is a draft (`mode: "draft"`).
-2. **The conversation tables and the outbox.** NOT BUILT. Next: `apartment_robot_threads` (one per lead: stage,
-   last in, last out, nudges, opted out), `apartment_robot_messages` (every draft, every text in, with why),
-   and a "Robot" tab in the office where Peter sees each conversation, each draft with its reason, the
-   "tell Peter" items, and a per-conversation pause. A new form lead opens a thread. The scheduler job that
-   already runs for apartments calls `robotNextStep` and stores drafts. Still no sending.
+2. **The conversations, practice mode and the Robot tab.** BUILT Dec 24 (8:37 PM run). Tables
+   `apartment_robot_threads` (one per phone number) and `apartment_robot_messages` (migration 0040). The setting
+   `apartments.robot` is "off" (default) or "practice"; the code has no live mode. In practice the robot writes
+   what it would text as `practice` lines and nothing leaves the site. It takes only the team's form leads with
+   no other locator (or Peter's own). The Robot tab (Peter and team leads) shows each conversation, each text
+   with its reason, notes for Peter, pause, take over / give back, guest card sent, tour time. Made-up
+   "practice renters" (example 555-01xx numbers) are the only conversations a reply can be typed into. Files:
+   `shared/apartmentsRobotDesk.ts`, `server/apartmentsRobotDesk.ts`, `server/apartmentsRobotLive.ts`,
+   `server/apartmentsRobotRouter.ts`, `client/src/components/apartments/Robot.tsx`; tests
+   `server/apartmentsRobotDesk.test.ts`; walkthrough `scripts/apartments-robot-preview.mts`.
+   Before live: wipe real leads' practice lines and set those conversations back to "new"; check the hours
+   again when a text is handed to the Mac; make the real list row when a list text is approved.
 3. **Sending from Peter's cell.** NOT BUILT, and it cannot be finished from the cloud. The site cannot reach his
    phone. The plan: a small helper on his Mac, signed in to nothing new, that asks the site for texts marked
    "approved to send" (with a key only his Mac holds), hands each to the Messages app on the Mac (which sends
@@ -61,5 +68,6 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
 
 ## What was not checked
 
-Everything above ran against made-up renters in tests. No text was sent or received, no phone was touched, and
-the Mac helper does not exist yet.
+Everything above ran against made-up renters in tests and in a test browser. No text was sent or received, no
+phone was touched, the database side of the conversations has not run against a real database, and the Mac
+helper does not exist yet.

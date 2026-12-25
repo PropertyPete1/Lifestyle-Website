@@ -7,6 +7,8 @@ import { apartmentSubscriberSessions, apartmentSubscribers } from "../drizzle/sc
 import { SUBSCRIBER_COOKIE, SUBSCRIBER_TERMS_TEXT, SUBSCRIPTION_PLAN, SUBSCRIPTION_STATE, SUBSCRIPTION_TRIAL_DAYS } from "../shared/apartmentsSubscription";
 import { licenseLine, licenseRecheckDue, licenseVerified } from "../shared/apartmentsLicense";
 import { checkTrecLicense, recheckLicense } from "./apartmentsLicense";
+import { UNSUBSCRIBE_DONE } from "../shared/apartmentsCampaign";
+import { syncCampaignFor, unsubscribeLive } from "./apartmentsCampaignLive";
 import { publicProcedure, router } from "./_core/trpc";
 import {
   finishSubscriberCode,
@@ -42,6 +44,7 @@ const CHECKS_PER_IP_HOUR = 30;
 const CRM_CONNECTS_PER_IP_HOUR = 10;
 /** License look-ups a single address may cause each hour. Past that the account waits for the owner's OK instead. */
 const LICENSE_CHECKS_PER_IP_HOUR = 20;
+const UNSUBSCRIBES_PER_IP_HOUR = 20;
 
 function storeFor(db: Db): SubscriberStore {
   const one = async (where: ReturnType<typeof eq>) => (await db.select().from(apartmentSubscribers).where(where).limit(1))[0] ?? null;
@@ -68,6 +71,8 @@ async function requireStore(): Promise<SubscriberStore> {
 function liveDeps(store: SubscriberStore, ip: string): SubscriberDeps {
   return {
     store,
+    // A new sign-up is handed to the brokerage's own Follow Up Boss for the monthly email (a no-op until the owner turns that on).
+    onCreated: (subscriberId) => { void syncCampaignFor(subscriberId); },
     // The state's public license records, with a limit per address so this page cannot be used to hammer them.
     checkLicense: async (license, name) => {
       if ((await rateLimitCount("apt_office_license_check", new Date(Date.now() - 60 * 60_000), { ip })) >= LICENSE_CHECKS_PER_IP_HOUR) return { kind: "review", why: "source_down", holderName: null, expiresOn: null, statusWords: null };
@@ -185,6 +190,27 @@ export const apartmentsSubscriberRouter = router({
     ctx.res.cookie(SUBSCRIBER_COOKIE, result.sessionToken, cookieOptions(result.expiresAt.getTime() - Date.now()));
     const row = await store.byId(result.subscriberId);
     return { ok: true as const, created: result.created, account: row ? presentSubscriber(row) : null };
+  }),
+
+  /**
+   * Stops the monthly email for good. No sign-in: the token from their own link, or the address typed on the
+   * page. The answer is the same whether or not an account was found.
+   */
+  unsubscribe: publicProcedure.input(z.object({ token: z.string().trim().max(80).nullish(), email: z.string().trim().max(320).nullish() })).mutation(async ({ ctx, input }) => {
+    dealsPublicHeaders(ctx.res);
+    const ip = realClientIp(ctx.req);
+    if ((await rateLimitCount("apt_office_unsubscribe", new Date(Date.now() - 60 * 60_000), { ip })) >= UNSUBSCRIBES_PER_IP_HOUR) return { ok: false as const, message: "Too many tries. Wait an hour and try again, or reply to the email and we will take you off by hand." };
+    await logDealEvent({ kind: "apt_office_unsubscribe", sourceCode: SOURCE, ip });
+    if (!input.token?.trim() && !input.email?.trim()) return { ok: false as const, message: "Type the email address the monthly email goes to." };
+    await unsubscribeLive(input);
+    return { ok: true as const, message: UNSUBSCRIBE_DONE };
+  }),
+
+  /** The same, from their own account page. */
+  stopMonthlyEmail: publicProcedure.mutation(async ({ ctx }) => {
+    const { row } = await requireSubscriber(ctx.req, ctx.res);
+    await unsubscribeLive({ email: row.email });
+    return { ok: true as const };
   }),
 
   signOut: publicProcedure.mutation(async ({ ctx }) => {

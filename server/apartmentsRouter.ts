@@ -2,6 +2,9 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { licenseDecision, presentLicenseCase } from "./apartmentsSubscribers";
 import { TREC_SOURCE_NAME } from "./apartmentsLicense";
+import { CAMPAIGN_SEND_TAGS, CAMPAIGN_STANDING_TAGS, UNSUBSCRIBE_PATH, campaignStanding } from "../shared/apartmentsCampaign";
+import { CAMPAIGN_HANDOFF_SETTING } from "./apartmentsCampaign";
+import { campaignHandoffIsOn } from "./apartmentsCampaignLive";
 import { z } from "zod";
 import {
   apartmentClientLists,
@@ -1054,6 +1057,23 @@ export const apartmentsRouter = router({
       if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "That account was not found." });
       await db.update(apartmentSubscribers).set(licenseDecision(input.approve, new Date())).where(eq(apartmentSubscribers.id, input.id));
       return { ok: true as const, state: input.approve ? "approved" as const : "declined" as const };
+    }),
+    /**
+     * The monthly email hand-off to the brokerage's own Follow Up Boss. Off until Peter turns it on, which he does
+     * once he has approved the wording and set up the automation there. With it off the site makes no contact and
+     * sets no tag.
+     */
+    campaign: adminProcedure.query(async () => {
+      const db = await requireDb();
+      const rows = await db.select().from(apartmentSubscribers).limit(2000);
+      const now = new Date();
+      const counts: Record<string, number> = {};
+      for (const row of rows) { const standing = campaignStanding(row, now); counts[standing] = (counts[standing] ?? 0) + 1; }
+      return { on: await campaignHandoffIsOn(), connected: Boolean(process.env.FUB_API_KEY?.trim()), counts, standingTags: CAMPAIGN_STANDING_TAGS, sendTags: CAMPAIGN_SEND_TAGS, unsubscribePath: UNSUBSCRIBE_PATH };
+    }),
+    setCampaign: adminProcedure.input(z.object({ on: z.boolean() })).mutation(async ({ input }) => {
+      await setSiteSetting(CAMPAIGN_HANDOFF_SETTING, input.on ? "on" : "off");
+      return { on: await campaignHandoffIsOn() };
     }),
     /** The two payment keys: whether each is saved and how it ends. Never a key. */
     billingKeys: adminProcedure.query(async () => billingKeyStatus(await loadBillingKeys(billingSettingsStore))),

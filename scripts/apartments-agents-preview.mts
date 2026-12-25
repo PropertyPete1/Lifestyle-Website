@@ -37,6 +37,7 @@ for (const width of [1440, 1024, 390]) {
       if (path === "apartments.subscriber.saveBrokerage") { broker = { brokerageName: "Hill Country Homes & Very Long Brokerage Name Realty Group of Central Texas", brokerageLicense: "9001234", brokerName: "Dana Cole", brokerPhone: "512-555-0100", brokerEmail: "dana@hillcountryhomes.example", addressLine: "100 Main St, Suite 4", cityLine: "Austin, TX 78701" }; return ok({ ok: true, broker, brokerProblems: [] }); }
       if (path === "apartments.subscriber.connectCrm") { if (body?.includes("bad")) return ok({ ok: false, message: "Follow Up Boss did not accept that key. Copy it again from Admin, API and paste the whole thing." }); crm = { kind: "follow_up_boss", connected: true, last4: "wxyz" }; return ok({ ok: true, last4: "wxyz" }); }
       if (path === "apartments.subscriber.disconnectCrm") { crm = { kind: "none", connected: false, last4: null }; return ok({ ok: true }); }
+      if (path === "apartments.subscriber.stopMonthlyEmail") return ok({ ok: true });
       if (path === "apartments.subscriber.signOut") { signedIn = false; return ok({ ok: true }); }
       return { error: superjson.serialize({ message: "preview", code: -32004, data: { code: "NOT_FOUND", httpStatus: 404 } }) };
     });

@@ -31,6 +31,11 @@ export default function ApartmentsAdmin() {
     onSuccess: (result) => { toast.success(result.state === "approved" ? "Approved. They can start their free trial." : "Declined. Their trial stays off."); void utils.apartments.admin.licenseQueue.invalidate(); },
     onError: () => toast.error("That did not save. Try again."),
   });
+  const campaign = trpc.apartments.admin.campaign.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const setCampaign = trpc.apartments.admin.setCampaign.useMutation({
+    onSuccess: (result) => { toast.success(result.on ? "On. Sign-ups now go to Follow Up Boss with their tags." : "Off. Nothing more is sent to Follow Up Boss."); void utils.apartments.admin.campaign.invalidate(); },
+    onError: () => toast.error("That did not save. Try again."),
+  });
   const shell = (children: React.ReactNode) => <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-admin="true">
     <header className="border-b border-border/70 px-4 py-4 sm:px-6"><p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Owner settings</p><p className="font-serif text-xl font-semibold text-foreground">{OFFICE_NAME}</p></header>
     <section className="mx-auto max-w-2xl px-4 pb-16 pt-8 sm:px-6">{children}</section>
@@ -85,6 +90,23 @@ export default function ApartmentsAdmin() {
       <p className="mt-4 text-lg font-semibold text-foreground">{pay.data ? (pay.data.teamPay ? "On: licensed outside agents with an open office see the team's pay numbers." : "Off: outside agents see only the pay they type in themselves.") : "Loading…"}</p>
       {pay.data && <Button type="button" variant="outline" disabled={setPay.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => { if (pay.data.teamPay || window.confirm("Show every outside agent what each community pays your team?")) setPay.mutate({ teamPay: !pay.data.teamPay }); }} data-subscriber-pay-toggle="true">{setPay.isPending ? "Saving…" : pay.data.teamPay ? "Turn it off" : "Turn it on"}</Button>}
       <p className="mt-3 text-xs text-muted-foreground">Either way they never see who on your team set a number, your team's clients, lists, leads, leases or books.</p>
+    </section>
+
+    <section className="mt-12 border-t border-border pt-8" data-campaign={campaign.data ? (campaign.data.on ? "on" : "off") : "loading"}>
+      <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">Monthly email to outside agents</h2>
+      <p className="mt-2 text-base text-muted-foreground">This site sends no email. When this is on, each outside agent who signs up becomes a contact in your Follow Up Boss with a tag that says where they stand, and once a month a second tag that tells Follow Up Boss to send their email from your work address. Leave it off until you have approved the two emails and set up the automation.</p>
+      <p className="mt-4 text-lg font-semibold text-foreground">{campaign.data ? (campaign.data.on ? "On: sign-ups go to Follow Up Boss with their tags." : "Off: nothing goes to Follow Up Boss.") : "Loading…"}</p>
+      {campaign.data && !campaign.data.connected && <p className="mt-1 text-sm text-foreground">This site has no Follow Up Boss connection saved, so nothing can be handed over yet.</p>}
+      {campaign.data && <Button type="button" variant="outline" disabled={setCampaign.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => { if (campaign.data.on || window.confirm("Turn this on only after you approved both emails and set up the automation in Follow Up Boss. Turn it on now?")) setCampaign.mutate({ on: !campaign.data.on }); }} data-campaign-toggle="true">{setCampaign.isPending ? "Saving…" : campaign.data.on ? "Turn it off" : "Turn it on"}</Button>}
+      {campaign.data && <>
+        <p className="mt-5 text-sm font-medium text-foreground">Tags the site uses</p>
+        <ul className="mt-1 space-y-1 text-sm text-muted-foreground">
+          {Object.entries(campaign.data.standingTags).map(([key, tag]) => <li key={key} className="flex flex-wrap justify-between gap-2"><span className="break-words">{tag}</span><span>{campaign.data.counts[key] ?? 0} now</span></li>)}
+          <li className="break-words pt-2">Send now, paid agents: <b className="text-foreground">{campaign.data.sendTags.keep}</b></li>
+          <li className="break-words">Send now, trial ended or canceled: <b className="text-foreground">{campaign.data.sendTags.winback}</b></li>
+        </ul>
+        <p className="mt-3 break-all text-xs text-muted-foreground">Unsubscribe page (works without signing in): {window.location.origin}{campaign.data.unsubscribePath}</p>
+      </>}
     </section>
   </>);
 }

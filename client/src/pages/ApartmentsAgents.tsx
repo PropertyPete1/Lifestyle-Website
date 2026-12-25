@@ -170,6 +170,17 @@ function MyCrm({ account, onChanged }: { account: NonNullable<Account>; onChange
   </section>;
 }
 
+function MonthlyEmail({ account, onChanged }: { account: NonNullable<Account>; onChanged: () => void }) {
+  const stop = trpc.apartments.subscriber.stopMonthlyEmail.useMutation({ onSuccess: () => { toast.success("Done. The monthly email has stopped."); onChanged(); }, onError: () => toast.error("That did not go through. Try again.") });
+  return <section className="mt-8 rounded-2xl border border-border bg-card p-5" data-monthly-email={account.monthlyEmail ? "on" : "off"}>
+    <h2 className="font-serif text-2xl font-semibold text-foreground">Monthly email</h2>
+    {account.monthlyEmail ? <>
+      <p className="mt-1 text-sm text-muted-foreground">About once a month we email you what is new in the tool. No more than that.</p>
+      <button type="button" className="mt-2 min-h-11 text-sm text-muted-foreground underline" disabled={stop.isPending} onClick={() => stop.mutate()} data-stop-email="true">{stop.isPending ? "Stopping…" : "Stop the monthly email"}</button>
+    </> : <p className="mt-1 text-sm text-muted-foreground">You unsubscribed. We will not send it again.</p>}
+  </section>;
+}
+
 function AccountHome({ account, paymentsOpen, hasBilling, refresh }: { account: NonNullable<Account>; paymentsOpen: boolean; hasBilling: boolean; refresh: () => void }) {
   const signOut = trpc.apartments.subscriber.signOut.useMutation({ onSuccess: refresh });
   const [problem, setProblem] = useState<string | null>(null);
@@ -212,6 +223,7 @@ function AccountHome({ account, paymentsOpen, hasBilling, refresh }: { account: 
 
     <MyBrokerage account={account} onSaved={refresh} />
     <MyCrm account={account} onChanged={refresh} />
+    <MonthlyEmail account={account} onChanged={refresh} />
   </Shell>;
 }
 

@@ -249,8 +249,11 @@ async function handleScheduledDealsCall(req: Request, res: Response, job: string
     // for open floor plans, move-in dates and the current special (see refreshDueApartmentSites). 20 s of
     // reads per call, answered by SCHEDULED_RESPOND_MS; a site still being read finishes after the answer.
     if (job === "apartments") {
-      const { hour } = chicagoClock();
+      const { hour, weekday } = chicagoClock();
       const { DAILY_FIRST_HOUR, DAILY_LAST_HOUR, refreshDueApartmentSites } = await import("./apartmentsSiteImport");
+      // The monthly email hand-off for outside agents rides on this job (no job of its own): at most one look every
+      // 30 minutes, office hours only, and nothing at all until the owner turns it on. It runs behind the answer.
+      void import("./apartmentsCampaignLive").then(({ runDueCampaign }) => runDueCampaign({ hour, weekday })).catch(() => undefined);
       if (hour < DAILY_FIRST_HOUR || hour >= DAILY_LAST_HOUR) return res.json({ ok: true, result: { skipped: "outside_apartment_hours_chicago" } });
       return res.json({ ok: true, result: await answerWithin(refreshDueApartmentSites(), () => ({ partial: true, detail: "answered before the batch finished; the site in flight finishes after the answer" })) });
     }

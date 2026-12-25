@@ -1132,6 +1132,9 @@ export const apartmentSubscribers = mysqlTable(
     campaignPersonId: varchar("campaign_person_id", { length: 80 }),
     campaignTag: varchar("campaign_tag", { length: 60 }),
     campaignSyncedAt: timestamp("campaign_synced_at"),
+    /** When the site last said "send this person's monthly email", and which of the two emails it was. */
+    campaignPulseAt: timestamp("campaign_pulse_at"),
+    campaignPulseTag: varchar("campaign_pulse_tag", { length: 60 }),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },

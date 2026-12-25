@@ -1,4 +1,4 @@
-import type { GuestCardBrokerage } from "./apartmentsLeasing";
+import { OUTSIDE_PAY_METHODS, holdsAccountNumber, type DocumentBrokerage, type GuestCardBrokerage, type OutsidePayMethod } from "./apartmentsLeasing";
 
 /**
  * The subscription for agents outside the brokerage (started Dec 24, 2026). Peter, Dec 23: "Subscription based"
@@ -151,6 +151,102 @@ export function guestCardBrokerage(input: BrokerProfile): GuestCardBrokerage {
     agentLine: `${name} • TX Licensed Brokerage #${profile.brokerageLicense}`,
     registeredBy: name,
     footerName: `${name} • Broker: ${profile.brokerName}`,
+  };
+}
+
+/* ── how their brokerage is paid, for the lease confirmation and the two invoices ── */
+
+/**
+ * What the lease confirmation and the invoices need beyond the guest card's details (Dec 24, 2026): the name a
+ * check is made out to, an optional tax number, and how the brokerage is paid. Three ways only: a check to the
+ * brokerage's mailing address, the community's vendor portal, or "contact my broker". No bank account, routing
+ * number or Zelle address is ever asked for, stored or printed.
+ */
+export type BrokerBilling = {
+  /** The brokerage's legal name when it differs from the name the public knows ("Smith Realty Group, LLC"). Blank means the same. */
+  legalName: string;
+  /** The brokerage's EIN, optional. Printed at the foot of the documents only when given. Never a Social Security number. */
+  taxId: string;
+  payBy: OutsidePayMethod | "";
+  /** One optional line added under "Remit To" ("Reference the invoice number in the memo."). */
+  payNote: string;
+};
+export const blankBrokerBilling: BrokerBilling = { legalName: "", taxId: "", payBy: "", payNote: "" };
+export const BROKER_PAY_BY_LABELS: Record<OutsidePayMethod, string> = {
+  check: "A check, made out to my brokerage and mailed to its address",
+  portal: "Through the community's vendor portal",
+  broker: "They contact my broker for how to pay",
+};
+
+/** An EIN as 12-3456789. "" for anything else, a number typed in the shape of a Social Security number included. */
+export function tidyTaxId(value: string | null | undefined): string {
+  const text = (value ?? "").trim().replace(/^EIN[\s:#]*/i, "");
+  const m = /^(\d{2})-?(\d{7})$/.exec(text);
+  return m ? `${m[1]}-${m[2]}` : "";
+}
+
+export function cleanBrokerBilling(billing: BrokerBilling): BrokerBilling {
+  return {
+    legalName: clean(billing.legalName).slice(0, 160), taxId: tidyTaxId(billing.taxId),
+    payBy: (OUTSIDE_PAY_METHODS as readonly string[]).includes(billing.payBy) ? billing.payBy : "", payNote: clean(billing.payNote).slice(0, 200),
+  };
+}
+
+/** Why what was typed cannot be saved at all. These are never stored: a number that is not an EIN, or a line holding an account number. */
+export function brokerBillingRefusals(input: BrokerBilling): string[] {
+  return [
+    input.taxId.trim() && !tidyTaxId(input.taxId) ? "That does not look like an EIN (12-3456789). Leave the box empty if you are not sure. Never enter a Social Security number." : null,
+    holdsAccountNumber(input.payNote) || holdsAccountNumber(input.legalName) ? "Take the long number out. Account, routing and phone numbers do not go in these boxes; your broker's phone already prints." : null,
+  ].filter((line): line is string => line !== null);
+}
+
+/** What is still missing before the lease confirmation and the invoices can print their brokerage. Empty when they can. */
+export function brokerBillingProblems(input: BrokerBilling): string[] {
+  return [...brokerBillingRefusals(input), cleanBrokerBilling(input).payBy ? null : "Pick how your brokerage is paid."].filter((line): line is string => line !== null);
+}
+
+export function brokerBillingFromRow(row: { brokerLegalName: string | null; brokerTaxId: string | null; brokerPayBy: string | null; brokerPayNote: string | null }): BrokerBilling {
+  return cleanBrokerBilling({ legalName: row.brokerLegalName ?? "", taxId: row.brokerTaxId ?? "", payBy: (row.brokerPayBy ?? "") as BrokerBilling["payBy"], payNote: row.brokerPayNote ?? "" });
+}
+
+/**
+ * All four documents for a subscriber's own brokerage. Same layout as ours with their brokerage everywhere ours
+ * would be. Lifestyle Design Realty, its P.O. box, tax number, Zelle and ACH lines and Steven's steps are not
+ * on any of them (server/apartmentsDocBrokerage.test.ts holds that). Call brokerProfileProblems and
+ * brokerBillingProblems first; nothing goes out on an incomplete profile.
+ */
+export function documentBrokerage(profileInput: BrokerProfile, billingInput: BrokerBilling): DocumentBrokerage {
+  const profile = cleanBrokerProfile(profileInput);
+  const billing = brokerBillingRefusals(billingInput).length ? { ...cleanBrokerBilling(billingInput), payNote: "", legalName: "" } : cleanBrokerBilling(billingInput);
+  const name = profile.brokerageName;
+  const legal = billing.legalName || name;
+  const address = `${profile.addressLine}, ${profile.cityLine}`;
+  const withTax = `${legal}${billing.taxId ? ` • EIN ${billing.taxId}` : ""}`;
+  const extra = billing.payNote ? [billing.payNote] : [];
+  const methods: DocumentBrokerage["payMethods"] = [
+    { key: "check", label: `Check (${address})`, remit: [`Checks payable to ${legal}`, address, ...extra] },
+    { key: "portal", label: "Via vendor portal (community system)", remit: ["Payment to be processed through the community vendor portal.", ...extra] },
+    { key: "broker", label: `Contact my broker (${profile.brokerName})`, remit: [`For payment instructions, contact ${profile.brokerName} at ${profile.brokerPhone} or ${profile.brokerEmail}.`, ...extra] },
+  ];
+  return {
+    ...guestCardBrokerage(profile),
+    name, legalName: legal, ours: false, payTerms: "Due on Receipt",
+    confirmationSignature: `By signing below, the leasing representative confirms the lease details above are accurate and acknowledges the referral commission agreement with ${name}.`,
+    docFooter: `${withTax} • TX Brokerage License #${profile.brokerageLicense}`,
+    invoiceLead: "",
+    // The way they said they are paid comes first, so it is the one a new invoice starts with.
+    payMethods: [...methods.filter((entry) => entry.key === billing.payBy), ...methods.filter((entry) => entry.key !== billing.payBy)],
+    vendorNoteTitle: "Vendor Credentialing Note",
+    vendorAction: `The GM or AM at the property must invite or approve ${name} as a vendor, not leasing staff. Ask your broker to contact them.`,
+    vendorNote: `${name} needs to be approved as a vendor. The GM or AM at this community can invite or approve ${name} in {portal}. Contact ${profile.brokerName} at ${profile.brokerPhone}.`,
+    listingHeader: [legal, profile.addressLine, profile.cityLine, profile.brokerEmail, profile.brokerPhone],
+    listingMark: null,
+    listingPay: [
+      { key: "poBox", label: `Include the check option (${address})`, line: `Checks payable to ${legal} • ${address}` },
+      { key: "ach", label: "Include \"contact my broker for other ways to pay\"", line: `For other ways to pay, contact ${profile.brokerName} at ${profile.brokerPhone} or ${profile.brokerEmail}` },
+    ],
+    listingNote: "We greatly appreciate your partnership and look forward to continuing to work together.",
+    listingFooter: `${withTax} • ${address}`,
   };
 }
 

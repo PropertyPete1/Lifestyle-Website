@@ -2,10 +2,10 @@ import type { ApartmentClientList, ApartmentCommunity, ApartmentFloorplan, Apart
 import { matchesFilters, toPublicApartment, type ApartmentCommission, type ApartmentFilters, type LocatorApartment, type PublicApartment, type PublicPhoto } from "../shared/apartments";
 import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, STARTER_FIELDS } from "../shared/apartmentsForms";
 import { LEASE_NEXT_STEP, LEASE_STAGE_LABELS, isIsoDay, leaseMissing, leaseStage, toCents } from "../shared/apartmentsLeaseFlow";
-import { LEASING_PAYLOAD_MAX, leasingSummary, parseLeasingPayload, type LeasingKind, type LeasingPayload } from "../shared/apartmentsLeasing";
+import { ACCOUNT_NUMBER_MESSAGE, LEASING_KINDS, LEASING_PAYLOAD_MAX, holdsAccountNumber, leasingSummary, nextInvoiceNumber, parseLeasingPayload, type DocumentBrokerage, type LeasingKind, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { officeSummary } from "../shared/apartmentsOffice";
 import { licenseVerified } from "../shared/apartmentsLicense";
-import { brokerProfileFromRow, brokerProfileProblems, guestCardBrokerage, subscriptionAccess, tidyNoticeUrl, type RenterNotices } from "../shared/apartmentsSubscription";
+import { brokerBillingFromRow, brokerBillingProblems, brokerProfileFromRow, brokerProfileProblems, documentBrokerage, guestCardBrokerage, subscriptionAccess, tidyNoticeUrl, type RenterNotices } from "../shared/apartmentsSubscription";
 import { normalizeUsPhone } from "../shared/deals";
 import { listPath, newToken, parseHandles, sortByPay } from "./apartmentsService";
 import type { SubscriberRow } from "./apartmentsSubscribers";
@@ -86,6 +86,16 @@ export function subscriberListMessage(input: { clientName: string; sub: Subscrib
   return `Hi ${first}, it's ${from}. I picked ${places} for you. Tap the heart on the ones you like and I'll set up tours: ${input.url}`;
 }
 
+/**
+ * A subscriber's own brokerage for all four documents, or null while "My brokerage" or "How my brokerage is
+ * paid" is not complete. The lease confirmation and the invoices open only when this is not null.
+ */
+export function officeDocuments(sub: SubscriberRow): DocumentBrokerage | null {
+  const broker = brokerProfileFromRow(sub);
+  const billing = brokerBillingFromRow(sub);
+  return brokerProfileProblems(broker).length || brokerBillingProblems(billing).length ? null : documentBrokerage(broker, billing);
+}
+
 /** What the office page needs to know about the person signed in. Same shape as the team's `me`, with nothing of the team's turned on. */
 export function officeMe(sub: SubscriberRow, now: Date = new Date()) {
   mustBeOpen(sub, now);
@@ -97,6 +107,8 @@ export function officeMe(sub: SubscriberRow, now: Date = new Date()) {
     subscriber: true as const,
     /** Their brokerage as it prints on a guest card; null until "My brokerage" is complete. */
     guestCard: problems.length ? null : guestCardBrokerage(broker),
+    /** Their brokerage as it prints on the lease confirmation and the two invoices; null until "How my brokerage is paid" is filled in too. */
+    documents: officeDocuments(sub),
     brokerProblems: problems,
   };
 }
@@ -364,11 +376,20 @@ export async function setOfficeFormActive(deps: OfficeDeps, sub: SubscriberRow, 
 /* ── documents ─────────────────────────────────────────────────────── */
 
 /**
- * The documents a subscriber can make today. The guest card prints their own brokerage. The lease
- * confirmation and the two invoices still carry Lifestyle Design Realty's wording, bank and tax details,
- * so they stay shut to subscribers until they print the subscriber's own.
+ * The documents a subscriber can make. The guest card needs "My brokerage". The lease confirmation and the
+ * two invoices need "How my brokerage is paid" as well: all three print the subscriber's own brokerage, and
+ * until that is complete they stay shut rather than print anyone else's.
  */
-export const OFFICE_DOC_KINDS: readonly LeasingKind[] = ["guest_card"];
+export function officeDocKinds(sub: SubscriberRow): readonly LeasingKind[] {
+  return officeDocuments(sub) ? LEASING_KINDS : ["guest_card"];
+}
+
+/** Their next apartment invoice number: their own initials and a count ("JD-0003"). Never the brokerage's "LDR-" run. */
+export async function officeNextInvoiceNumber(deps: OfficeDeps, sub: SubscriberRow) {
+  mustBeOpen(sub, nowOf(deps));
+  const used = (await deps.store.docs(sub.id)).filter((row) => row.subscriberId === sub.id && row.kind === "apartment_invoice").map((row) => row.invoiceNumber);
+  return { number: nextInvoiceNumber(sub.name, used, "") };
+}
 
 export async function officeDocs(deps: OfficeDeps, sub: SubscriberRow) {
   mustBeOpen(sub, nowOf(deps));
@@ -388,24 +409,34 @@ export async function officeDocs(deps: OfficeDeps, sub: SubscriberRow) {
 export async function saveOfficeDoc(deps: OfficeDeps, sub: SubscriberRow, input: { id?: number | null; kind: LeasingKind; communityHandle?: string | null; payload: Record<string, unknown>; sentTo?: string | null; markSent?: boolean }) {
   const now = nowOf(deps);
   mustBeOpen(sub, now);
-  if (!OFFICE_DOC_KINDS.includes(input.kind)) throw new OfficeError("bad_request", "That document is not open in your office yet. The guest card is.");
-  // A guest card never goes out in a brokerage's name until that brokerage's details are complete.
-  if (brokerProfileProblems(brokerProfileFromRow(sub)).length) throw new OfficeError("bad_request", "Finish My brokerage on your account page first. Your guest card prints your brokerage's details.");
+  // Nothing goes out in a brokerage's name until that brokerage's details are complete.
+  if (brokerProfileProblems(brokerProfileFromRow(sub)).length) throw new OfficeError("bad_request", "Finish My brokerage on your account page first. Your documents print your brokerage's details.");
+  if (!officeDocKinds(sub).includes(input.kind)) throw new OfficeError("bad_request", "Fill in \"How my brokerage is paid\" on your account page first. The lease confirmation and the invoices print it.");
   const raw = JSON.stringify(input.payload);
   if (raw.length > LEASING_PAYLOAD_MAX) throw new OfficeError("bad_request", "That document is too long to save. Shorten the notes.");
   const payload = parseLeasingPayload(raw);
   if (!payload) throw new OfficeError("bad_request", "That document could not be read.");
+  // An account or routing number is never kept, wherever it was typed.
+  if (holdsAccountNumber(payload.invoice?.remitNote) || holdsAccountNumber(payload.listing?.note)) throw new OfficeError("bad_request", ACCOUNT_NUMBER_MESSAGE);
   const community = input.communityHandle ? await deps.store.communityByHandle(input.communityHandle) : null;
+  const isListing = input.kind === "listing_invoice";
+  const invoiceNumber = (input.kind === "apartment_invoice" ? payload.invoice?.number : isListing ? payload.listing?.number : null)?.trim().slice(0, 40) || null;
   const values = {
-    kind: input.kind, communityId: community && community.status === "live" ? community.id : null,
-    clientName: payload.client.name?.trim().slice(0, 190) || null, clientEmail: payload.client.email?.trim().toLowerCase().slice(0, 320) || null, clientPhone: payload.client.phone?.trim().slice(0, 40) || null,
-    fubPersonId: payload.client.id?.slice(0, 80) || null, invoiceNumber: null, payload: raw, ...(input.markSent ? { sentTo: input.sentTo || null, sentAt: now } : {}),
+    kind: input.kind, communityId: !isListing && community && community.status === "live" ? community.id : null,
+    clientName: (isListing ? payload.listing?.ownerName : payload.client.name)?.trim().slice(0, 190) || null, clientEmail: (isListing ? payload.listing?.ownerEmail : payload.client.email)?.trim().toLowerCase().slice(0, 320) || null,
+    clientPhone: isListing ? null : payload.client.phone?.trim().slice(0, 40) || null,
+    fubPersonId: isListing ? null : payload.client.id?.slice(0, 80) || null, invoiceNumber, payload: raw, ...(input.markSent ? { sentTo: input.sentTo || null, sentAt: now } : {}),
   };
   if (input.id) {
     const existing = await deps.store.doc(input.id);
     if (!existing || existing.subscriberId !== sub.id || existing.kind !== input.kind) throw new OfficeError("not_found", "That document was not found.");
     await deps.store.updateDoc(existing.id, values);
     return { id: existing.id, lease: null };
+  }
+  // Their own invoice numbers never repeat. Only their own rows are looked at: another office's numbers are not theirs to see.
+  if (input.kind === "apartment_invoice" && invoiceNumber) {
+    const taken = (await deps.store.docs(sub.id)).some((row) => row.subscriberId === sub.id && row.kind === "apartment_invoice" && row.invoiceNumber?.toUpperCase() === invoiceNumber.toUpperCase());
+    if (taken) throw new OfficeError("bad_request", `Invoice ${invoiceNumber} is already used. Pick the next number.`);
   }
   const id = await deps.store.insertDoc({ ...values, locatorTeamId: SUBSCRIBER_TEAM_ID, subscriberId: sub.id });
   return { id, lease: null };

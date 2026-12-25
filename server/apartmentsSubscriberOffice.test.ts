@@ -5,7 +5,7 @@ import { sealCrmKey } from "./apartmentsSecrets";
 import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLeads";
 import {
   OFFICE_MAX_FORMS, OfficeError, SUBSCRIBER_TEAM_ID, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, ownPayHistory, revokeOfficeList,
-  saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, subscriberConsentText, subscriberListMessage, subscriberOwner, seesTeamPay, teamPayOn, type OfficeDeps, type OfficeStore, type OwnPay,
+  saveOfficeDoc, officeDocKinds, officeNextInvoiceNumber, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, subscriberConsentText, subscriberListMessage, subscriberOwner, seesTeamPay, teamPayOn, type OfficeDeps, type OfficeStore, type OwnPay,
 } from "./apartmentsSubscriberOffice";
 
 /* Made-up agents, clients, communities and keys only. Nothing leaves the test. */
@@ -89,6 +89,13 @@ function world(options: { teamPay?: boolean } = {}) {
 const jo = subscriber(1);
 const sam = subscriber(2);
 const refusal = async (work: () => Promise<unknown> | unknown) => { try { await work(); return null; } catch (error) { return error instanceof OfficeError ? error.kind : "other"; } };
+/** Jo with "How my brokerage is paid" filled in: the lease confirmation and the invoices are open. */
+const paidJo = subscriber(1, { brokerLegalName: "Hill Country Homes, LLC", brokerTaxId: "12-3456789", brokerPayBy: "portal", brokerPayNote: null });
+const leaseDoc = (invoice: { number?: string; remitNote?: string } = {}) => ({
+  agent: { name: "Jo Rivers", email: "agent1@example.com", phone: "512-555-0101" }, client: { id: null, name: "Ana Client", email: "Ana@Example.com", phone: "512-555-0199" },
+  confirmation: { community: "Community A", management: "Mgmt Co", managerName: "", billingAddress: "", leasingEmail: "", moveIn: "2027-01-15", unit: "214B", rent: "1800", ner: "", term: "12", basis: "gross", percent: "75", amount: "1350" },
+  ...(invoice.number ? { invoice: { number: invoice.number, date: "2026-12-24", firstInvoice: false, portal: "", stevenNotified: false, payMethod: "portal", remitNote: invoice.remitNote ?? "", inFub: false, certified: true, sendTo: "" } } : {}),
+});
 const guestCard = (name = "Ana Client") => ({ agent: { name: "Jo Rivers", email: "agent1@example.com", phone: "512-555-0101" }, client: { id: null, name, email: "ana@example.com", phone: "512-555-0199" }, guest: { community: "Community A", leasingContact: "", leasingEmail: "", moveIn: "", budget: "", unitType: "", notes: "" } });
 
 describe("the owner's switch", () => {
@@ -294,11 +301,60 @@ describe("documents", () => {
     expect(w.docs.map((doc) => doc.clientName)).toEqual(["Ana Client", "Ana Client"]);
   });
 
-  it("keeps the documents that still print our brokerage shut, and needs their brokerage for a guest card", async () => {
+  it("keeps the lease confirmation and the invoices shut until they said how their brokerage is paid, and needs their brokerage for a guest card", async () => {
     const w = world();
     for (const kind of ["lease_confirmation", "apartment_invoice", "listing_invoice"] as const) expect(await refusal(() => saveOfficeDoc(w.deps, jo, { kind, payload: guestCard() }))).toBe("bad_request");
     expect(await refusal(() => saveOfficeDoc(w.deps, subscriber(1, { brokerName: null }), { kind: "guest_card", payload: guestCard() }))).toBe("bad_request");
+    // Paid details alone are not enough: My brokerage has to be complete too.
+    expect(await refusal(() => saveOfficeDoc(w.deps, subscriber(1, { brokerName: null, brokerPayBy: "check" }), { kind: "lease_confirmation", payload: leaseDoc() }))).toBe("bad_request");
     expect(w.docs).toHaveLength(0);
+    expect(officeDocKinds(jo)).toEqual(["guest_card"]);
+    expect(officeMe(jo, NOW).documents).toBeNull();
+    expect(officeDocKinds(subscriber(1, { brokerPayBy: "wire" }))).toEqual(["guest_card"]);
+    // A stored tax number that is not an EIN (it cannot be saved that way) is dropped, never printed.
+    expect(officeMe(subscriber(1, { brokerPayBy: "check", brokerTaxId: "123-45-6789" }), NOW).documents?.docFooter).toBe("Hill Country Homes • TX Brokerage License #9001234");
+  });
+
+  it("opens all four once their brokerage and how it is paid are on file, printing theirs and never ours", async () => {
+    const w = world();
+    expect(officeDocKinds(paidJo)).toEqual(["guest_card", "lease_confirmation", "apartment_invoice", "listing_invoice"]);
+    const documents = officeMe(paidJo, NOW).documents!;
+    expect(documents).toMatchObject({ name: "Hill Country Homes", legalName: "Hill Country Homes, LLC", ours: false, invoiceLead: "", docFooter: "Hill Country Homes, LLC • EIN 12-3456789 • TX Brokerage License #9001234" });
+    expect(documents.payMethods.map((method) => method.key)).toEqual(["portal", "check", "broker"]);
+    expect(JSON.stringify(documents)).not.toMatch(/lifestyle|LDR|steven|26031|99-1495874|512-921-1502|zelle/i);
+
+    const confirmation = await saveOfficeDoc(w.deps, paidJo, { kind: "lease_confirmation", communityHandle: H(1), payload: leaseDoc(), sentTo: "lee@community.example", markSent: true });
+    // Their lease stays theirs to step by hand: nothing here touches a lease or Follow Up Boss.
+    expect(confirmation.lease).toBeNull();
+    expect(w.leases).toHaveLength(0);
+    expect(await officeNextInvoiceNumber(w.deps, paidJo)).toEqual({ number: "JR-0001" });
+    await saveOfficeDoc(w.deps, paidJo, { kind: "apartment_invoice", communityHandle: H(1), payload: leaseDoc({ number: "JR-0001" }) });
+    await saveOfficeDoc(w.deps, paidJo, { kind: "listing_invoice", communityHandle: H(1), payload: { agent: leaseDoc().agent, client: { id: null, name: "", email: "", phone: "" }, listing: { ownerName: "Pat Owner", ownerEmail: "Pat@Example.com", number: "7", date: "2026-12-24", address: "136 Caterpillar", amount: "1725", zelle: true, ach: false, poBox: true, note: "" } } });
+    expect(w.docs.map((doc) => [doc.kind, doc.subscriberId, doc.locatorTeamId, doc.communityId, doc.clientName, doc.clientEmail, doc.invoiceNumber])).toEqual([
+      ["lease_confirmation", 1, SUBSCRIBER_TEAM_ID, 1, "Ana Client", "ana@example.com", null], ["apartment_invoice", 1, SUBSCRIBER_TEAM_ID, 1, "Ana Client", "ana@example.com", "JR-0001"], ["listing_invoice", 1, SUBSCRIBER_TEAM_ID, null, "Pat Owner", "pat@example.com", "7"],
+    ]);
+    expect(await officeNextInvoiceNumber(w.deps, paidJo)).toEqual({ number: "JR-0002" });
+    expect((await officeDocs(w.deps, paidJo)).map((doc) => doc.kind).sort()).toEqual(["apartment_invoice", "lease_confirmation", "listing_invoice"]);
+    expect(await officeDocs(w.deps, sam)).toEqual([]);
+  });
+
+  it("never repeats one of their invoice numbers, never looks at another office's, and keeps no account number", async () => {
+    const w = world();
+    const paidSam = subscriber(2, { brokerPayBy: "check" });
+    await saveOfficeDoc(w.deps, paidJo, { kind: "apartment_invoice", payload: leaseDoc({ number: "JR-0001" }) });
+    expect(await refusal(() => saveOfficeDoc(w.deps, paidJo, { kind: "apartment_invoice", payload: leaseDoc({ number: "jr-0001" }) }))).toBe("bad_request");
+    // The team's "LDR-" numbers and another office's numbers are not theirs: the same number there does not block, and is not counted.
+    w.docs.push({ ...w.docs[0], id: 903, subscriberId: null, locatorTeamId: 7, invoiceNumber: "JR-0044" });
+    await saveOfficeDoc(w.deps, paidSam, { kind: "apartment_invoice", payload: leaseDoc({ number: "JR-0001" }) });
+    expect(await officeNextInvoiceNumber(w.deps, paidJo)).toEqual({ number: "JR-0002" });
+    expect(await officeNextInvoiceNumber(w.deps, paidSam)).toEqual({ number: "SO-0001" });
+    const before = w.docs.length;
+    expect(await refusal(() => saveOfficeDoc(w.deps, paidJo, { kind: "apartment_invoice", payload: leaseDoc({ number: "JR-0002", remitNote: "Routing 111000025 account 000123456789" }) }))).toBe("bad_request");
+    expect(w.docs).toHaveLength(before);
+    expect(JSON.stringify(w.docs)).not.toContain("111000025");
+    const shut = subscriber(1, { brokerPayBy: "check", status: "canceled", periodEndsAt: inDays(-1) });
+    expect(await refusal(() => officeNextInvoiceNumber(w.deps, shut))).toBe("closed");
+    expect(await refusal(() => saveOfficeDoc(w.deps, shut, { kind: "lease_confirmation", payload: leaseDoc() }))).toBe("closed");
   });
 });
 

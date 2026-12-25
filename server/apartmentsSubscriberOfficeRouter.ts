@@ -12,7 +12,7 @@ import { publicProcedure, router } from "./_core/trpc";
 import { searchSubscriberClients } from "./apartmentsSubscriberCrm";
 import {
   OfficeError, SUBSCRIBER_TEAM_PAY_SETTING, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, officeOpen, ownPayHistory, revokeOfficeList,
-  saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, teamPayOn, type OfficeDeps, type OfficeStore,
+  saveOfficeDoc, officeNextInvoiceNumber, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, teamPayOn, type OfficeDeps, type OfficeStore,
 } from "./apartmentsSubscriberOffice";
 import { licenseLookedAt, subscriberFromRequest } from "./apartmentsSubscriberRouter";
 import type { SubscriberRow } from "./apartmentsSubscribers";
@@ -160,6 +160,7 @@ export const apartmentsOfficeRouter = router({
   setFormActive: publicProcedure.input(z.object({ id: z.number().int().positive(), active: z.boolean() })).mutation(async ({ input, ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => setOfficeFormActive(deps, sub, input)); }),
 
   docs: publicProcedure.query(async ({ ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => officeDocs(deps, sub)); }),
+  nextInvoiceNumber: publicProcedure.query(async ({ ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => officeNextInvoiceNumber(deps, sub)); }),
   saveDoc: publicProcedure.input(z.object({
     id: z.number().int().positive().nullish(), kind: z.enum(LEASING_KINDS), communityHandle: handleInput.nullish(), payload: z.record(z.string(), z.unknown()), sentTo: z.string().trim().max(320).nullish(), markSent: z.boolean().default(false),
   })).mutation(async ({ input, ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => saveOfficeDoc(deps, sub, input)); }),

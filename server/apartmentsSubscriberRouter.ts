@@ -13,7 +13,7 @@ import { publicProcedure, router } from "./_core/trpc";
 import {
   finishSubscriberCode,
   presentSubscriber,
-  saveBrokerProfile,
+  saveBrokerProfile, saveBrokerBilling,
   saveNoticeLink,
   signOutSubscriber,
   startSubscriberCode,
@@ -230,6 +230,12 @@ export const apartmentsSubscriberRouter = router({
     const { row, store } = await requireSubscriber(ctx.req, ctx.res);
     const saved = await saveBrokerProfile(store, row.id, input);
     return { ok: true as const, broker: saved.profile, brokerProblems: saved.problems };
+  }),
+
+  /** How their brokerage is paid: what the lease confirmation and the invoices print. Never a bank detail. */
+  saveBilling: publicProcedure.input(z.object({ legalName: z.string().max(300), taxId: z.string().max(40), payBy: z.enum(["", "check", "portal", "broker"]), payNote: z.string().max(400) })).mutation(async ({ ctx, input }) => {
+    const { row, store } = await requireSubscriber(ctx.req, ctx.res);
+    return saveBrokerBilling(store, row.id, input);
   }),
 
   /** Their brokerage's own IABS link, for the foot of the pages their clients see. */

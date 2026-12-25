@@ -26,6 +26,13 @@ export const LEASING_KIND_HELP: Record<LeasingKind, string> = {
   listing_invoice: "Invoice your lease listing client directly. Billed to the property owner. Matches our QuickBooks invoice format.",
 };
 
+/** The same, for an outside agent on the subscription: nothing here speaks of our books or our steps. */
+export const LEASING_KIND_HELP_OUTSIDE: Record<LeasingKind, string> = {
+  ...LEASING_KIND_HELP,
+  apartment_invoice: "Complete the Lease Confirmation first. Lease details carry over. Your invoice number is filled in for you.",
+  listing_invoice: "Invoice your lease listing client directly. Billed to the property owner.",
+};
+
 /** The brokerage details printed on the documents, as in Steven's file. */
 export const LDR_LEASING = {
   brand: "LIFESTYLE DESIGN REALTY",
@@ -53,6 +60,10 @@ export const VENDOR_PORTALS = ["Rent Cafe", "Net Vendor", "OPS Technology", "Oth
 
 export const PAY_METHODS = ["ach", "zelle", "check", "portal"] as const;
 export type PayMethod = (typeof PAY_METHODS)[number];
+/** How an outside agent's brokerage can be paid. No Zelle and no ACH: the site never asks for or prints anyone's bank details. */
+export const OUTSIDE_PAY_METHODS = ["check", "portal", "broker"] as const;
+export type OutsidePayMethod = (typeof OUTSIDE_PAY_METHODS)[number];
+export type AnyPayMethod = PayMethod | OutsidePayMethod;
 export const PAY_METHOD_LABELS: Record<PayMethod, string> = {
   ach: "ACH (contact broker for bank info)",
   zelle: `Zelle (${LDR_LEASING.email})`,
@@ -104,7 +115,7 @@ export type ApartmentInvoiceFields = {
   firstInvoice: boolean;
   portal: string;
   stevenNotified: boolean;
-  payMethod: PayMethod | "";
+  payMethod: AnyPayMethod | "";
   remitNote: string;
   inFub: boolean;
   certified: boolean;
@@ -127,7 +138,7 @@ export type ListingInvoiceFields = {
 export const blankGuestCard: GuestCardFields = { community: "", leasingContact: "", leasingEmail: "", moveIn: "", budget: "", unitType: "", notes: "" };
 export const blankLeaseConfirmation: LeaseConfirmationFields = { community: "", management: "", managerName: "", billingAddress: "", leasingEmail: "", moveIn: "", unit: "", rent: "", ner: "", term: "", basis: "gross", percent: "", amount: "" };
 export const blankApartmentInvoice = (today: string): ApartmentInvoiceFields => ({ number: "", date: today, firstInvoice: false, portal: "", stevenNotified: false, payMethod: "", remitNote: "", inFub: false, certified: false, sendTo: "" });
-export const blankListingInvoice = (today: string): ListingInvoiceFields => ({ ownerName: "", ownerEmail: "", number: "", date: today, address: "", amount: "", zelle: true, ach: false, poBox: true, note: LDR_LEASING.listingNote });
+export const blankListingInvoice = (today: string, brokerage?: Pick<DocumentBrokerage, "listingNote">): ListingInvoiceFields => ({ ownerName: "", ownerEmail: "", number: "", date: today, address: "", amount: "", zelle: true, ach: false, poBox: true, note: (brokerage ?? LDR_LEASING).listingNote });
 
 /* ── numbers and dates ─────────────────────────────────────────────── */
 
@@ -223,8 +234,9 @@ export function agentInitials(name: string): string {
  * from the highest number that locator has already used. Each locator has
  * their own run so two people invoicing on the same day never collide.
  */
-export function nextInvoiceNumber(agentName: string, used: Array<string | null | undefined>): string {
-  const prefix = `LDR-${agentInitials(agentName)}-`;
+export function nextInvoiceNumber(agentName: string, used: Array<string | null | undefined>, lead: string = "LDR-"): string {
+  // An outside agent's numbers carry their own initials only ("JD-0001"): `lead` is "" for them.
+  const prefix = `${lead}${agentInitials(agentName)}-`;
   let highest = 0;
   for (const value of used) {
     if (!value || !value.toUpperCase().startsWith(prefix)) continue;
@@ -236,9 +248,20 @@ export function nextInvoiceNumber(agentName: string, used: Array<string | null |
 
 /* ── checks before sending ─────────────────────────────────────────── */
 
+/**
+ * True when a line holds a long run of digits (eight or more, spaces, dots and dashes between them ignored):
+ * an account or routing number. An outside agent's documents never carry one, and the site never stores one.
+ */
+export function holdsAccountNumber(text: string | null | undefined): boolean {
+  return /\d(?:[\s.-]?\d){7,}/.test(text ?? "");
+}
+export const ACCOUNT_NUMBER_MESSAGE = "Take the long number out of the notes. Account and routing numbers do not go on this site; your broker gives those out directly.";
+
 /** Why a document should not go out yet. Empty means good to send. */
-export function leasingBlockers(kind: LeasingKind, input: { agent: LeasingAgent; client: LeasingClient; guest?: GuestCardFields; confirmation?: LeaseConfirmationFields; invoice?: ApartmentInvoiceFields; listing?: ListingInvoiceFields }): string[] {
+export function leasingBlockers(kind: LeasingKind, input: { agent: LeasingAgent; client: LeasingClient; guest?: GuestCardFields; confirmation?: LeaseConfirmationFields; invoice?: ApartmentInvoiceFields; listing?: ListingInvoiceFields }, brokerage: Pick<DocumentBrokerage, "ours"> = { ours: true }): string[] {
   const out: string[] = [];
+  // Steven's two stops (tell Steven, the Follow Up Boss deal room) are this brokerage's own. An outside agent keeps the accuracy tick.
+  const ours = brokerage.ours;
   if (!input.agent.name.trim()) out.push("Add your name.");
   if (kind === "guest_card") {
     if (!input.client.name.trim()) out.push("Add the client's name.");
@@ -256,9 +279,10 @@ export function leasingBlockers(kind: LeasingKind, input: { agent: LeasingAgent;
     if (!invoice?.number.trim()) out.push("Add the invoice number.");
     if (!lease || (toNumber(lease.amount) ?? 0) <= 0) out.push("Add the commission amount.");
     if (lease && commissionMismatch(lease)) out.push("The percent and the dollar amount do not match. Check them.");
-    if (invoice?.firstInvoice && !invoice.stevenNotified) out.push("Notify Steven before emailing this invoice.");
-    if (!invoice?.inFub) out.push("Confirm the lease doc is in the FUB deal room first.");
+    if (ours && invoice?.firstInvoice && !invoice.stevenNotified) out.push("Notify Steven before emailing this invoice.");
+    if (ours && !invoice?.inFub) out.push("Confirm the lease doc is in the FUB deal room first.");
     if (!invoice?.certified) out.push("Certify that all information is accurate before emailing.");
+    if (!ours && invoice && holdsAccountNumber(invoice.remitNote)) out.push(ACCOUNT_NUMBER_MESSAGE);
   }
   if (kind === "listing_invoice") {
     const listing = input.listing;
@@ -266,6 +290,7 @@ export function leasingBlockers(kind: LeasingKind, input: { agent: LeasingAgent;
     if (!listing?.number.trim()) out.push("Add the invoice number.");
     if (!listing?.address.trim()) out.push("Add the property address.");
     if (!listing || (toNumber(listing.amount) ?? 0) <= 0) out.push("Add the commission amount.");
+    if (!ours && listing && holdsAccountNumber(listing.note)) out.push(ACCOUNT_NUMBER_MESSAGE);
   }
   return out;
 }
@@ -276,7 +301,6 @@ const dash = (value: string | null | undefined) => (value && value.trim() ? valu
 const blankLine = "______________";
 const orBlank = (value: string) => (value.trim() ? value.trim() : blankLine);
 const lines = (rows: Array<string | null | false | undefined>) => rows.filter((row): row is string => typeof row === "string").join("\n");
-const footer = (agentName: string) => `${LDR_LEASING.legalName} • ${LDR_LEASING.ein} • ${dash(agentName)}`;
 const letterhead = `${LDR_LEASING.brand}\n${LDR_LEASING.poBox} • ${LDR_LEASING.cityLine}\n${LDR_LEASING.phone} • ${LDR_LEASING.email}`;
 
 /**
@@ -300,6 +324,58 @@ export type GuestCardBrokerage = {
 export const LDR_GUEST_CARD: GuestCardBrokerage = {
   letterhead, intro: LDR_LEASING.guestCardIntro, noticeTitle: LDR_LEASING.guestCardNoticeTitle, notice: LDR_LEASING.guestCardNotice,
   agentLine: LDR_LEASING.agentLine, registeredBy: "LDR", footerName: `${LDR_LEASING.legalName} • ${LDR_LEASING.ein}`,
+};
+
+/**
+ * The brokerage all four documents are printed for (Dec 24, 2026). Lifestyle Design Realty by default, word for
+ * word as Steven wrote them (server/apartmentsDocBrokerage.test.ts compares every document with a copy taken
+ * before this type existed). An outside agent on the subscription gets their own brokerage instead, built by
+ * documentBrokerage in shared/apartmentsSubscription.ts: their name, address, license and broker, and never a
+ * bank detail of anyone's. It is plain data, so the server can hand it to the page.
+ */
+export type DocumentBrokerage = GuestCardBrokerage & {
+  /** The name in an email's subject line. */
+  name: string;
+  legalName: string;
+  /** True for Lifestyle Design Realty only: Steven's stops on the invoice and the Follow Up Boss deal room. */
+  ours: boolean;
+  payTerms: string;
+  /** The sentence the leasing office signs under on the lease confirmation. */
+  confirmationSignature: string;
+  /** The last line of the lease confirmation and the apartment invoice, before the agent's name. */
+  docFooter: string;
+  /** What an apartment invoice number starts with, before the agent's initials. */
+  invoiceLead: string;
+  /** The ways to pay offered on the apartment invoice, with the "Remit To" lines each one prints. */
+  payMethods: Array<{ key: AnyPayMethod; label: string; remit: string[] }>;
+  vendorNoteTitle: string;
+  /** Said to the agent on screen when it is the first invoice to a community. */
+  vendorAction: string;
+  /** Printed on that first invoice. "{portal}" is where the vendor portal's name goes. */
+  vendorNote: string;
+  /** The lease listing invoice: the lines under INVOICE, the boxed mark top right (none when null), the payment lines it can carry, its starting note and its last line. */
+  listingHeader: string[];
+  listingMark: [string, string] | null;
+  listingPay: Array<{ key: "zelle" | "ach" | "poBox"; label: string; line: string }>;
+  listingNote: string;
+  listingFooter: string;
+};
+export const LDR_DOCUMENTS: DocumentBrokerage = {
+  ...LDR_GUEST_CARD,
+  name: "Lifestyle Design Realty", legalName: LDR_LEASING.legalName, ours: true, payTerms: LDR_LEASING.payTerms, confirmationSignature: LDR_LEASING.confirmationSignature,
+  docFooter: `${LDR_LEASING.legalName} • ${LDR_LEASING.ein}`, invoiceLead: "LDR-",
+  payMethods: PAY_METHODS.map((key) => ({ key, label: PAY_METHOD_LABELS[key], remit: PAY_METHOD_REMIT[key] })),
+  vendorNoteTitle: LDR_LEASING.vendorNoteTitle, vendorAction: LDR_LEASING.vendorAction,
+  vendorNote: `LDR is already a compliant vendor. The GM or AM at this community needs to invite or approve LDR in {portal}. Contact Steven Van Orden at ${LDR_LEASING.phone}.`,
+  listingHeader: [LDR_LEASING.legalName, LDR_LEASING.poBox, LDR_LEASING.cityLine, LDR_LEASING.listingEmail, LDR_LEASING.listingPhone],
+  listingMark: ["LIFESTYLE DESIGN", "REALTY"],
+  listingPay: [
+    { key: "zelle", label: "Include Zelle option", line: "Payment can be made via Zelle to Steven@lifestyledesignrealty.com" },
+    { key: "ach", label: "Include ACH option (contact broker for bank info)", line: `ACH payment available — contact broker at ${LDR_LEASING.phone} or ${LDR_LEASING.email} for bank information` },
+    { key: "poBox", label: `Include check / PO Box option (${LDR_LEASING.poBox}, ${LDR_LEASING.cityLine})`, line: `Checks payable to ${LDR_LEASING.legalName} • ${LDR_LEASING.poBox}, ${LDR_LEASING.cityLine}` },
+  ],
+  listingNote: LDR_LEASING.listingNote,
+  listingFooter: `${LDR_LEASING.legalName} • ${LDR_LEASING.ein} • ${LDR_LEASING.poBox}, ${LDR_LEASING.cityLine}`,
 };
 
 export function guestCardText(agent: LeasingAgent, client: LeasingClient, guest: GuestCardFields, today: string, brokerage: GuestCardBrokerage = LDR_GUEST_CARD): string {
@@ -339,10 +415,10 @@ export function guestCardText(agent: LeasingAgent, client: LeasingClient, guest:
   ]);
 }
 
-export function leaseConfirmationText(agent: LeasingAgent, client: LeasingClient, lease: LeaseConfirmationFields, today: string): string {
+export function leaseConfirmationText(agent: LeasingAgent, client: LeasingClient, lease: LeaseConfirmationFields, today: string, brokerage: DocumentBrokerage = LDR_DOCUMENTS): string {
   const hasPercent = lease.percent.trim() !== "";
   return lines([
-    letterhead,
+    brokerage.letterhead,
     "",
     "LEASE CONFIRMATION",
     `Community: ${dash(lease.community)}`,
@@ -362,7 +438,7 @@ export function leaseConfirmationText(agent: LeasingAgent, client: LeasingClient
     `Monthly Rent: ${lease.rent.trim() ? `$${money2(lease.rent)}` : blankLine}`,
     `Net Effective Rent (NER): ${lease.ner.trim() ? `$${money2(lease.ner)}` : blankLine}`,
     `Lease Term: ${lease.term.trim() ? `${lease.term.trim()} months` : blankLine}`,
-    `Payment Terms: ${LDR_LEASING.payTerms}`,
+    `Payment Terms: ${brokerage.payTerms}`,
     "",
     "COMMISSION AGREEMENT",
     `Commission Based On: ${hasPercent ? basisLabel(lease.basis) : blankLine}`,
@@ -374,33 +450,35 @@ export function leaseConfirmationText(agent: LeasingAgent, client: LeasingClient
     `Contact: ${orBlank(lease.managerName)}`,
     "",
     "CONFIRMATION & SIGNATURE",
-    LDR_LEASING.confirmationSignature,
+    brokerage.confirmationSignature,
     "",
     `Leasing Staff Signature: ${blankLine}`,
     `Printed Name & Title: ${blankLine}`,
     `Date: ${blankLine}`,
     `Management Company: ${blankLine}`,
     "",
-    `${LDR_LEASING.legalName} • ${LDR_LEASING.ein} • Agent: ${dash(agent.name)}`,
+    `${brokerage.docFooter} • Agent: ${dash(agent.name)}`,
   ]);
 }
 
 /** The "Remit To" lines on the apartment invoice. */
-export function remitLines(invoice: Pick<ApartmentInvoiceFields, "payMethod" | "remitNote">): string[] {
-  return [...(invoice.payMethod ? PAY_METHOD_REMIT[invoice.payMethod] : []), ...(invoice.remitNote.trim() ? [invoice.remitNote.trim()] : [])];
+export function remitLines(invoice: Pick<ApartmentInvoiceFields, "payMethod" | "remitNote">, brokerage: Pick<DocumentBrokerage, "payMethods"> = LDR_DOCUMENTS): string[] {
+  // A method this brokerage does not offer prints nothing: an outside agent's invoice can never carry our Zelle or ACH line.
+  const method = brokerage.payMethods.find((entry) => entry.key === invoice.payMethod);
+  return [...(method ? method.remit : []), ...(invoice.remitNote.trim() ? [invoice.remitNote.trim()] : [])];
 }
 
 /** The vendor note printed when this is the first invoice to a community. */
-export function vendorNote(invoice: Pick<ApartmentInvoiceFields, "firstInvoice" | "portal">): string | null {
+export function vendorNote(invoice: Pick<ApartmentInvoiceFields, "firstInvoice" | "portal">, brokerage: Pick<DocumentBrokerage, "vendorNote"> = LDR_DOCUMENTS): string | null {
   if (!invoice.firstInvoice) return null;
-  return `LDR is already a compliant vendor. The GM or AM at this community needs to invite or approve LDR in ${invoice.portal.trim() || "their vendor portal"}. Contact Steven Van Orden at ${LDR_LEASING.phone}.`;
+  return brokerage.vendorNote.split("{portal}").join(invoice.portal.trim() || "their vendor portal");
 }
 
-export function apartmentInvoiceText(agent: LeasingAgent, client: LeasingClient, lease: LeaseConfirmationFields, invoice: ApartmentInvoiceFields): string {
-  const remit = remitLines(invoice);
-  const vendor = vendorNote(invoice);
+export function apartmentInvoiceText(agent: LeasingAgent, client: LeasingClient, lease: LeaseConfirmationFields, invoice: ApartmentInvoiceFields, brokerage: DocumentBrokerage = LDR_DOCUMENTS): string {
+  const remit = remitLines(invoice, brokerage);
+  const vendor = vendorNote(invoice, brokerage);
   return lines([
-    letterhead,
+    brokerage.letterhead,
     "",
     `INVOICE # ${dash(invoice.number)}`,
     `Date: ${invoice.date ? longDate(invoice.date) : "—"}`,
@@ -424,40 +502,32 @@ export function apartmentInvoiceText(agent: LeasingAgent, client: LeasingClient,
     `Rent: $${money2(lease.rent)} | NER: $${money2(lease.ner)} | ${lease.percent.trim() || "0"}% of ${basisLabel(lease.basis)}`,
     `Amount: $${money2(lease.amount)}`,
     "",
-    `Payment Terms: ${LDR_LEASING.payTerms}`,
+    `Payment Terms: ${brokerage.payTerms}`,
     `Total Due: $${money2(lease.amount)}`,
     remit.length ? `\nREMIT TO\n${remit.join("\n")}` : null,
-    vendor ? `\n${LDR_LEASING.vendorNoteTitle}\n${vendor}` : null,
+    vendor ? `\n${brokerage.vendorNoteTitle}\n${vendor}` : null,
     "",
-    footer(agent.name),
+    `${brokerage.docFooter} • ${dash(agent.name)}`,
   ]);
 }
 
 /** The payment lines on the lease listing invoice. */
-export function listingPaymentLines(listing: Pick<ListingInvoiceFields, "zelle" | "ach" | "poBox">): string[] {
-  return [
-    ...(listing.zelle ? ["Payment can be made via Zelle to Steven@lifestyledesignrealty.com"] : []),
-    ...(listing.ach ? [`ACH payment available — contact broker at ${LDR_LEASING.phone} or ${LDR_LEASING.email} for bank information`] : []),
-    ...(listing.poBox ? [`Checks payable to ${LDR_LEASING.legalName} • ${LDR_LEASING.poBox}, ${LDR_LEASING.cityLine}`] : []),
-  ];
+export function listingPaymentLines(listing: Pick<ListingInvoiceFields, "zelle" | "ach" | "poBox">, brokerage: Pick<DocumentBrokerage, "listingPay"> = LDR_DOCUMENTS): string[] {
+  return brokerage.listingPay.filter((entry) => listing[entry.key]).map((entry) => entry.line);
 }
 
-export function listingInvoiceText(listing: ListingInvoiceFields): string {
-  const pay = listingPaymentLines(listing);
+export function listingInvoiceText(listing: ListingInvoiceFields, brokerage: DocumentBrokerage = LDR_DOCUMENTS): string {
+  const pay = listingPaymentLines(listing, brokerage);
   const amount = money2(listing.amount);
   return lines([
     "INVOICE",
-    LDR_LEASING.legalName,
-    LDR_LEASING.poBox,
-    LDR_LEASING.cityLine,
-    LDR_LEASING.listingEmail,
-    LDR_LEASING.listingPhone,
+    ...brokerage.listingHeader,
     "",
     `Bill to: ${dash(listing.ownerName)}`,
     `Ship to: ${dash(listing.ownerName)}`,
     "",
     `Invoice no.: ${dash(listing.number)}`,
-    `Terms: ${LDR_LEASING.payTerms}`,
+    `Terms: ${brokerage.payTerms}`,
     `Invoice date: ${listing.date ? mdyDate(listing.date) : "—"}`,
     "",
     `1. Residential Lease Invoice — ${dash(listing.address)}`,
@@ -467,19 +537,20 @@ export function listingInvoiceText(listing: ListingInvoiceFields): string {
     pay.length ? `\n${pay.join("\n")}` : null,
     listing.note.trim() ? `\nNote to customer\n${listing.note.trim()}` : null,
     "",
-    `${LDR_LEASING.legalName} • ${LDR_LEASING.ein} • ${LDR_LEASING.poBox}, ${LDR_LEASING.cityLine}`,
+    brokerage.listingFooter,
   ]);
 }
 
 /* ── sending ───────────────────────────────────────────────────────── */
 
-export function leasingSubject(kind: LeasingKind, input: { clientName: string; community?: string; number?: string; address?: string; /** A subscriber's own brokerage, for their guest card. Ours when left out. */ brokerage?: string | null }): string {
+export function leasingSubject(kind: LeasingKind, input: { clientName: string; community?: string; number?: string; address?: string; /** A subscriber's own brokerage, for their guest card. Ours when left out. */ brokerage?: string | null; /** Their brokerage's legal name, for the lease listing invoice. Ours when left out. */ legalName?: string | null }): string {
+  const name = input.brokerage?.trim() || "Lifestyle Design Realty";
   const client = input.clientName.trim();
   const community = input.community?.trim();
-  if (kind === "guest_card") return `Guest Card: ${client || "prospect"}${community ? ` at ${community}` : ""} (${input.brokerage?.trim() || "Lifestyle Design Realty"})`;
-  if (kind === "lease_confirmation") return `Lease Confirmation: ${client || "resident"}${community ? ` at ${community}` : ""} (Lifestyle Design Realty)`;
-  if (kind === "apartment_invoice") return `Invoice ${input.number?.trim() || ""}${community ? `: ${community}` : ""}${client ? `, ${client}` : ""} (Lifestyle Design Realty)`.replace(/\s+/g, " ");
-  return `Invoice ${input.number?.trim() || ""}${input.address?.trim() ? `: ${input.address.trim()}` : ""} (Lifestyle Design Realty, LLC)`.replace(/\s+/g, " ");
+  if (kind === "guest_card") return `Guest Card: ${client || "prospect"}${community ? ` at ${community}` : ""} (${name})`;
+  if (kind === "lease_confirmation") return `Lease Confirmation: ${client || "resident"}${community ? ` at ${community}` : ""} (${name})`;
+  if (kind === "apartment_invoice") return `Invoice ${input.number?.trim() || ""}${community ? `: ${community}` : ""}${client ? `, ${client}` : ""} (${name})`.replace(/\s+/g, " ");
+  return `Invoice ${input.number?.trim() || ""}${input.address?.trim() ? `: ${input.address.trim()}` : ""} (${input.legalName?.trim() || "Lifestyle Design Realty, LLC"})`.replace(/\s+/g, " ");
 }
 
 /**

@@ -274,6 +274,13 @@
       "when": 1798157465443,
       "tag": "0038_apartment_subscriber_iabs",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "5",
+      "when": 1798159320142,
+      "tag": "0039_apartment_subscriber_billing",
+      "breakpoints": true
     }
   ]
 }

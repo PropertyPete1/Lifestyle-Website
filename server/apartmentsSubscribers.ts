@@ -7,6 +7,7 @@ import {
   SUBSCRIPTION_PLAN,
   SUBSCRIPTION_TRIAL_DAYS,
   brokerProfileFromRow,
+  brokerBillingFromRow, brokerBillingProblems, brokerBillingRefusals, cleanBrokerBilling, type BrokerBilling,
   brokerProfileProblems,
   cleanBrokerProfile,
   cleanSignUp,
@@ -185,6 +186,19 @@ export async function saveBrokerProfile(store: SubscriberStore, subscriberId: nu
   return { profile, problems: brokerProfileProblems(profile) };
 }
 
+/**
+ * Saves how their brokerage is paid, for the lease confirmation and the invoices. A number that is not an EIN,
+ * or a line holding an account number, is refused and nothing is stored. Returns what is still missing.
+ */
+export async function saveBrokerBilling(store: SubscriberStore, subscriberId: number, input: BrokerBilling): Promise<{ ok: true; billing: BrokerBilling; problems: string[] } | { ok: false; message: string }> {
+  const refused = brokerBillingRefusals(input);
+  if (refused.length) return { ok: false, message: refused[0] };
+  const billing = cleanBrokerBilling(input);
+  const orNull = (value: string) => value || null;
+  await store.update(subscriberId, { brokerLegalName: orNull(billing.legalName), brokerTaxId: orNull(billing.taxId), brokerPayBy: orNull(billing.payBy), brokerPayNote: orNull(billing.payNote) });
+  return { ok: true, billing, problems: brokerBillingProblems(billing) };
+}
+
 /** Saves their brokerage's IABS link. Blank takes it away; anything that is not a plain https address is refused. */
 export async function saveNoticeLink(store: SubscriberStore, subscriberId: number, typed: string): Promise<{ ok: true; iabsUrl: string | null } | { ok: false; message: string }> {
   const text = typed.trim();
@@ -214,6 +228,9 @@ export function presentSubscriber(row: SubscriberRow, now: Date = new Date()) {
     monthlyEmail: row.emailOptOutAt === null,
     broker,
     brokerProblems: brokerProfileProblems(broker),
+    /** How their brokerage is paid, for the lease confirmation and the invoices, and what is still missing there. */
+    billing: brokerBillingFromRow(row),
+    billingProblems: brokerBillingProblems(brokerBillingFromRow(row)),
     /** Their own brokerage's IABS link, shown on the pages their clients see. */
     iabsUrl: tidyNoticeUrl(row.brokerIabsUrl) || null,
     status: row.status,

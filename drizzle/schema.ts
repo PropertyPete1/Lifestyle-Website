@@ -1093,6 +1093,14 @@ export const apartmentSubscribers = mysqlTable(
     brokerCityLine: varchar("broker_city_line", { length: 120 }),
     /** A link to their own brokerage's Information About Brokerage Services form, shown on the pages their clients see. https only. */
     brokerIabsUrl: varchar("broker_iabs_url", { length: 500 }),
+    /**
+     * For the lease confirmation and the invoices (shared/apartmentsSubscription.ts, BrokerBilling): the name a check is made out to,
+     * an optional EIN, how the brokerage is paid (check, portal or "contact my broker") and one optional line. Never a bank detail.
+     */
+    brokerLegalName: varchar("broker_legal_name", { length: 160 }),
+    brokerTaxId: varchar("broker_tax_id", { length: 10 }),
+    brokerPayBy: varchar("broker_pay_by", { length: 10 }),
+    brokerPayNote: varchar("broker_pay_note", { length: 200 }),
     status: mysqlEnum("status", ["none", "trialing", "active", "past_due", "canceled"]).default("none").notNull(),
     /** The end of what has been paid for, or of the trial. */
     periodEndsAt: timestamp("period_ends_at"),

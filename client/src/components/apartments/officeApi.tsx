@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { GuestCardBrokerage } from "@shared/apartmentsLeasing";
+import type { DocumentBrokerage, GuestCardBrokerage } from "@shared/apartmentsLeasing";
 import { trpc } from "@/lib/trpc";
 
 /**
@@ -15,8 +15,10 @@ export type OfficeWho = {
   subscriber: boolean;
   /** A subscriber's own brokerage as it prints on a guest card. Null for the team (ours prints) and until their details are complete. */
   guestCard: GuestCardBrokerage | null;
+  /** A subscriber's own brokerage as it prints on the lease confirmation and the invoices. Null for the team (ours prints) and until "How my brokerage is paid" is filled in. */
+  documents: DocumentBrokerage | null;
 };
-const OfficeContext = createContext<OfficeWho>({ subscriber: false, guestCard: null });
+const OfficeContext = createContext<OfficeWho>({ subscriber: false, guestCard: null, documents: null });
 export const OfficeProvider = OfficeContext.Provider;
 
 type TeamApi = typeof trpc.apartments.locator;

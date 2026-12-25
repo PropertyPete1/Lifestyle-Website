@@ -7,7 +7,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { trpc } from "@/lib/trpc";
 import { OFFICE_NAME } from "@shared/apartmentsOffice";
-import { brokerProfileProblems, guestCardBrokerage, type BrokerProfile } from "@shared/apartmentsSubscription";
+import { BROKER_PAY_BY_LABELS, brokerBillingProblems, brokerBillingRefusals, brokerProfileProblems, documentBrokerage, guestCardBrokerage, type BrokerBilling, type BrokerProfile } from "@shared/apartmentsSubscription";
+import { OUTSIDE_PAY_METHODS } from "@shared/apartmentsLeasing";
 
 /**
  * The door for agents outside the brokerage (Dec 24, 2026): /apartments/agents. Sign up or sign in with a texted
@@ -130,6 +131,48 @@ function NoticeLink({ account, onSaved }: { account: NonNullable<Account>; onSav
   </form>;
 }
 
+/**
+ * How their brokerage is paid: what the lease confirmation and the two invoices print under "Remit To". Three
+ * choices and no bank details. Those three documents stay shut in their office until this is filled in.
+ */
+function HowPaid({ account, onSaved }: { account: NonNullable<Account>; onSaved: () => void }) {
+  const [billing, setBilling] = useState<BrokerBilling>(account.billing);
+  const [saved, setSaved] = useState(true);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => { setBilling(account.billing); setSaved(true); }, [account.billing]);
+  const save = trpc.apartments.subscriber.saveBilling.useMutation({
+    onSuccess: (result) => { if (!result.ok) { setProblem(result.message); return; } setProblem(null); setSaved(true); toast.success(result.problems.length ? "Saved. Pick how your brokerage is paid to finish." : "Saved. Your lease confirmation and invoices are ready."); onSaved(); },
+    onError: (error) => toast.error(error.message || "That did not save. Try again."),
+  });
+  const change = (next: Partial<BrokerBilling>) => { setBilling({ ...billing, ...next }); setSaved(false); setProblem(null); };
+  const missing = brokerBillingProblems(billing);
+  const refused = brokerBillingRefusals(billing);
+  const brokerMissing = brokerProfileProblems(account.broker).length > 0;
+  const ready = !brokerMissing && missing.length === 0 ? documentBrokerage(account.broker, billing) : null;
+  const first = ready?.payMethods[0];
+  return <form className="mt-6 border-t border-border pt-5" onSubmit={(event) => { event.preventDefault(); save.mutate(billing); }} data-how-paid={account.billingProblems.length ? "missing" : "ready"}>
+    <h3 className="font-serif text-xl font-semibold text-foreground">How my brokerage is paid</h3>
+    <p className="mt-1 text-sm text-muted-foreground">This prints on your lease confirmation and your invoices, so the community pays your brokerage. We never ask for a bank account or routing number; do not type one here.</p>
+    <fieldset className="mt-4 space-y-2"><legend className="text-sm font-medium text-foreground">The community pays my brokerage by</legend>
+      {OUTSIDE_PAY_METHODS.map((method) => <label key={method} className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-border bg-background px-4 py-2 text-base text-foreground has-[:checked]:border-gold">
+        <input type="radio" name="pay-by" value={method} checked={billing.payBy === method} onChange={() => change({ payBy: method })} className="h-5 w-5 shrink-0 accent-[#b8973a]" />{BROKER_PAY_BY_LABELS[method]}
+      </label>)}
+    </fieldset>
+    <div className="mt-4 grid gap-4 sm:grid-cols-2">
+      <div className="sm:col-span-2"><Label htmlFor="bp-legal">Brokerage's legal name, if different (optional)</Label><Input id="bp-legal" maxLength={160} placeholder={account.broker.brokerageName ? `${account.broker.brokerageName}, LLC` : "Smith Realty Group, LLC"} value={billing.legalName} onChange={(event) => change({ legalName: event.target.value })} className={field} /><p className="mt-1 text-xs text-muted-foreground">The name a check is made out to.</p></div>
+      <div><Label htmlFor="bp-tax">Brokerage's EIN (optional)</Label><Input id="bp-tax" inputMode="numeric" autoComplete="off" maxLength={14} placeholder="12-3456789" value={billing.taxId} onChange={(event) => change({ taxId: event.target.value })} className={field} /><p className="mt-1 text-xs text-muted-foreground">Prints at the foot of your documents. Never a Social Security number.</p></div>
+      <div><Label htmlFor="bp-note">One more line under "Remit To" (optional)</Label><Input id="bp-note" maxLength={200} placeholder="Reference the invoice number in the memo." value={billing.payNote} onChange={(event) => change({ payNote: event.target.value })} className={field} /></div>
+    </div>
+    <div className="mt-3 space-y-3">
+      {(problem || refused.length > 0) && <Problems lines={problem ? [problem] : refused} />}
+      {!billing.payBy && <p className="text-sm text-muted-foreground" data-how-paid-needed="true">Still needed before a lease confirmation or an invoice can go out: pick how your brokerage is paid.</p>}
+      {brokerMissing && <p className="text-sm text-muted-foreground">Finish My brokerage above as well; these documents print it.</p>}
+      {first && <div className="max-w-full overflow-hidden rounded-lg border border-[#e2dfd6] bg-white p-4 text-[#1a1a1a]" data-remit-preview="true"><div className="text-[9px] font-semibold uppercase tracking-[0.08em] text-[#7a7a72]">Remit To, as your invoice will print it</div>{first.remit.map((line) => <div key={line} className="break-words text-[12px]">{line}</div>)}<div className="mt-2 break-words border-t border-[#e2dfd6] pt-2 text-[10px] text-[#777]">{ready.docFooter}</div></div>}
+      <Button type="submit" variant="outline" disabled={save.isPending || saved} className="min-h-12 px-6 text-base">{save.isPending ? "Saving…" : saved ? "Saved" : "Save how we are paid"}</Button>
+    </div>
+  </form>;
+}
+
 function MyBrokerage({ account, onSaved }: { account: NonNullable<Account>; onSaved: () => void }) {
   const [profile, setProfile] = useState<BrokerProfile>(account.broker);
   const [saved, setSaved] = useState(true);
@@ -155,6 +198,7 @@ function MyBrokerage({ account, onSaved }: { account: NonNullable<Account>; onSa
       </div>
     </form>
     <NoticeLink account={account} onSaved={onSaved} />
+    <HowPaid account={account} onSaved={onSaved} />
     {card && <div className="mt-5" data-card-preview="true">
       <p className="text-sm font-medium text-foreground">The top of your guest card will read:</p>
       <div className="mt-2 max-w-full overflow-hidden rounded-lg border border-[#e2dfd6] bg-white p-4 text-[#1a1a1a]">

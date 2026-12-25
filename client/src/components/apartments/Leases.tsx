@@ -107,8 +107,8 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
   lease: Lease; broker: boolean; busy: boolean; onTool: (kind: "lease_confirmation" | "apartment_invoice") => void; onDetails: () => void; onPaid: () => void; onReportPay: (() => void) | null;
   onStep: (step: "confirmation_sent" | "invoice_sent" | "paid", done: boolean) => void; onQb: (done: boolean) => void; onRetry: () => void;
 }) {
-  /* An outside agent's lease lives here only: no Follow Up Boss line, and the steps are marked by hand (their lease confirmation and invoice are not made here yet). */
-  const { subscriber } = useOffice();
+  /* An outside agent's lease lives here only: no Follow Up Boss line, and the steps are marked by hand (making their lease confirmation or invoice in Tools does not move the lease; they tap the step). */
+  const { subscriber, documents } = useOffice();
   const gold = "min-h-11 bg-gold text-primary-foreground hover:bg-gold/90";
   const facts = [lease.unit ? `Unit ${lease.unit}` : null, moveInLabel(lease.moveInDate) ? `Move-in ${moveInLabel(lease.moveInDate)}` : null, lease.rentCents ? `${centsLabel(lease.rentCents)}/mo` : null, lease.commissionCents ? `Commission ${centsLabel(lease.commissionCents)}` : null].filter(Boolean);
   /* The last step taken, so a wrong tap can be taken back. */
@@ -132,12 +132,14 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
 
     <div className="mt-3 flex flex-wrap gap-2">
       {lease.stage === "approved" && subscriber && <Button type="button" className={gold} disabled={busy} onClick={() => onStep("confirmation_sent", true)} data-lease-step="moved-in"><Check className="mr-1.5 h-4 w-4" />They moved in</Button>}
+      {lease.stage === "approved" && subscriber && documents && <Button type="button" variant="outline" className="min-h-11" onClick={() => onTool("lease_confirmation")} data-lease-tool="lease_confirmation"><FileText className="mr-1.5 h-4 w-4" />Lease confirmation</Button>}
       {lease.stage === "approved" && !subscriber && <>
         <Button type="button" className={gold} onClick={() => onTool("lease_confirmation")}><FileText className="mr-1.5 h-4 w-4" />Lease confirmation</Button>
         <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={() => onStep("confirmation_sent", true)}>Already sent it</Button>
       </>}
       {lease.stage === "moved_in" && <Button type="button" className={gold} onClick={onDetails}>Fill in the details</Button>}
       {lease.stage === "ready_to_invoice" && subscriber && <Button type="button" className={gold} disabled={busy} onClick={() => onStep("invoice_sent", true)} data-lease-step="invoiced"><Receipt className="mr-1.5 h-4 w-4" />I sent the invoice</Button>}
+      {lease.stage === "ready_to_invoice" && subscriber && documents && <Button type="button" variant="outline" className="min-h-11" onClick={() => onTool("apartment_invoice")} data-lease-tool="apartment_invoice"><Receipt className="mr-1.5 h-4 w-4" />Make the invoice</Button>}
       {lease.stage === "ready_to_invoice" && !subscriber && <>
         <Button type="button" className={gold} onClick={() => onTool("apartment_invoice")}><Receipt className="mr-1.5 h-4 w-4" />Invoice it</Button>
         <Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={() => onStep("invoice_sent", true)}>Already sent it</Button>

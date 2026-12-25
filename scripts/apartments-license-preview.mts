@@ -17,7 +17,7 @@ const LINES = {
   inactive: "Texas records show license 712345 is not active. Your trial or the pay numbers open again once it is.",
 };
 const account = (state: keyof typeof LINES, open: boolean, monthlyEmail: boolean) => ({
-  name: "Jo Rivers", firstName: "Jo", email: "jo.rivers.with.a.long.address@hillcountryhomes.example", phoneDisplay: "(512) 555-0142", licenseNumber: "712345", broker: blank, brokerProblems: [], status: open ? "active" : "none",
+  name: "Jo Rivers", firstName: "Jo", email: "jo.rivers.with.a.long.address@hillcountryhomes.example", phoneDisplay: "(512) 555-0142", licenseNumber: "712345", broker: blank, brokerProblems: [], billing: { legalName: "", taxId: "", payBy: "", payNote: "" }, billingProblems: ["Pick how your brokerage is paid."], status: open ? "active" : "none",
   access: open ? { open: true, reason: "active", line: "Your subscription is on: $19.99 a month.", daysLeft: null } : { open: false, reason: "not_subscribed", line: "Subscribe for $19.99 a month to open your office.", daysLeft: null },
   plan: { priceLabel: "$19.99", every: "month", trialDays: 7 }, trialAvailable: !open, license: { state, verified: state === "active", line: LINES[state] }, monthlyEmail,
   crm: { kind: "none", connected: false, last4: null }, memberSince: new Date().toISOString(),

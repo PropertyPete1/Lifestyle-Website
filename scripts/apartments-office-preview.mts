@@ -8,7 +8,7 @@ import { chromium } from "playwright";
 import superjson from "superjson";
 import type { ApartmentClientList, ApartmentCommunity, ApartmentInquiry, ApartmentLeadForm, ApartmentLease, ApartmentLeasingDoc, ApartmentSubscriber } from "../drizzle/schema";
 import {
-  OfficeError, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, ownPayHistory, revokeOfficeList, saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease,
+  OfficeError, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, officeNextInvoiceNumber, ownPayHistory, revokeOfficeList, saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease,
   type OfficeDeps, type OfficeStore, type OwnPay,
 } from "../server/apartmentsSubscriberOffice";
 
@@ -87,6 +87,7 @@ async function serve(page: import("playwright").Page, width: number, who: Apartm
       case "apartments.office.setFormActive": return setOfficeFormActive(deps, who, input);
       case "apartments.office.docs": return officeDocs(deps, who);
       case "apartments.office.saveDoc": return saveOfficeDoc(deps, who, input);
+      case "apartments.office.nextInvoiceNumber": return officeNextInvoiceNumber(deps, who);
       case "apartments.office.leases": return officeLeases(deps, who);
       case "apartments.office.leaseSigned": return signOfficeLease(deps, who, input);
       case "apartments.office.updateLease": return updateOfficeLease(deps, who, input);
@@ -214,11 +215,12 @@ for (const width of [1440, 1024, 390]) {
   if (/Follow Up Boss|Entered in QB|Report this pay|Whole team|Lease confirmation|Invoice it/.test(leasesText.slice(leasesText.indexOf("Client signed a lease")))) note(width, "leases", "a team-only line or button is on a subscriber's lease");
   if (!/\$1,350/.test(leasesText)) note(width, "leases", "the money board should show what they are owed");
 
-  // Tools: the guest card only, printed for their brokerage.
+  // Tools: the guest card only (how their brokerage is paid is not filled in yet), printed for their brokerage.
   await page.getByRole("tab", { name: "Tools" }).click();
   await page.waitForSelector('[data-leasing-tools="picker"]');
   const kinds = await page.locator("[data-leasing-kind]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-leasing-kind")));
   if (kinds.join(",") !== "guest_card") note(width, "tools", `got ${kinds.join(",")}`);
+  if (!(await page.locator('[data-leasing-subscriber-note="guest-card-only"]').count())) note(width, "tools", "should say how to open the lease confirmation and the invoices");
   await shot("tools");
   await page.click('[data-leasing-kind="guest_card"]');
   await page.waitForSelector('[data-leasing-tools="guest_card"]');
@@ -233,6 +235,119 @@ for (const width of [1440, 1024, 390]) {
 
   const strays = [...seen].filter((path) => !path.startsWith("apartments.office."));
   if (strays.length) note(width, "routes", `the page asked for something outside the subscriber's own routes: ${strays.join(", ")}`);
+  await browser.close();
+}
+
+// "How my brokerage is paid" is filled in: the lease confirmation and both invoices open, printed for THEIR brokerage.
+for (const width of [1440, 1024, 390]) {
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined });
+  const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
+  const seen = new Set<string>();
+  page.on("pageerror", (error) => note(width, "page error", error.message));
+  await serve(page, width, sub({ brokerLegalName: "Hill Country Homes Realty Group, LLC", brokerTaxId: "12-3456789", brokerPayBy: "check", brokerPayNote: "Reference the invoice number in the memo." }), false, seen);
+  const shot = async (label: string) => {
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (wide > 1) note(width, label, `page is ${wide}px wider than the screen`);
+    await page.screenshot({ path: `${out}/office-${width}-${label}.png`, fullPage: false });
+  };
+  const OURS = /lifestyle design|LDR|steven|van orden|26031|99-1495874|512-921-1502|939-8880|zelle|\bACH\b|W-9|FUB|Follow Up Boss/i;
+  const printed = async (kind: string, label: string, musts: string[], keep = false) => {
+    await page.getByRole("button", { name: "Preview and send" }).click();
+    await page.waitForSelector(`[data-leasing-doc="${kind}"]`);
+    const doc = page.locator(`[data-leasing-doc="${kind}"]`).first();
+    const words = await doc.innerText();
+    if (OURS.test(words)) note(width, label, `our brokerage is on their document: ${OURS.exec(words)?.[0]}`);
+    for (const must of musts) if (!words.includes(must)) note(width, label, `missing: ${must}`);
+    const spill = await doc.evaluate((node) => node.scrollWidth - node.clientWidth);
+    if (spill > 1) note(width, label, `the document is ${spill}px wider than its paper`);
+    const blockers = await page.locator("[data-leasing-blockers]").count() ? await page.locator("[data-leasing-blockers]").innerText() : "";
+    if (blockers) note(width, label, `stopped by: ${blockers.replace(/\n/g, " | ")}`);
+    const mail = await page.locator('[data-leasing-email="true"]').isDisabled();
+    if (mail) note(width, label, "the Email button is off");
+    await shot(label);
+    // The sheet scrolls; look at the foot of the document too.
+    await doc.evaluate((node) => node.scrollIntoView({ block: "end" }));
+    await shot(`${label}-foot`);
+    if (keep) { await page.getByRole("button", { name: "Copy text" }).click(); await page.waitForTimeout(400); }
+    await page.locator('[aria-label="Close"], button:has-text("Close")').first().click({ timeout: 2000 }).catch(() => page.keyboard.press("Escape"));
+    await page.waitForSelector(`[data-leasing-doc="${kind}"]`, { state: "hidden", timeout: 3000 }).catch(() => undefined);
+  };
+
+  await page.goto(`${base}/apartments/office`, { waitUntil: "networkidle" });
+  await page.waitForSelector('[data-office-hello="subscriber"]');
+  await page.getByRole("tab", { name: "Tools" }).click();
+  await page.waitForSelector('[data-leasing-tools="picker"]');
+  const kinds = await page.locator("[data-leasing-kind]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-leasing-kind")));
+  if (kinds.join(",") !== "guest_card,lease_confirmation,apartment_invoice,listing_invoice") note(width, "tools (all four)", `got ${kinds.join(",")}`);
+  const picker = await page.locator('[data-leasing-tools="picker"]').innerText();
+  if (OURS.test(picker) || /QuickBooks/.test(picker)) note(width, "tools (all four)", "the picker speaks of our brokerage or our books");
+  await shot("tools-all-four");
+
+  await page.click('[data-leasing-kind="lease_confirmation"]');
+  await page.waitForSelector('[data-leasing-tools="lease_confirmation"]');
+  await page.locator("[id^=lt-client] input, input[id^=lt-client]").first().fill("Ana Client");
+  await page.fill("#lt-lc-community", "Casa Bonita"); await page.fill("#lt-lc-mgmt", "Greystar"); await page.fill("#lt-lc-movein", "2027-01-15"); await page.fill("#lt-lc-unit", "214B");
+  await page.fill("#lt-lc-rent", "1800"); await page.fill("#lt-lc-term", "12"); await page.fill("#lt-lc-percent", "75"); await page.click('[data-leasing-calc="true"]');
+  await shot("lease-confirmation-form");
+  await printed("lease_confirmation", "lease-confirmation", ["HILL COUNTRY HOMES", "100 Main St, Suite 4 • Austin, TX 78701", "referral commission agreement with Hill Country Homes & Very Long Brokerage Name Realty Group.", "Hill Country Homes Realty Group, LLC • EIN 12-3456789 • TX Brokerage License #9001234 • Agent: Jo Rivers", "$1,350.00"]);
+
+  await page.getByRole("button", { name: "Invoice it" }).click();
+  await page.waitForSelector('[data-leasing-tools="apartment_invoice"]');
+  await page.waitForFunction(() => (document.querySelector("#lt-inv-number") as HTMLInputElement | null)?.value === "JR-0001", undefined, { timeout: 5000 }).catch(async () => note(width, "invoice", `the number should be JR-0001, got "${await page.inputValue("#lt-inv-number")}"`));
+  if (await page.locator("#lt-inv-fub, #lt-inv-steven").count()) note(width, "invoice", "Steven's stops are on an outside agent's invoice");
+  if ((await page.inputValue("#lt-inv-pay")) !== "check") note(width, "invoice", "the invoice should start on the way they said they are paid (check)");
+  const options = await page.locator("#lt-inv-pay option").allInnerTexts();
+  if (OURS.test(options.join(" ")) || options.length !== 4) note(width, "invoice", `pay choices: ${options.join(" / ")}`);
+  await page.check("#lt-inv-first");
+  await page.waitForSelector('[data-leasing-vendor="true"]');
+  if (OURS.test(await page.locator('[data-leasing-vendor="true"]').innerText())) note(width, "invoice", "the vendor box speaks of our brokerage");
+  if (await page.locator("#lt-inv-steven").count()) note(width, "invoice", "the Steven tick shows on the first invoice");
+  await page.selectOption("#lt-inv-portal", "Rent Cafe");
+  await page.check("#lt-inv-cert");
+  await shot("invoice-form");
+  await printed("apartment_invoice", "invoice", ["HILL COUNTRY HOMES", "JR-0001", "Checks payable to Hill Country Homes Realty Group, LLC", "100 Main St, Suite 4, Austin, TX 78701", "Reference the invoice number in the memo.", "invite or approve Hill Country Homes & Very Long Brokerage Name Realty Group in Rent Cafe. Contact Dana Cole at 512-555-0100.", "EIN 12-3456789 • TX Brokerage License #9001234 • Jo Rivers"], true);
+  // An account number typed into the notes stops the document.
+  await page.fill("#lt-inv-note", "Routing 111000025 account 000123456789");
+  await page.getByRole("button", { name: "Preview and send" }).click();
+  await page.waitForSelector("[data-leasing-blockers]");
+  if (!/Account and routing numbers do not go on this site/.test(await page.locator("[data-leasing-blockers]").innerText())) note(width, "invoice", "an account number in the notes should stop it");
+  if (!(await page.locator('[data-leasing-email="true"]').isDisabled())) note(width, "invoice", "Email should be off with an account number in the notes");
+  await shot("invoice-account-number-stopped");
+  await page.locator('[aria-label="Close"], button:has-text("Close")').first().click({ timeout: 2000 }).catch(() => page.keyboard.press("Escape"));
+
+  await page.getByRole("button", { name: "All tools" }).click();
+  await page.waitForSelector('[data-leasing-tools="picker"]');
+  const savedKinds = await page.locator("[data-leasing-saved] li").allInnerTexts();
+  if (!savedKinds.some((line) => /JR-0001/.test(line))) note(width, "saved", `the invoice should be in Saved: ${savedKinds.join(" | ")}`);
+  await page.click('[data-leasing-kind="listing_invoice"]');
+  await page.waitForSelector('[data-leasing-tools="listing_invoice"]');
+  await page.fill("#lt-ll-owner", "Pat Owner"); await page.fill("#lt-ll-number", "7"); await page.fill("#lt-ll-address", "136 Caterpillar"); await page.fill("#lt-ll-amount", "1725");
+  if (await page.locator("#lt-ll-zelle").count()) note(width, "listing invoice", "a Zelle tick is on an outside agent's listing invoice");
+  const form = await page.locator('[data-leasing-tools="listing_invoice"]').innerText();
+  const note_ = await page.locator('textarea[aria-label="Note to customer"]').inputValue();
+  if (OURS.test(form) || OURS.test(note_)) note(width, "listing invoice", "the form speaks of our brokerage");
+  await page.check("#lt-ll-ach");
+  await shot("listing-invoice-form");
+  await printed("listing_invoice", "listing-invoice", ["Hill Country Homes Realty Group, LLC", "100 Main St, Suite 4", "dana@hillcountryhomes.example", "Checks payable to Hill Country Homes Realty Group, LLC • 100 Main St, Suite 4, Austin, TX 78701", "For other ways to pay, contact Dana Cole", "$1,725.00"]);
+
+  // The Leases tab offers the documents beside the steps; the steps stay theirs to tap.
+  await page.getByRole("tab", { name: "Leases" }).click();
+  await page.click('[data-lease-add="true"]');
+  await page.waitForSelector('[data-lease-signed-form="true"]');
+  await page.locator("[id^=lease-client] input, input[id^=lease-client]").first().fill("Ana Client");
+  await page.keyboard.press("Tab");
+  await page.locator('[data-lease-signed-form="true"] input[type=tel]').first().fill("512-555-0199");
+  await page.fill("#lease-community", "Casa Bonita");
+  await page.getByRole("button", { name: "Save the lease" }).click();
+  await page.waitForSelector('[data-lease-stage="approved"]');
+  if (!(await page.locator('[data-lease-tool="lease_confirmation"]').count()) || !(await page.locator('[data-lease-step="moved-in"]').count())) note(width, "leases (documents open)", "both the step and the lease confirmation button should show");
+  await shot("lease-with-documents");
+  await page.click('[data-lease-tool="lease_confirmation"]');
+  await page.waitForSelector('[data-leasing-tools="lease_confirmation"]');
+  if ((await page.inputValue("#lt-lc-community")) !== "Casa Bonita") note(width, "leases (documents open)", "the lease confirmation should open with the lease's community");
+
+  const strays = [...seen].filter((path) => !path.startsWith("apartments.office."));
+  if (strays.length) note(width, "routes (documents)", `the page asked for something outside the subscriber's own routes: ${strays.join(", ")}`);
   await browser.close();
 }
 

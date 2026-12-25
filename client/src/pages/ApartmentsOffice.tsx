@@ -11,7 +11,7 @@ import { OfficeScreens } from "./ApartmentsTeam";
  * the pay they typed in themselves unless the owner's switch is on. Books and Load pay are not theirs.
  */
 export default function ApartmentsOffice() {
-  // The same question the screens ask, so it is asked once; here it only supplies their brokerage for the guest card.
+  // The same question the screens ask, so it is asked once; here it only supplies their brokerage for the guest card and the other documents.
   const me = trpc.apartments.office.me.useQuery(undefined, { retry: false, staleTime: 60_000 });
-  return <OfficeProvider value={{ subscriber: true, guestCard: me.data?.guestCard ?? null }}><OfficeScreens /></OfficeProvider>;
+  return <OfficeProvider value={{ subscriber: true, guestCard: me.data?.guestCard ?? null, documents: me.data?.documents ?? null }}><OfficeScreens /></OfficeProvider>;
 }

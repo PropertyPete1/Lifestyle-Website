@@ -23,7 +23,7 @@ const rows = ["The Arbors at Stone Oak", "Casa Bonita", "Medina Valley Flats"].m
 const answers: Record<string, unknown> = {
   "apartments.locator.me": { name: "Steven Example", firstName: "Steven", email: "steven@example.com", phoneE164: "+12105550100", fubLinked: true, teamLead: true, broker: false, books: true, linkPath: "/apartments/u/steven" },
   "apartments.locator.catalog": { apartments: rows.map((row) => toLocatorApartment(row)), total: 3, withoutPay: 0 },
-  "apartments.locator.office": { scope: "mine", ...officeSummary({ lists: [], leads: [], leases: [] }) },
+  "apartments.locator.office": { scope: "mine", ...officeSummary({ lists: [], leads: [], leases: [] }), sheetNotice: "This morning's read of your commission sheet was held. Nothing was changed. Open Owner settings to see why." },
 };
 
 const problems: string[] = [];
@@ -39,6 +39,9 @@ await page.route("**/api/trpc/**", async (route) => {
 });
 await page.goto(`${base}/apartments/team`, { waitUntil: "networkidle" });
 await page.waitForSelector("[data-locator-row]");
+// The owner's notice about a held sheet read: one line that opens the owner's page, never wider than the screen.
+if ((await page.locator('[data-office-sheet-notice="true"]').getAttribute("href")) !== "/apartments/admin") problems.push("the sheet notice should open the owner's page");
+for (const width of [390, 1440]) { await page.setViewportSize({ width, height: 900 }); const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth); if (wide > 1) problems.push(`sheet notice at ${width}: page is ${wide}px wider than the screen`); await page.screenshot({ path: `${out}/team-${width}-sheet-notice.png` }); }
 const tabs = await page.locator('[role="tab"]').allInnerTexts();
 if (tabs.join(",") !== "Communities,Tools,Leases,Books,Lists,Leads,Forms,Load pay") problems.push(`tabs: ${tabs.join(",")}`);
 for (const selector of ['[data-locator-link="true"]', '[data-embed-code="true"]', "[data-office-scope]", '[aria-label^="Edit "]', "[data-free-movers], [aria-label='Client gets free movers or cleaning']"]) if (!(await page.locator(selector).count())) problems.push(`missing on the team's screen: ${selector}`);

@@ -223,3 +223,22 @@ export function loadedMessage(counts: SheetCounts): string {
   const changed = parts.length ? parts.join(", ") : "nothing had changed";
   return `Read ${counts.rows} rows: ${changed}.`;
 }
+
+/** The one person who can act on a held or failing read: the owner. */
+export const SHEET_OWNER_EMAIL = "peter@lifestyledesignrealty.com";
+export const isSheetOwner = (email: string | null | undefined): boolean => (email ?? "").trim().toLowerCase() === SHEET_OWNER_EMAIL;
+export const SHEET_STALE_DAYS = 3;
+
+/**
+ * One line for the owner at the top of his office when the daily read needs him, or null. Nothing while it is
+ * off. No pay figure and no complex name is ever in it.
+ */
+export function sheetOwnerNotice(input: { on: boolean; state: SheetSyncState; now: Date }): string | null {
+  if (!input.on) return null;
+  const { state } = input;
+  if (state.status === "held") return "This morning's read of your commission sheet was held. Nothing was changed. Open Owner settings to see why.";
+  if (state.status === "failed" && state.tries >= SHEET_SYNC_MAX_TRIES) return `Your commission sheet could not be read today. ${state.message}`;
+  const last = state.loadedAt ? Date.parse(state.loadedAt) : NaN;
+  if (Number.isFinite(last) && input.now.getTime() - last > SHEET_STALE_DAYS * 24 * 60 * 60 * 1000) return `Your commission sheet has not loaded since ${new Date(last).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" })}. Open Owner settings.`;
+  return null;
+}

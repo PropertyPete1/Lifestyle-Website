@@ -1,4 +1,4 @@
-import { COMMISSION_SHEET_TAB, SHEET_SYNC_FIRST_MINUTE } from "../shared/apartmentsSheetSync";
+import { COMMISSION_SHEET_TAB, SHEET_SYNC_FIRST_MINUTE, isSheetOwner, sheetOwnerNotice } from "../shared/apartmentsSheetSync";
 import { commitBulkCommissions } from "./apartmentsBulk";
 import { SHEET_SYNC_SETTING, SHEET_SYNC_STATE_SETTING, fetchSheetCsv, lookAtSheet, readSheetSyncState, runDueSheetSync, sheetSyncOn, type SheetLook, type SheetSyncDeps } from "./apartmentsSheetSync";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
@@ -50,4 +50,14 @@ export async function sheetLookNow(mode: "check" | "load", force = false): Promi
 /** What the owner's screen shows. */
 export async function sheetSyncStatus() {
   return { on: await sheetSyncIsOn(), state: await sheetSyncState(), tab: COMMISSION_SHEET_TAB, firstMinute: SHEET_SYNC_FIRST_MINUTE };
+}
+
+/** The line at the top of the owner's office when the read needs him. Null for everyone else, and it never throws. */
+export async function sheetNoticeFor(email: string | null | undefined): Promise<string | null> {
+  if (!isSheetOwner(email)) return null;
+  try {
+    const rows = await getSiteSettings([SHEET_SYNC_SETTING, SHEET_SYNC_STATE_SETTING]);
+    const value = (key: string) => rows.find((row) => row.key === key)?.value;
+    return sheetOwnerNotice({ on: sheetSyncOn(value(SHEET_SYNC_SETTING)), state: readSheetSyncState(value(SHEET_SYNC_STATE_SETTING)), now: new Date() });
+  } catch { return null; }
 }

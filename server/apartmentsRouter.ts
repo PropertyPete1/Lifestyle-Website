@@ -59,7 +59,7 @@ import { ROBOT_OPEN_HOURS_SETTING, TOUR_HOURS, WEEK_DAYS, openTimesFrom, readOpe
 import { macKeyStatus, makeMacKey, removeMacKey, wipeRealPractice } from "./apartmentsRobotMacLive";
 import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
 import { SHEET_SYNC_SETTING } from "../shared/apartmentsSheetSync";
-import { sheetLookNow, sheetSyncStatus } from "./apartmentsSheetSyncLive";
+import { sheetLookNow, sheetNoticeFor, sheetSyncStatus } from "./apartmentsSheetSyncLive";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { agentForLead, agentForTeamId, type DealsAgent } from "./dealsClientLinks";
@@ -724,6 +724,8 @@ export const apartmentsRouter = router({
       return {
         scope: everyone ? "everyone" as const : "mine" as const,
         ...officeSummary({ lists: lists.map((row) => ({ ...row, picks: parseHandles(row.picks).length, loved: parseHandles(row.loved).length })), leads, leases }),
+        /** For the owner only: the daily read of his commission sheet was held or keeps failing. No figure, no name. */
+        sheetNotice: await sheetNoticeFor(agent.email),
       };
     }),
 

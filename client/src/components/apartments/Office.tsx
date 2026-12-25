@@ -45,6 +45,7 @@ export function OfficeDashboard({ teamLead, everyone, onEveryone, onOpen, paying
         {([false, true] as const).map((value) => <button key={String(value)} type="button" aria-pressed={everyone === value} onClick={() => onEveryone(value)} className={`min-h-8 rounded-md px-3 text-xs font-medium ${everyone === value ? "bg-gold text-primary-foreground" : "text-foreground"}`} data-office-scope={value ? "everyone" : "mine"}>{value ? "Whole team" : "Mine"}</button>)}
       </div>}
     </div>
+    {data?.sheetNotice && <a href="/apartments/admin" className="mt-2 flex min-h-11 items-start gap-2 rounded-2xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-foreground hover:border-destructive/70" data-office-sheet-notice="true"><BellRing className="mt-0.5 h-4 w-4 shrink-0 text-destructive" /><span className="min-w-0 break-words">{data.sheetNotice}</span></a>}
     <div className="mt-2 grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile name="clients" icon={<Users className="h-3.5 w-3.5 text-gold" />} label={everyone ? "Clients" : "My clients"} value={data?.clients ?? null} sub="with a list" onClick={() => onOpen("Lists")} />

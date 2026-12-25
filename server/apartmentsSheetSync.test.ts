@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ApartmentCommunity } from "../drizzle/schema";
 import {
   COMMISSION_SHEET_GID, COMMISSION_SHEET_ID, NEVER_LOOKED, SHEET_EXPORT_URL, SHEET_MAX_BYTES,
-  checkSheetHeader, loadedMessage, readSheetSyncState, sheetBrake, sheetHostAllowed, sheetPayDecision, sheetPayMark, sheetSeenAfter, sheetSyncDue, sheetSyncOn,
+  checkSheetHeader, isSheetOwner, loadedMessage, readSheetSyncState, sheetBrake, sheetHostAllowed, sheetOwnerNotice, sheetPayDecision, sheetPayMark, sheetSeenAfter, sheetSyncDue, sheetSyncOn,
   type SheetCounts, type SheetSyncState,
 } from "../shared/apartmentsSheetSync";
 import { appSetLastIds, buildBulkWrites, type BulkCommitResult } from "./apartmentsBulk";
@@ -348,6 +348,28 @@ describe("the commission sheet: the daily round", () => {
     expect(await runDueSheetSync({ ...deps, isOn: async () => true })).toEqual({ skipped: "busy" });
     release({ ok: false, message: "x" });
     expect(await first).toMatchObject({ status: "failed" });
+  });
+});
+
+describe("the commission sheet: telling the owner", () => {
+  const now = central("2026-12-26", "09:00");
+  it("says nothing while it is off or going well", () => {
+    expect(sheetOwnerNotice({ on: false, state: state({ status: "held" }), now })).toBeNull();
+    expect(sheetOwnerNotice({ on: true, state: state(), now })).toBeNull();
+    expect(sheetOwnerNotice({ on: true, state: state({ day: "2026-12-26", status: "loaded", loadedAt: central("2026-12-26", "05:31").toISOString() }), now })).toBeNull();
+    expect(sheetOwnerNotice({ on: true, state: state({ day: "2026-12-26", status: "failed", tries: 2, message: "Google Sheets could not be reached. It will try again." }), now })).toBeNull();
+  });
+  it("speaks up for a held read, a day of failed reads, and a sheet that has not loaded for days", () => {
+    expect(sheetOwnerNotice({ on: true, state: state({ status: "held", reasons: ["It would take the pay off 148 of 150 paying complexes."] }), now })).toBe("This morning's read of your commission sheet was held. Nothing was changed. Open Owner settings to see why.");
+    expect(sheetOwnerNotice({ on: true, state: state({ status: "failed", tries: 4, message: "Google would not hand over the sheet." }), now })).toBe("Your commission sheet could not be read today. Google would not hand over the sheet.");
+    expect(sheetOwnerNotice({ on: true, state: state({ status: "failed", tries: 1, loadedAt: central("2026-12-22", "05:31").toISOString() }), now })).toBe("Your commission sheet has not loaded since Dec 22. Open Owner settings.");
+  });
+  it("is for the owner only, and outside agents' office never hears of the sheet", () => {
+    expect(isSheetOwner(" Peter@LifestyleDesignRealty.com ")).toBe(true);
+    for (const other of ["steven@lifestyledesignrealty.com", "peter@example.com", "", null, undefined]) expect(isSheetOwner(other)).toBe(false);
+    const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+    for (const file of ["./apartmentsSubscriberOfficeRouter.ts", "./apartmentsSubscriberOffice.ts", "./apartmentsSubscriberRouter.ts"]) expect(read(file)).not.toMatch(/sheetSync|sheetNotice|SheetSync/);
+    expect(read("./apartmentsRouter.ts")).toContain("sheetNotice: await sheetNoticeFor(agent.email)");
   });
 });
 

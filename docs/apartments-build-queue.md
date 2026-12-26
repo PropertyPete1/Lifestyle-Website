@@ -184,7 +184,7 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
    - A daily run with nothing above it left to build should: pull, run the suite and the seven walkthroughs, fix anything that broke, and build only what a newer dated note in this file asks for. Do not invent work and do not deploy.
    - Full test suite, build, screenshots of every screen (harness: `/home/claude/apartments/shoot2.mts` pattern in `docs/apartments-plan.md`), ChatGPT visual check of every screen, fix what it finds, then ONE Manus deploy (pull main at the sha, `drizzle-kit migrate` not generate, one checkpoint, publish, no code/env/hosting changes). Public link only when Peter says go.
 
-10. **Photos, floor plans and the map: get the data to 10 out of 10** — NEW (Dec 26 2026, main chat). Peter, 11:23 AM:
+10. **Photos, floor plans and the map: get the data to 10 out of 10** — IN PROGRESS (Dec 26 2026, main chat; the two daily-run jobs below are DONE, what is left is for the main chat and Peter). Peter, 11:23 AM:
     "I want everything perfect and then everything at 10 out of 10, everything I told you about, nothing missed are
     all the photos of the floor plans updated and everything". Counted on the live site at 11:30 AM: 3,670 communities
     shown; 128 paying; of those 94 have a website and 34 do not; 77 have photos (61 have five or more); 48 have floor
@@ -219,6 +219,39 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
     - FOR A DAILY RUN: map coordinates. Find how a community gets its lat and lng today (the sheet's Lat and Lng
       columns, read from the Map link) and say in the log what a fix needs so the 78 paying communities with an
       address and no coordinates land on the map. Build it only if it needs no paid service and no new key.
+    - DONE, Dec 26 12:37 PM daily run (commit f90d1e2): websites. `docs/apartments-websites-found.md` has all 34 rows:
+      29 found, each one the community's own site (or its manager's page for it) with the same street address read on
+      the page itself; 5 left blank because it was not plain (Agave, Elara at Meridian, Ayla at Castle Hills, Big Rock,
+      Broadway Place). One to look at before loading: Cypress Edge's site writes its street by another name (same
+      number, same community name). Nothing was written to the sheet or the live site. LEFT for the main chat: load the
+      29 with Peter's session, Website column only.
+    - DONE, same run (commit 89d5965): map coordinates.
+      - How a community gets its lat and lng today: ONLY from the sheet's Lat and Lng columns (`buildBulkWrites` in
+        `server/apartmentsBulk.ts` copies them when both are filled). Those columns read the coordinates out of the
+        row's Map link, and only the original rows have such a link. A complex Peter added by hand has an address and
+        no coordinates, so it is not on the map. Nothing on the site ever looked an address up.
+      - The fix, built: "Map pins" on `/apartments/admin` (routes `apartments.admin.mapPins` and `placeMapPins`,
+        admins only). It shows how many paying communities are on the map and a button that looks up 25 addresses a
+        press through the map connection the site ALREADY has (the one Builder Deals uses for its area map; no new
+        key, no new service). Rules `shared/apartmentsMapPins.ts`, the asking `server/apartmentsMapPins.ts`, tests
+        `server/apartmentsMapPins.test.ts` (15, made-up answers, no call).
+      - A pin is kept only when the answer is that exact street address: a building or a point on that street, the
+        same house number, and the same ZIP (the same town when no ZIP is on file), inside Texas. Anything less leaves
+        the community off the map and it is tried again in 30 days. It only fills an EMPTY pin; a pin from the sheet
+        is never moved, and the sheet's own Lat and Lng still win when they are filled.
+      - No scheduler job and no switch: it runs only on a press, so 78 communities are about four presses and about
+        78 look-ups in all. If the service stops answering it stops and marks nothing as tried.
+      - No migration (what it tried is kept in the site setting `apartments.mapPins`). Walkthrough
+        `scripts/apartments-sheet-preview.mts` now covers the section at 1440, 1024 and 390 wide.
+      - NOT checked: a real look-up (no call was made here); whether the map connection charges anything for
+        geocoding on the host's bill (Builder Deals already uses it on every community save, so about 78 one-time
+        look-ups is small, but say so to Peter before pressing if he asks); the database side against a real MySQL.
+      - LEFT, needs the next deploy and then a signed-in press (main chat or Peter): open `/apartments/admin`, press
+        "Put 25 on the map" until it says nothing is left, then look at the renter's map.
+      - Call made for Peter to overrule: only paying communities are looked up (the other 3,500 or so keep the
+        sheet's pins or none).
+    - For a daily run from here: nothing in item 10 is left that a run without a sign-in can build. Health check only
+      until a newer dated note is added.
     - WAITS ON PETER: second-chance answers (broken lease, eviction, felony and the rest). No site states them; a
       person who knows the community fills them in, in the sheet or the agent office. Until some are in, the renter
       page's second-chance filter finds nothing.
@@ -267,3 +300,4 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
 - 2026-12-26 (6:37 AM daily run): Health check only; nothing new to build and no newer note asked for work. Type check clean; full suite 2,559 passed with only the 3 known unrelated failures; build clean; all seven walkthroughs pass at 1440, 1024 and 390 wide; `main` differs from this branch only in docs and `status/site_stats.json` and merges with no conflict. No code changed. Fifteen runs in a row have found nothing to build; once a day would cost less and miss nothing (Peter's call; the run did not change its own schedule). What is left needs the real site or Peter: the after-the-deploy checks and his six things in `docs/apartments-finish-checklist.md`. Nothing deployed; nothing sent.
 - 2026-12-26 (8:37 AM daily run): Health check only; nothing new to build and no newer note asked for work. Type check clean; full suite 2,558 passed with the 3 known unrelated failures plus the Builder Deals photo-queue timing test, which failed in the full run and passed by itself (the same flake as before, in a file apartment work never touched); build clean; all seven walkthroughs pass at 1440, 1024 and 390 wide; `main` differs from this branch only in docs and `status/site_stats.json` and merges with no conflict. No code changed. Sixteen runs in a row have found nothing to build; once a day would cost less and miss nothing (Peter's call; the run did not change its own schedule). What is left needs the real site or Peter: the after-the-deploy checks and his six things in `docs/apartments-finish-checklist.md`. Nothing deployed; nothing sent.
 - 2026-12-26 (10:37 AM daily run): Health check only; nothing new to build and no newer note asked for work. Type check clean; full suite 2,559 passed with only the 3 known unrelated failures; build clean; all seven walkthroughs pass at 1440, 1024 and 390 wide; `main` differs from this branch only in docs and `status/site_stats.json` and merges with no conflict. No code changed. Seventeen runs in a row have found nothing to build; once a day would cost less and miss nothing (Peter's call; the run did not change its own schedule). What is left needs the real site or Peter: the after-the-deploy checks and his six things in `docs/apartments-finish-checklist.md`. Nothing deployed; nothing sent.
+- 2026-12-26 (12:37 PM daily run): Item 10, the two daily-run jobs done. Websites: 29 of the 34 paying communities with none on file now have their own site written in `docs/apartments-websites-found.md` (address read on each page; 5 left blank; nothing loaded to the sheet or the site). Map: a community's coordinates come only from the sheet's Lat and Lng columns, so hand-added complexes had none; new "Map pins" button on /apartments/admin looks up 25 street addresses a press through the map connection the site already has and keeps only exact answers. 15 new tests; full suite 2,579 passed with only the 3 known unrelated failures; type check and build clean; all seven walkthroughs pass at 1440, 1024 and 390 wide. No migration. No look-up, text, email or Follow Up Boss call was made; nothing deployed. Next: main chat loads the 29 websites; after the next deploy someone signed in presses the map button. Second-chance answers and the leasing contacts still wait on a person who knows the communities.

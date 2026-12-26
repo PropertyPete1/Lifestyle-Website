@@ -184,6 +184,46 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
    - A daily run with nothing above it left to build should: pull, run the suite and the seven walkthroughs, fix anything that broke, and build only what a newer dated note in this file asks for. Do not invent work and do not deploy.
    - Full test suite, build, screenshots of every screen (harness: `/home/claude/apartments/shoot2.mts` pattern in `docs/apartments-plan.md`), ChatGPT visual check of every screen, fix what it finds, then ONE Manus deploy (pull main at the sha, `drizzle-kit migrate` not generate, one checkpoint, publish, no code/env/hosting changes). Public link only when Peter says go.
 
+10. **Photos, floor plans and the map: get the data to 10 out of 10** — NEW (Dec 26 2026, main chat). Peter, 11:23 AM:
+    "I want everything perfect and then everything at 10 out of 10, everything I told you about, nothing missed are
+    all the photos of the floor plans updated and everything". Counted on the live site at 11:30 AM: 3,670 communities
+    shown; 128 paying; of those 94 have a website and 34 do not; 77 have photos (61 have five or more); 48 have floor
+    plans; only 13 had rents and openings; 50 have map coordinates (78 do not, so they are not on the map); 0 have
+    second-chance answers; 0 have a leasing contact. The sheet has columns for all of these and they are empty.
+    - DONE in the main chat (commit d544686): the site reader now reads rents and open units from the floor plan data
+      a page carries (three shapes; see `findEmbeddedFloorplans`). On saved copies of real pages it went from 0 plans
+      with rent to all or nearly all, on six of eight sample sites. NOT live until the next deploy.
+    - Known and not to be worked around: about 14 paying communities' sites answer 403 with a "Just a moment..."
+      bot check. Never get around a bot check. Those need a person to add photos and plans.
+    - Known: sites that show prices only inside a frame from another company (a map of units) or load them after the
+      page opens give no rents. Nothing to build for those without a saved copy of a page that proves the shape.
+    - FOR A DAILY RUN (uses web search, writes a file, touches nothing live): find the community's own website for
+      each paying community below that has none on file. Search the name with its street address. Take only the
+      community's own site or its management company's page for that community, never a listing site (apartments.com,
+      zillow, rent.com and the like). If the search does not make it plain, leave it blank. Write
+      `docs/apartments-websites-found.md`: one row per community with name, address, the site found, and how it was
+      checked. Do not write to the sheet or the live site; the main chat loads the rows with Peter's session.
+      The 34: 1800 Broadway (1800 Broadway); Altamonte (12474 Starcrest Dr); Canyon Point (16550 Henderson Pass);
+      Acadia on the Lake (4031 Thousand Oaks Dr); Addison Medical Center (2810 Babcock Rd); Agave (633 S St Mary's St);
+      Alamo Estates (8000 Midcrown Drive); Apex (13999 Old Blanco Rd); Boerne Livin (3 Shooting Club Road, Boerne);
+      Can Plant Residences at Pearl (503 Avenue A); Canyon Oaks (16500 Henderson Pass); Caroline At Rogers Ranch
+      (17475 Happy Round); Collection at Boerne (1680 River Road, Boerne); Collection Schertz Station (18508
+      Ripps-Kreusler Rd, Schertz); Covey Homes Westpointe (13802 Gritstone Rd); Cypress Edge (1565 North Elliot Knox
+      Boulevard, New Braunfels); Deer Oaks (7230 Wurzbach Rd); District at Medical Center (5114 Medical Dr);
+      Durrington Ridge (21915 N US Hwy 281); Eckhert Crossing (7730 Woodchase Dr); Elara at Meridian (13078 Cygnus);
+      Arroyo Seco Villas (12311 Culebra Rd); Aviator 1518 (9120 E FM 1518 N, Schertz); Ayla at Castle Hills (1000
+      Jackson Keller Road, Castle Hills); Azul (6674 Prue Rd); Bandera Crossing (9821 Camino Villa); Big Rock (8021 W
+      Military Dr); Blue Vine (6900 N Vandiver Road); Broadway Place (9110 Broadway); Champions Gate (12639 South
+      Hausman Road); Chevy Chase (1422 NE Loop 410); Courtland Heights (5940 Danny Kaye); Creekside Vue (2120 Stephens
+      Place, New Braunfels); 1221 Broadway Lofts (1221 Broadway). All San Antonio unless a city is named.
+    - FOR A DAILY RUN: map coordinates. Find how a community gets its lat and lng today (the sheet's Lat and Lng
+      columns, read from the Map link) and say in the log what a fix needs so the 78 paying communities with an
+      address and no coordinates land on the map. Build it only if it needs no paid service and no new key.
+    - WAITS ON PETER: second-chance answers (broken lease, eviction, felony and the rest). No site states them; a
+      person who knows the community fills them in, in the sheet or the agent office. Until some are in, the renter
+      page's second-chance filter finds nothing.
+    - The every-5-minutes site check has only read 80 of the 94 sites; the other 14 are the bot-check ones.
+
 ## Log
 
 - 2026-12-23: Renter page live but unlinked. Map fix and robots line committed. Websites loaded for 107 of 150 paying complexes. Queue written.

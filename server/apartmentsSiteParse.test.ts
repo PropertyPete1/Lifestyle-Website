@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SITE_USER_AGENT, availabilityFromText, decodeEntities, findFloorplans, findPages, findPhotos, findSpecial, isPrivateAddress, jsonLdObjects, mergeReadings, photoKind, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, visibleText } from "./apartmentsSiteParse";
+import { SITE_USER_AGENT, availabilityFromText, decodeEntities, findEmbeddedFloorplans, findFloorplans, findPages, findPhotos, findSpecial, isPrivateAddress, jsonLdObjects, mergeReadings, photoKind, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, visibleText } from "./apartmentsSiteParse";
 
 // Made-up pages in the shapes apartment sites commonly use. No real community's page is stored here.
 const HOME = `<!doctype html><html><head>
@@ -206,5 +206,42 @@ describe("a whole visit", () => {
     expect(rangesFromFloorplans(merged.floorplans)).toEqual({ bedsMin: 1, bedsMax: 2, rentMin: 1245, rentMax: 1820, sqftMin: 652, sqftMax: 1104 });
     expect(rangesFromFloorplans([])).toEqual({ bedsMin: null, bedsMax: null, rentMin: null, rentMax: null, sqftMin: null, sqftMax: null });
     expect(mergeReadings([])).toEqual({ floorplans: [], photos: [], special: null });
+  });
+});
+
+describe("floor plans kept in the page's own data", () => {
+  const NOW = Date.UTC(2026, 11, 26, 18);
+  const unit = (title: string, beds: number, sqft: number, low: number, high: number, opens: number, display: string, count = 2) =>
+    `{"type":"unit","apartment_number":"0${sqft}","availability_count":${count},"floorplan_id":6,"floorplan_title":"${title}","title":"#01","bedrooms":"${beds}","bathrooms":"${beds}","square_feet":"${sqft}","rent_min":"${low}","rent_max":"${high}","price":"$${low}","price_entity":{"date":"2025-09-22","priceLow":${low}},"available_date":"${opens}","available_display":"${display}"}`;
+
+  it("reads a list of open units: lowest and highest rent, how many, and that one is open now", () => {
+    const html = `<script>var data = {"units":[${unit("1A", 1, 769, 1404, 1404, 1758517200, "Available Now")},${unit("1A", 1, 769, 1554, 1554, 1758517200, "Available Now")},${unit("2B", 2, 1140, 1704, 1750, 1801526400, "Available Feb 2", 1)}]};</script>`;
+    const plans = findEmbeddedFloorplans(html, NOW);
+    expect(plans).toEqual([
+      { name: "1A", beds: 1, baths: "1", sqft: 769, rentMin: 1404, rentMax: 1554, availableFrom: null, availableCount: 2, availableNow: true },
+      { name: "2B", beds: 2, baths: "2", sqft: 1140, rentMin: 1704, rentMax: 1750, availableFrom: "2027-02-02", availableCount: 1, availableNow: false },
+    ]);
+  });
+
+  it("takes the site's own count when it lists fewer units than it says are open", () => {
+    const [plan] = findEmbeddedFloorplans(`<script>{"units":[${unit("A1", 1, 604, 1036, 1036, 1758517200, "Available Now", 16)}]}</script>`, NOW);
+    expect(plan.availableCount).toBe(16);
+  });
+
+  it("fills the rent into a plan the page also names, even when the page calls it 'A2 Floorplan'", () => {
+    const html = `<script type="application/ld+json">{"@type":"FloorPlan","name":"A2 Floorplan","numberOfBedrooms":1,"numberOfBathroomsTotal":1,"floorSize":{"value":687}}</script>
+      <div class="floorplan-list-item" data-floorplan-id="16670" data-floorplan-title="A2" data-bedrooms="1" data-price-min="1191" data-price-max="1241"><div>A2 1 Bed 1 Bath 687 Sq. Ft. Prices Starting At $1,191 /month</div></div>`;
+    expect(findFloorplans(html, NOW)).toEqual([{ name: "A2 Floorplan", beds: 1, baths: "1", sqft: 687, rentMin: 1191, rentMax: 1241, availableFrom: null, availableCount: null, availableNow: false }]);
+  });
+
+  it("reads a card tagged with one rent per open unit and the days they open", () => {
+    const html = `<div class="floor-plan bed-2 text-center" data-title="B1" data-sqft="1010" data-rent="1884,1799" data-dates="${Date.UTC(2027, 0, 9)},${Date.UTC(2027, 1, 1)}">2 units available B1 2 Bed 2 BATH 1010 SF</div>`;
+    expect(findFloorplans(html, NOW)).toEqual([{ name: "B1", beds: 2, baths: "2", sqft: 1010, rentMin: 1799, rentMax: 1884, availableFrom: "2027-01-09", availableCount: 2, availableNow: false }]);
+  });
+
+  it("gives nothing for a page with no rents in its data, and never a rent out of range", () => {
+    expect(findEmbeddedFloorplans(`<div data-floorplan-title="A1" data-bedrooms="1" data-price-min="" data-price-max=""></div>`, NOW)).toEqual([]);
+    expect(findEmbeddedFloorplans(`<script>{"units":[{"type":"unit","floorplan_title":"A1","bedrooms":"1","bathrooms":"1","square_feet":"600","rent_min":"12","rent_max":"99999"}]}</script>`, NOW)).toEqual([]);
+    expect(findEmbeddedFloorplans("<p>1 Bed | 1 Bath | 650 Sq Ft | $1,200</p>", NOW)).toEqual([]);
   });
 });

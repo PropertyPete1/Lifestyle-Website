@@ -252,6 +252,13 @@ Peter, Dec 23 2026: "I don't wanna keep reminding you to get to work every day, 
         sheet's pins or none).
     - For a daily run from here: nothing in item 10 is left that a run without a sign-in can build. Health check only
       until a newer dated note is added.
+    - DONE Dec 26 4:15 PM, main chat, Peter's session: the 29 websites are loaded on the live site (bulk load, columns
+      Metro, Complex, City, Website, Complex ID; preview said 29 update, 0 create; pay and status unchanged on all 29).
+      123 of 128 paying communities now have a website. The sheet's Website column was NOT written. Cypress Edge was
+      loaded: Elliot Knox Boulevard is Business 35 in New Braunfels. Still blank: Agave, Elara at Meridian, Ayla at
+      Castle Hills, Big Rock, Broadway Place.
+    - WAITS ON PETER'S YES: one Manus deploy for the reader fix (d544686) and the map pins (89d5965). Asked Dec 26
+      2:22 PM, not answered yet. After it: press "Put 25 on the map" until nothing is left, then count again.
     - WAITS ON PETER: second-chance answers (broken lease, eviction, felony and the rest). No site states them; a
       person who knows the community fills them in, in the sheet or the agent office. Until some are in, the renter
       page's second-chance filter finds nothing.

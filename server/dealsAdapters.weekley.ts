@@ -123,7 +123,8 @@ function weekleyCardLabels(rendered: string): Map<string, { label: string | null
  * `FullAddress` "13224 Hanging Willow, San Antonio, TX 78245", `ReadyDate`, `Bedrooms`…, `Thumbnail`). The homes
  * no longer carry their "Ready Now" / "Ready 12/17/2026" label: it is read from each home's rendered card in
  * `ServerRenderedHtml` (`#showcases .plan-card`), and a home with no card or no single label gets none (held).
- * A home's price is shown only when its card shows the same price. Read into the October `pageData` shape so
+ * A home's price is shown only when its card shows the same price. Since Dec 18, 2026 the rendered cards are the
+ * container's own markup instead of `ServerRenderedHtml`; either is read. Read into the October `pageData` shape so
  * the reader's checks stay the same.
  */
 export function weekleyConfigPageData(html: string): Json | null {
@@ -136,7 +137,10 @@ export function weekleyConfigPageData(html: string): Json | null {
   try { config = obj(JSON.parse(raw)); } catch { return null; }
   const info = obj(config?.CommunityInfo);
   if (!config || !info || !Array.isArray(config.FloorPlans) || !Array.isArray(config.Qmi)) return null;
-  const rendered = typeof config.ServerRenderedHtml === "string" ? config.ServerRenderedHtml : null;
+  // Dec 18, 2026: the rendered markup left the configuration and is now the container's own server-rendered content
+  // (the same `#showcases .plan-card` cards). It is read only when it is there: an empty container is no rendered page.
+  const inline = container ? html.slice(container.contentStart, container.contentEnd) : "";
+  const rendered = typeof config.ServerRenderedHtml === "string" ? config.ServerRenderedHtml : /id="(?:showcases|floorplans)"/.test(inline) ? inline : null;
   const cards = rendered ? weekleyCardLabels(rendered) : null;
   // Without the rendered cards no home's status can be read: the page is not read at all.
   if (!cards) return null;

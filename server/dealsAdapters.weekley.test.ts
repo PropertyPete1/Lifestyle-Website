@@ -266,7 +266,7 @@ describe("David Weekley reader: Vue community page (December 2026)", () => {
   const card = (job: string, label: string | null, price: string) => `<div class="plan-card" data-v-1><div class="image-container"><a class="thumbnail-image" href="/homes-ready-soon/tx/san-antonio/san-antonio/fixture-ranch-45/${job}"><div class="orange-bg overlay-text">${label === null ? "" : `<span class="overlay-text-content">${label}</span>`}</div><img src="${ASSETS}/th${job}?w=400" alt=""></a></div><div class="card-info-container"><p class="price-sqft"><span class="price">${price}</span><span class="separator">|</span><span class="sqft">Sq. Ft: 1891</span></p></div></div>`;
   const HOMES_V = [vueHome("31000001", "100 Fixture Willow", 344_480, "2026-07-31T00:00:00"), vueHome("31000002", "102 Fixture Willow", 404_670, "2026-12-17T00:00:00")];
   const CARDS_V = [card("31000001", "Ready Now", "$344,480"), card("31000002", "Ready 12/17/2026", "$404,670")];
-  function vuePage(input: { homes?: unknown[]; cards?: string[]; rendered?: boolean; status?: string; plans?: unknown[] } = {}) {
+  function vuePage(input: { homes?: unknown[]; cards?: string[]; rendered?: boolean; inline?: boolean; status?: string; plans?: unknown[] } = {}) {
     const config = {
       ScriptBundleName: "communityPageServer",
       CommunityInfo: { CommunityId: "communities/22915", Token: "/new-homes/tx/san-antonio/san-antonio/fixture-ranch-45", Name: "Fixture Ranch – Select Classic Series", CityName: "San Antonio", BasePrice: 367_990, CallForPricing: false, IsOverrideBasePrice: false, PhoneNumber: "210-555-0100", CommunityStatusName: input.status ?? "Active", Amenities: ["Park", "Pool"],
@@ -274,9 +274,12 @@ describe("David Weekley reader: Vue community page (December 2026)", () => {
       CommunityDetails: { SchoolDistricts: [{ DistrictName: "Fixture Valley ISD" }] },
       Qmi: input.homes ?? HOMES_V,
       FloorPlans: input.plans ?? [vuePlan("Cassia", 367_990), vuePlan("Dahlia", 411_990, { CallForPricing: true })],
-      ...(input.rendered === false ? {} : { ServerRenderedHtml: `<div class="fah-community-page"><div id="showcases" class="qmi-section"><h2>Quick Move-ins</h2><div class="qmi-listing-container">${(input.cards ?? CARDS_V).join("")}</div></div><div id="floorplans"></div></div>` }),
     };
-    return `<!DOCTYPE html><html><head><title>Fixture Ranch</title></head><body><div id="community-page-vue-container" data-configuration="${esc(JSON.stringify(config))}"></div></body></html>`;
+    const rendered = `<div class="fah-community-page"><div id="showcases" class="qmi-section"><h2>Quick Move-ins</h2><div class="qmi-listing-container">${(input.cards ?? CARDS_V).join("")}</div></div><div id="floorplans"></div></div>`;
+    const withRendered = input.rendered === false || input.inline ? config : { ...config, ServerRenderedHtml: rendered };
+    // Dec 18, 2026: the rendered cards are the container's own markup, no longer in the configuration.
+    const inner = input.inline && input.rendered !== false ? rendered : "";
+    return `<!DOCTYPE html><html><head><title>Fixture Ranch</title></head><body><div id="community-page-vue-container" data-configuration="${esc(JSON.stringify(withRendered))}">${inner}</div></body></html>`;
   }
 
   it("reads plans and homes from the configuration, each home's status and price from its rendered card", () => {
@@ -313,6 +316,19 @@ describe("David Weekley reader: Vue community page (December 2026)", () => {
     expect(parseWeekleyCommunity(vuePage({ cards: [doubled] }), COMMUNITY, NOW)).toBeNull();
     // An unknown community status still holds in the adapter (it is passed through as written).
     expect(parseWeekleyCommunity(vuePage({ status: "Sold Out Soon" }), COMMUNITY, NOW)!.availability).toBe("Sold Out Soon");
+  });
+
+  it("reads the cards from the container's own markup when the configuration no longer carries them (December 18, 2026)", () => {
+    const parsed = parseWeekleyCommunity(vuePage({ inline: true }), COMMUNITY, NOW)!;
+    expect(parsed.record?.street).toBe("13222 Fixture Acacia");
+    expect(parsed.homes.map((home) => [home.status, home.price])).toEqual([["Quick Move-In (Move-In Ready)", 344_480], ["Quick Move-In (December 2026)", 404_670]]);
+    // A card also linking a virtual tour is still one home's card.
+    const toured = card("31000001", "Ready Now", "$344,480").replace("</a></div>", `</a><a href="https://tour.example.test/show/?m=fixture">Tour</a></div>`);
+    expect(parseWeekleyCommunity(vuePage({ inline: true, cards: [toured, CARDS_V[1]!] }), COMMUNITY, NOW)!.homes.map((home) => home.status)).toEqual(["Quick Move-In (Move-In Ready)", "Quick Move-In (December 2026)"]);
+    // Partial signal: one card missing in the inline markup holds that home; an empty container is no rendered page.
+    const partial = parseWeekleyCommunity(vuePage({ inline: true, cards: [CARDS_V[1]!] }), COMMUNITY, NOW)!;
+    expect(partial.homes.map((home) => [home.status, home.price])).toEqual([[null, null], ["Quick Move-In (December 2026)", 404_670]]);
+    expect(parseWeekleyCommunity(vuePage({ inline: true, rendered: false }), COMMUNITY, NOW)).toBeNull();
   });
 
   it("reads a home whose address has no ZIP (street and city its own, no ZIP borrowed); a street-less address still holds", () => {

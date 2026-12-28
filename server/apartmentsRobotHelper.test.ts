@@ -166,6 +166,35 @@ describe("the Mac helper, live (stand-in programs; nothing is sent)", () => {
     expect(m.state().lastRow).toBe(103);
   }, 60_000);
 
+  it("reads a text whose words are only in Apple's archived form (most texts on a current Mac), a STOP included, and never passes a tapback on as their words", async () => {
+    // The real shape: the header Messages writes, the class name, five bytes, the length, the words, then more.
+    const archive = (words: string) => {
+      const text = Buffer.from(words, "utf8");
+      const length = text.length < 0x80 ? Buffer.from([text.length]) : Buffer.from([0x81, text.length & 0xff, text.length >> 8]);
+      return Buffer.concat([Buffer.from("040B73747265616D747970656481E803840140848484124E5341747472696275746564537472696E67008484084E534F626A656374008592848484084E53537472696E67019484012B", "hex"), length, text, Buffer.from("8684026949010C928484840C4E5344696374696F6E617279", "hex")]).toString("hex").toUpperCase();
+    };
+    const long = "I need a two bedroom near the medical center, under 1500, moving the first week of February. " + "Ground floor if you have it. ".repeat(4) + "Señora López 🙂";
+    const rows = [
+      { row: 101, guid: "A-1", phone: RENTER, body: null, archive: archive("STOP"), kind: 0 },
+      { row: 102, guid: "A-2", phone: RENTER, body: "", archive: archive(long), kind: 0 },
+      { row: 103, guid: "A-3", phone: RENTER, body: "Liked \u201cHi Jamie\u201d", archive: null, kind: 2001 },
+      { row: 104, guid: "A-4", phone: RENTER, body: null, archive: "not hex at all", kind: 0 },
+      { row: 105, guid: "A-5", phone: RENTER, body: null, archive: archive("\uFFFC"), kind: 0 },
+    ];
+    const s = await site(liveAnswer([hello], [RENTER]));
+    const m = mac({ rows, state: { sent: {}, lastRow: 100 } });
+    const ran = await helper(s.url, m.env, ["--live", "--once"]);
+    const question = m.programs().find((item) => item.program === "sqlite3")!.args[3];
+    expect(question).toContain("hex(m.attributedBody)");
+    expect(question).toContain("m.associated_message_type");
+    // They wrote, so the waiting text is held back; nothing is sent.
+    expect(m.programs().map((item) => item.program)).toEqual(["sqlite3"]);
+    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [], held: [7], received: [{ phoneE164: RENTER, body: "STOP", ref: "imsg-A-1" }, { phoneE164: RENTER, body: long, ref: "imsg-A-2" }] });
+    expect(ran.text).toContain("Passed 2 new texts to the site.");
+    expect(ran.text).toContain("could not read");
+    expect(m.state().lastRow).toBe(105);
+  }, 60_000);
+
   it("sends NOTHING when new texts cannot be read: a STOP has to be seen before any text goes", async () => {
     for (const state of [{ sent: {}, lastRow: 100 }, undefined]) {
       const s = await site(liveAnswer([hello]));

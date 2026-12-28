@@ -24,7 +24,7 @@ export const APARTMENTS_COPY = {
   locating: "Finding you…",
   noLocation: "We couldn't get your location. Pick an area instead.",
   secondChanceTitle: "Need a second chance?",
-  secondChanceSub: "A broken lease, an eviction, something on your record, low credit or a tight budget: there are places for you. Tap what applies and we show those.",
+  secondChanceSub: "A broken lease, an eviction, something on your record, low credit or a tight budget: there are places for you. Tap what applies and we match you.",
   needs: {
     brokenLease: "Broken lease",
     eviction: "Past eviction",
@@ -54,6 +54,11 @@ export const APARTMENTS_COPY = {
   emptySub: "Tell us your move date, budget and area. A locator will send you places that fit, at no cost to you.",
   noMatchTitle: "Nothing matches those filters yet",
   noMatchSub: "Loosen a filter, or tell us what you need and a locator will find it for you.",
+  // A second-chance need is picked and no community on the page has that answer on file. Never a dead end: a
+  // locator looks for them. Nothing is promised that the page cannot show.
+  needMatchTitle: "We'll find these for you",
+  needMatchSub: (labels: string[]) => `Places that work with ${labels.length === 1 ? `a ${labels[0].toLowerCase()}` : labels.map((label) => label.toLowerCase()).join(", ")} aren't listed here yet. Tell us where and when you're moving. A locator looks for the ones that fit and texts them to you, free.`,
+  needMatchCta: "Find my options",
   anyTitle: "Don't see the one you want?",
   anySub: "We can help with any apartment community in the area, not only the ones on this page. Tell us what you're after.",
   photosSoon: "Photos coming soon",
@@ -63,7 +68,7 @@ export const APARTMENTS_COPY = {
   perkOnly: "Free movers or cleaning",
   specialOnly: "Has a special",
   from: "from",
-  plansOpen: (n: number) => (n === 0 ? "No floor plans open right now" : n === 1 ? "1 floor plan open" : `${n} floor plans open`),
+  plansOpen: (n: number) => (n === 0 ? "Ask about openings" : n === 1 ? "1 floor plan open" : `${n} floor plans open`),
   allPlans: "All",
   summaryRent: "Monthly rent",
   summaryBeds: "Bedrooms",
@@ -72,7 +77,7 @@ export const APARTMENTS_COPY = {
   openNow: "Open now",
   openFrom: (date: string) => `Open ${date}`,
   openCount: (n: number) => (n === 1 ? "1 open" : `${n} open`),
-  noneOpen: "None open right now",
+  noneOpen: "Ask about openings",
   askOpenings: "Ask for openings",
   plansChecked: (when: string) => `Floor plans checked ${when}`,
   today: "today",

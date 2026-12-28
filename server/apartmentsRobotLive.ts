@@ -1,7 +1,7 @@
-import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { apartmentCommunities, apartmentInquiries, apartmentPhotos, apartmentRobotMessages, apartmentRobotThreads, dealTeamAllowlist, type ApartmentRobotThread } from "../drizzle/schema";
 import { escortOnly } from "../shared/apartmentsRobot";
-import { ROBOT_SETTING, robotListFor, robotMode, robotTakesLead, type DeskCommunity, type RobotMode } from "../shared/apartmentsRobotDesk";
+import { ROBOT_SETTING, robotListFor, robotMode, robotTakesLead, wantsFromWords, type DeskCommunity, type RobotMode } from "../shared/apartmentsRobotDesk";
 import { isRealRenter } from "../shared/apartmentsRobotSend";
 import { ROBOT_OPEN_HOURS_SETTING, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { marketForCity } from "./apartmentsService";
@@ -28,6 +28,15 @@ function marketFromAreas(areas: string | null): string | null {
   return null;
 }
 
+const NEED_WORDS: Record<string, string> = { brokenLease: "broken lease", eviction: "past eviction", felony: "felony", misdemeanor: "misdemeanor", foreclosure: "foreclosure", bankruptcy: "bankruptcy", lowCredit: "low credit", incomeRestricted: "income-restricted housing" };
+/** The second-chance boxes a renter ticked, as plain words, from the form's saved answers. Anything unreadable gives none. */
+export function needsFromAnswers(answers: string | null | undefined): string[] {
+  try {
+    const needs: unknown = (JSON.parse(answers ?? "{}") as { needs?: unknown }).needs;
+    return Array.isArray(needs) ? needs.filter((need): need is string => typeof need === "string" && need in NEED_WORDS).map((need) => NEED_WORDS[need]) : [];
+  } catch { return []; }
+}
+
 export function robotDbStore(db: Db): RobotStore {
   const thread = async (id: number) => (await db.select().from(apartmentRobotThreads).where(eq(apartmentRobotThreads.id, id)).limit(1))[0] ?? null;
   const candidates = async (market: string): Promise<DeskCommunity[]> => {
@@ -47,13 +56,13 @@ export function robotDbStore(db: Db): RobotStore {
     due: (now, limit) => db.select().from(apartmentRobotThreads).where(and(eq(apartmentRobotThreads.paused, false), lte(apartmentRobotThreads.nextCheckAt, now))).orderBy(asc(apartmentRobotThreads.nextCheckAt)).limit(limit),
     lead: async (row) => {
       if (row.inquiryId === null) return null;
-      const [inquiry] = await db.select({ consentText: apartmentInquiries.consentText, subscriberId: apartmentInquiries.subscriberId, locatorTeamId: apartmentInquiries.locatorTeamId }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
+      const [inquiry] = await db.select({ consentText: apartmentInquiries.consentText, subscriberId: apartmentInquiries.subscriberId, locatorTeamId: apartmentInquiries.locatorTeamId, answers: apartmentInquiries.answers }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
       if (!inquiry) return null;
       // Whose lead it is, read fresh: the robot keeps only a lead with no locator, or Peter's own.
       const [locator] = inquiry.locatorTeamId ? await db.select({ email: dealTeamAllowlist.email }).from(dealTeamAllowlist).where(eq(dealTeamAllowlist.id, inquiry.locatorTeamId)).limit(1) : [];
       const robots = robotTakesLead({ subscriberId: inquiry.subscriberId, hasLocator: Boolean(inquiry.locatorTeamId), locatorEmail: locator?.email ?? null });
       // Every row in apartment_inquiries was typed in by the renter on one of our forms; nothing else writes that table.
-      return { consentText: inquiry.consentText, source: "form", subscriberId: inquiry.subscriberId, robots };
+      return { consentText: inquiry.consentText, source: "form", subscriberId: inquiry.subscriberId, robots, needs: needsFromAnswers(inquiry.answers) };
     },
     lines: (threadId) => db.select().from(apartmentRobotMessages).where(eq(apartmentRobotMessages.threadId, threadId)).orderBy(asc(apartmentRobotMessages.createdAt), asc(apartmentRobotMessages.id)).limit(500),
     addLines: async (threadId, lines, now) => { if (lines.length) await db.insert(apartmentRobotMessages).values(lines.map((line) => ({ ...line, threadId, createdAt: now, settledAt: line.settledAt ?? (line.status === "practice" || line.status === "received" ? now : null) }))); },
@@ -65,7 +74,10 @@ export function robotDbStore(db: Db): RobotStore {
       const [inquiry] = row.inquiryId === null ? [] : await db.select({ communityId: apartmentInquiries.communityId, budget: apartmentInquiries.budget, beds: apartmentInquiries.beds, areas: apartmentInquiries.areas }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
       const [asked] = inquiry?.communityId ? await db.select({ market: apartmentCommunities.market }).from(apartmentCommunities).where(eq(apartmentCommunities.id, inquiry.communityId)).limit(1) : [];
       const market = asked?.market ?? marketFromAreas(inquiry?.areas ?? null) ?? "san-antonio";
-      return robotListFor({ communityId: inquiry?.communityId ?? null, budget: inquiry?.budget ?? null, beds: inquiry?.beds ?? null }, await candidates(market));
+      // What they said in their own texts (newest first) comes before what the form had.
+      const theirs = await db.select({ body: apartmentRobotMessages.body }).from(apartmentRobotMessages).where(and(eq(apartmentRobotMessages.threadId, row.id), eq(apartmentRobotMessages.direction, "in"))).orderBy(desc(apartmentRobotMessages.createdAt), desc(apartmentRobotMessages.id)).limit(20);
+      const said = wantsFromWords(theirs.map((line) => line.body));
+      return robotListFor({ communityId: inquiry?.communityId ?? null, budget: said.budget ?? inquiry?.budget ?? null, beds: said.beds ?? inquiry?.beds ?? null }, await candidates(market));
     },
     community: async (handle) => {
       const [row] = await db.select({ id: apartmentCommunities.id, name: apartmentCommunities.name, status: apartmentCommunities.status, sendPercent: apartmentCommunities.commissionPercent, escortPercent: apartmentCommunities.commissionEscortPercent, flat: apartmentCommunities.commissionFlat })

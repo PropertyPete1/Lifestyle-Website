@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { APARTMENTS_CONSENT_TEXT } from "../shared/apartments";
+import { needsFromAnswers } from "./apartmentsRobotLive";
 import {
   PETER_VOICE, ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY, centralHour, escortOnly, readReply, robotMayText, robotNextStep, robotOnReply, robotPickList, robotTexts, withinRobotHours,
   type RobotAction, type RobotCandidate, type RobotLead, type RobotThread,
@@ -106,6 +107,21 @@ describe("which communities go on its list", () => {
 });
 
 describe("the robot's next step", () => {
+  it("a renter who marked a second-chance need gets a hello with no list offered, and goes straight to Peter", () => {
+    const step = robotNextStep(thread({ lead: lead({ needs: ["broken lease", "low credit"] }) }), NOON);
+    expect(step.stage).toBe("with_peter");
+    expect(step.actions).toHaveLength(2);
+    expect(step.actions[0]).toMatchObject({ kind: "text", mode: "draft", body: "Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. I'll pull the places that fit your situation and text you shortly." });
+    expect(JSON.stringify(step.actions[0])).not.toMatch(/send a few|STOP|opt out/i);
+    expect(step.actions[1]).toMatchObject({ kind: "tell_peter" });
+    expect((step.actions[1] as { body: string }).body).toContain("broken lease, low credit");
+    expect(step.actions.some((action) => action.kind === "make_list")).toBe(false);
+    // No need marked: the usual hello.
+    expect(robotNextStep(thread({ lead: lead({ needs: [] }) }), NOON).stage).toBe("hello_sent");
+    expect(needsFromAnswers(JSON.stringify({ needs: ["brokenLease", "lowCredit", "made up", 7] }))).toEqual(["broken lease", "low credit"]);
+    for (const bad of [null, "", "not json", "{}", '{"needs":"felony"}']) expect(needsFromAnswers(bad)).toEqual([]);
+  });
+
   it("says hello once to a new lead, as a draft", () => {
     const step = robotNextStep(thread(), NOON);
     expect(step.stage).toBe("hello_sent");

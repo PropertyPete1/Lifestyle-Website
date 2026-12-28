@@ -66,7 +66,7 @@ export type DeskChange = Partial<Pick<ApartmentRobotThread,
   "inquiryId" | "locatorTeamId" | "name" | "stage" | "paused" | "optedOutAt" | "lastInAt" | "lastOutAt" | "nudges" | "listPicks" | "listToken" | "tourCommunityId" | "tourCommunity" | "tourEscortOnly" | "tourGuestCardSent" | "tourWhen" | "tourAt" | "waitingOn" | "nextCheckAt">>;
 
 /** What the rules need to know about the person behind a conversation. Read fresh from the lead each time. */
-export type DeskLead = Pick<RobotLead, "consentText" | "source" | "subscriberId">;
+export type DeskLead = Pick<RobotLead, "consentText" | "source" | "subscriberId" | "needs">;
 /** A made-up practice renter stands in for someone who filled in our form. */
 export const SANDBOX_LEAD: DeskLead = { consentText: APARTMENTS_CONSENT_TEXT, source: "form", subscriberId: null };
 
@@ -85,7 +85,7 @@ export const hasOpenGuestCard = (lines: readonly Pick<ApartmentRobotMessage, "ki
 export function toRobotThread(row: DeskRow, lead: DeskLead, lines: readonly DeskSavedLine[], now: Date): RobotThread {
   const picks = parsePicks(row.listPicks);
   return {
-    lead: { name: row.name, phoneE164: row.phoneE164, consentText: lead.consentText, source: lead.source, subscriberId: lead.subscriberId, optedOutAt: row.optedOutAt },
+    lead: { name: row.name, phoneE164: row.phoneE164, consentText: lead.consentText, source: lead.source, subscriberId: lead.subscriberId, optedOutAt: row.optedOutAt, needs: lead.needs ?? [] },
     stage: row.stage, lastOutAt: row.lastOutAt, lastInAt: row.lastInAt, nudges: row.nudges, startsToday: startsToday(lines, now),
     listUrl: picks.length ? ROBOT_PRACTICE_LINK : null, listCount: picks.length,
     tour: row.tourCommunity ? { community: row.tourCommunity, escortOnly: row.tourEscortOnly, guestCardSent: row.tourGuestCardSent, when: row.tourWhen, at: row.tourAt } : null,
@@ -168,6 +168,41 @@ const bedsWanted = (beds: string | null): number | null => {
   const found = beds.match(/\d/);
   return found ? Number(found[0]) : null;
 };
+
+const BED_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4 };
+/**
+ * What a renter said they want, read out of their own texts, newest first: "2 bed", "two bedroom", "studio",
+ * "under 1500", "$1,400", "1.5k max", "1500 a month". Only a plain, unmistakable phrase counts; anything else gives
+ * null and the form's answer (or no limit) stands. Peter, Dec 28 2026: the robot has to act like him, and he would
+ * not send a one-bedroom place to someone who just asked for two bedrooms under 1500.
+ */
+export function wantsFromWords(texts: readonly string[]): { beds: string | null; budget: number | null } {
+  let beds: string | null = null;
+  let budget: number | null = null;
+  for (const raw of texts) {
+    const text = String(raw ?? "").slice(0, 1000);
+    if (beds === null) {
+      const digit = text.match(/\b([1-4])\s*-?\s*(?:bed(?:room)?s?|br|bd|bdrm)\b/i);
+      const word = text.match(/\b(one|two|three|four)\s*-?\s*(?:bed(?:room)?s?)\b/i);
+      if (digit) beds = digit[1];
+      else if (word) beds = String(BED_WORDS[word[1].toLowerCase()]);
+      else if (/\bstudio\b/i.test(text)) beds = "studio";
+    }
+    if (budget === null) {
+      const amount = "(\\d{1,2},\\d{3}|\\d{3,5}|\\d(?:\\.\\d)?\\s*k)";
+      const found =
+        text.match(new RegExp(`(?:under|below|max(?:imum)?(?: of)?|up to|budget(?: is| of|:)?|around|about|no more than|less than|at most)\\s*\\$?\\s*${amount}\\b`, "i")) ??
+        text.match(new RegExp(`\\$\\s*${amount}\\b`, "i")) ??
+        text.match(new RegExp(`\\b${amount}\\s*(?:max\\b|a month|per month|\\/\\s*mo|monthly|or less|or under)`, "i"));
+      if (found) {
+        const said = found[1].toLowerCase().replace(/,/g, "").replace(/\s/g, "");
+        const dollars = said.endsWith("k") ? Math.round(Number(said.slice(0, -1)) * 1000) : Number(said);
+        if (Number.isFinite(dollars) && dollars >= 400 && dollars <= 15000) budget = dollars;
+      }
+    }
+  }
+  return { beds, budget };
+}
 
 /**
  * The robot's list for one renter: communities that fit the rent and bedrooms they gave (one whose rent or size

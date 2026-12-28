@@ -35,7 +35,9 @@ export function macDbStore(db: Db): MacStore {
       // Real renters only, and never one who said stop: that conversation is left exactly as it is.
       const rows = await db.select({ id: apartmentRobotThreads.id }).from(apartmentRobotThreads)
         .where(and(eq(apartmentRobotThreads.sandbox, false), isNull(apartmentRobotThreads.optedOutAt), ne(apartmentRobotThreads.stage, "stopped"))).limit(5000);
-      const ids = rows.map((row) => row.id);
+      // A conversation in which a text really went is real history: it is never wiped, however often practice or live is switched.
+      const real = new Set(rows.length ? (await db.selectDistinct({ threadId: apartmentRobotMessages.threadId }).from(apartmentRobotMessages).where(eq(apartmentRobotMessages.status, "sent"))).map((row) => row.threadId) : []);
+      const ids = rows.map((row) => row.id).filter((id) => !real.has(id));
       for (let i = 0; i < ids.length; i += 500) {
         const batch = ids.slice(i, i + 500);
         // What the robot wrote and its notes go; a text that really came from a renter is never deleted.

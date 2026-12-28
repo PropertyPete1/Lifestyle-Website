@@ -1,8 +1,8 @@
 import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/schema";
-import { ROBOT_PRACTICE_LINK, parsePicks, type DeskChange, type DeskLine, type DeskSavedLine } from "../shared/apartmentsRobotDesk";
+import { ROBOT_PRACTICE_LINK, parsePicks, type DeskChange, type DeskLine, type DeskSavedLine, type RobotMode } from "../shared/apartmentsRobotDesk";
 import { MAC_APPROVAL_GOOD_FOR_MS, MAC_HAND_OUT_AGAIN_MS, MAC_HAND_OUT_LIMIT } from "../shared/apartmentsRobotMac";
 import {
-  afterSent, approveLiveProblem, dropLiveProblem, holdReason, isActivelyTexting, leadProblem, isRealRenter, isStopConfirmation, notBeforeFrom, pickWait, sentStartsToday, settleLive,
+  ROBOT_LIVE_WORD, afterSent, approveLiveProblem, dropLiveProblem, holdReason, isActivelyTexting, leadProblem, isRealRenter, isStopConfirmation, liveWordMatches, notBeforeFrom, pickWait, sentStartsToday, settleLive,
   type MacLiveCall, type SendMode,
 } from "../shared/apartmentsRobotSend";
 import type { DeskResult, RobotStore } from "./apartmentsRobotDesk";
@@ -141,6 +141,30 @@ export async function takeBackLive(deps: LiveDeps, lineId: number, now: Date): P
   await deps.desk.live.setLine(lineId, { status: "draft", settledAt: null, handedAt: null, notBefore: null });
   await deps.desk.updateThread(found.thread.id, { waitingOn: "A text is waiting for your tap." });
   return { ok: true };
+}
+
+/* ── the owner's switch ────────────────────────────────────────────── */
+
+export type SwitchDeps = {
+  /** Whether live is finished being built (`ROBOT_LIVE_BUILT`). Handed in so the rule can be tested both ways. */
+  built: boolean;
+  set: (mode: RobotMode) => Promise<void>;
+  /** Clears what the robot wrote to real renters while practising and sets those conversations back to new. */
+  wipePractice: (now: Date) => Promise<number>;
+};
+
+/**
+ * Peter's switch on the owner's page: off, practice or live. Live is refused until it is all built, and then
+ * only with the word typed into the box. Turning live on first clears the practice lines written to real
+ * renters, so nobody's conversation starts in the middle of a rehearsal. Nothing here sends anything.
+ */
+export async function switchRobot(deps: SwitchDeps, input: { mode: RobotMode; word?: string }, now: Date): Promise<{ ok: true; wiped: number } | { ok: false; problem: string }> {
+  if (input.mode !== "live") { await deps.set(input.mode); return { ok: true, wiped: 0 }; }
+  if (!deps.built) return { ok: false, problem: "Live is not finished being built yet. The robot can only practise for now." };
+  if (!liveWordMatches(input.word ?? "")) return { ok: false, problem: `Type ${ROBOT_LIVE_WORD} in the box to turn live on.` };
+  const wiped = await deps.wipePractice(now);
+  await deps.set("live");
+  return { ok: true, wiped };
 }
 
 /* ── the Mac asks, the Mac reports ─────────────────────────────────── */

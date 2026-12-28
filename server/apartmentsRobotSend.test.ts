@@ -11,7 +11,7 @@ import {
 } from "../shared/apartmentsRobotSend";
 import { deskAct, openRobotThread, robotHeart, robotReceive, runRobotRound, startSandbox, type RobotStore } from "./apartmentsRobotDesk";
 import { handleMacCall, hashMacKey, type MacStore } from "./apartmentsRobotMac";
-import { approveLive, dropLive, handOutLive, takeBackLive, takeReportLive } from "./apartmentsRobotSend";
+import { approveLive, dropLive, handOutLive, switchRobot, takeBackLive, takeReportLive } from "./apartmentsRobotSend";
 
 /*
  * Made-up renters only, kept in memory. NO TEXT IS SENT HERE: there is no phone, no Mac and no network in these
@@ -110,6 +110,38 @@ describe("live cannot be turned on yet", () => {
     expect(liveWordMatches("LIVE")).toBe(true);
     expect(liveWordMatches("live")).toBe(false);
     expect(liveWordMatches("")).toBe(false);
+  });
+});
+
+describe("the owner's switch", () => {
+  const deps = (built: boolean) => {
+    const log: string[] = [];
+    return { log, deps: { built, set: async (mode: RobotMode) => { log.push(`set ${mode}`); }, wipePractice: async () => { log.push("wipe"); return 4; } } };
+  };
+
+  it("refuses live until it is all built, whatever is typed, and changes nothing", async () => {
+    const { log, deps: d } = deps(false);
+    expect(await switchRobot(d, { mode: "live", word: "LIVE" }, NOON)).toMatchObject({ ok: false });
+    expect(log).toEqual([]);
+  });
+
+  it("once built, turns live on only with the word typed in, and clears real renters' practice lines first", async () => {
+    const { log, deps: d } = deps(true);
+    for (const word of [undefined, "", "live", "yes", "LIVE!"]) expect(await switchRobot(d, { mode: "live", word }, NOON)).toEqual({ ok: false, problem: "Type LIVE in the box to turn live on." });
+    expect(log).toEqual([]);
+    expect(await switchRobot(d, { mode: "live", word: " LIVE " }, NOON)).toEqual({ ok: true, wiped: 4 });
+    expect(log).toEqual(["wipe", "set live"]);
+    expect(await switchRobot(d, { mode: "off" }, NOON)).toEqual({ ok: true, wiped: 0 });
+    expect(await switchRobot(d, { mode: "practice" }, NOON)).toEqual({ ok: true, wiped: 0 });
+    expect(log).toEqual(["wipe", "set live", "set off", "set practice"]);
+  });
+
+  it("the site's own routes: live has one door, it hands in the built flag, and the plain switch cannot say live", () => {
+    const router = readFileSync(new URL("./apartmentsRouter.ts", import.meta.url), "utf8");
+    expect(router.match(/switchRobot\(/g)).toHaveLength(1);
+    expect(router).toContain("switchRobot({ built: ROBOT_LIVE_BUILT,");
+    expect(router).toContain("setRobot: adminProcedure.input(z.object({ mode: z.enum(ROBOT_MODES) }))");
+    expect(router.match(/setSiteSetting\(ROBOT_SETTING/g)).toHaveLength(2);
   });
 });
 

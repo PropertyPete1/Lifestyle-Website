@@ -373,7 +373,7 @@ describe("the helper script for the Mac (practice)", () => {
     const first = await helper(site, made.key);
     expect(first.code).toBe(0);
     expect(first.text).toContain("PRACTICE, NOT SENT  ->  Pat Example at (210) 555-0100 (a made-up number)");
-    expect(first.text).toContain("this is Peter's assistant at Lifestyle Design Realty");
+    expect(first.text).toContain("it's Peter with Lifestyle Design Realty");
     expect(first.text).toContain("Showed 1 practice text. Nothing was sent.");
     expect(first.text).not.toContain(made.key);
     expect(hello.status).toBe("rehearsed");

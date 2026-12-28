@@ -103,7 +103,7 @@ describe("a conversation in practice", () => {
     expect(w.row(id)).toMatchObject({ stage: "hello_sent", lastOutAt: NOON, nudges: 0 });
     expect(w.messages).toHaveLength(1);
     expect(w.messages[0]).toMatchObject({ direction: "out", status: "practice", counts: true });
-    expect(w.messages[0].body).toContain("Peter's assistant");
+    expect(w.messages[0].body).toContain("it's Peter with Lifestyle Design Realty");
     expect(w.messages[0].body).toContain("Reply STOP");
     // Nothing more until a day has passed.
     expect(await runRobotRound(w.store, hours(1))).toEqual({ looked: 1, wrote: 0 });
@@ -255,7 +255,7 @@ describe("a tour", () => {
     const { w, id } = await withList();
     await robotHeart(w.store, id, ESCORT, hours(2));
     expect(w.row(id)).toMatchObject({ stage: "tour_wanted", tourEscortOnly: true });
-    expect(w.out(id).at(-1)).toContain("Peter will take you through Escort Ridge himself");
+    expect(w.out(id).at(-1)).toContain("I'll take you through Escort Ridge myself");
     expect(w.notes(id).at(-1)!.body).toContain("only if you go with them");
     await deskAct(w.store, id, { do: "guest_card_sent" }, hours(3));
     await deskAct(w.store, id, { do: "tour_time", at: hours(50) }, hours(3));
@@ -392,13 +392,13 @@ describe("Peter's usual open hours for a tour he takes himself", () => {
     await runRobotRound(w.store, NOON);
     await robotReceive(w.store, id, "yes", hours(1));
     await robotHeart(w.store, id, ESCORT, hours(2));
-    expect(w.out(id).at(-1)).toBe("Jamie, Peter will take you through Escort Ridge himself. Which works: Wednesday at 9 AM or Saturday at 11 AM?");
+    expect(w.out(id).at(-1)).toBe("Jamie, I'll take you through Escort Ridge myself. Which works: Wednesday at 9 AM or Saturday at 11 AM?");
     expect(w.notes(id).at(-1)!.body).toContain("Times offered: Wednesday at 9 AM; Saturday at 11 AM.");
     const none = world();
     const other = (await openRobotThread(none.store, jamie, NOON))!;
     await runRobotRound(none.store, NOON);
     await robotReceive(none.store, other, "yes", hours(1));
     await robotHeart(none.store, other, ESCORT, hours(2));
-    expect(none.out(other).at(-1)).toContain("He'll text you a couple of times that work.");
+    expect(none.out(other).at(-1)).toContain("I'll text you a couple of times that work.");
   });
 });

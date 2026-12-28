@@ -188,6 +188,75 @@ function WebsiteRefresh({ handle, savedWebsite, onDone }: { handle: string; save
   </div>;
 }
 
+/** A photo file from the phone or computer as a JPG no wider than 2400, so a large camera picture is not sent whole. The file itself when the browser cannot draw it. */
+async function photoForUpload(file: File): Promise<string> {
+  const asIs = () => new Promise<string>((done, fail) => { const reader = new FileReader(); reader.onload = () => done(String(reader.result)); reader.onerror = () => fail(new Error("read")); reader.readAsDataURL(file); });
+  try {
+    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.size <= 3_000_000 && /^image\/(jpeg|png|webp)$/.test(file.type)) { bitmap.close(); return asIs(); }
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const context = canvas.getContext("2d");
+    if (!context) { bitmap.close(); return asIs(); }
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    return canvas.toDataURL("image/jpeg", 0.9);
+  } catch {
+    return asIs();
+  }
+}
+
+const PHOTO_KIND_LABELS = { exterior: "Outside", amenity: "Amenity", interior: "Inside", other: "Other" } as const;
+
+/**
+ * Photos on a saved community (Dec 28, 2026): what is there now, and a way to add more by hand. For a community
+ * whose own page a program may not read, this is how its photos get on the site. A photo can be hidden and shown
+ * again; nothing is deleted.
+ */
+function CommunityPhotos({ handle, onChanged }: { handle: string; onChanged: () => void }) {
+  const { api } = useOffice();
+  const list = api.communityPhotos.useQuery({ handle }, { staleTime: 0, retry: false });
+  const add = api.addPhoto.useMutation();
+  const show = api.showPhoto.useMutation({ onSuccess: () => { void list.refetch(); onChanged(); }, onError: (error) => toast.error(error.message || "That did not work. Try again.") });
+  const [kind, setKind] = useState<keyof typeof PHOTO_KIND_LABELS>("exterior");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [said, setSaid] = useState<string[]>([]);
+  const pick = async (files: FileList | null) => {
+    const chosen = Array.from(files ?? []).slice(0, 12);
+    if (!chosen.length) return;
+    const notes: string[] = [];
+    let added = 0;
+    for (let index = 0; index < chosen.length; index += 1) {
+      const file = chosen[index];
+      setBusy(`Adding ${index + 1} of ${chosen.length}…`);
+      try { await add.mutateAsync({ handle, data: await photoForUpload(file), kind }); added += 1; } catch (error) { notes.push(`${file.name}: ${error instanceof Error && error.message ? error.message : "could not be added."}`); }
+    }
+    setBusy(null);
+    setSaid([...(added ? [`Added ${added} photo${added === 1 ? "" : "s"}.`] : []), ...notes]);
+    void list.refetch();
+    if (added) onChanged();
+  };
+  const photos = list.data?.photos ?? [];
+  return <fieldset className="rounded-xl border border-border p-3" data-community-photos={list.data ? String(list.data.shown) : "loading"}>
+    <legend className="px-1 text-sm font-semibold text-foreground">Photos{list.data ? ` · ${list.data.shown} shown` : ""}</legend>
+    {list.isError && <p className="text-sm text-destructive">The photos could not be loaded. Close this and open it again.</p>}
+    {list.data && photos.length === 0 && <p className="text-sm text-muted-foreground">No photos yet. Renters see a plain card until there is one.</p>}
+    {photos.length > 0 && <ul className="grid grid-cols-3 gap-2 sm:grid-cols-4">{photos.map((photo) => <li key={photo.id} className="min-w-0" data-photo-shown={photo.shown ? "yes" : "no"}>
+      <div className={`aspect-[4/3] overflow-hidden rounded-lg border border-border bg-muted ${photo.shown ? "" : "opacity-40"}`}><img src={photo.url} alt={photo.caption ?? "Community photo"} loading="lazy" className="h-full w-full object-cover" /></div>
+      <p className="mt-1 truncate text-[11px] text-muted-foreground">{photo.byHand ? "Added by hand" : "From their page"}{photo.shown ? "" : " · hidden"}</p>
+      <button type="button" disabled={show.isPending} onClick={() => show.mutate({ handle, photoId: photo.id, shown: !photo.shown })} className="min-h-9 text-xs font-semibold text-foreground underline underline-offset-2" data-photo-toggle={photo.id}>{photo.shown ? "Hide" : "Show again"}</button>
+    </li>)}</ul>}
+    <div className="mt-3 flex flex-wrap items-end gap-3">
+      <div><Label htmlFor="community-photo-kind">These photos show</Label><select id="community-photo-kind" className={`${selectClass} mt-1`} value={kind} onChange={(event) => setKind(event.target.value as keyof typeof PHOTO_KIND_LABELS)}>{(Object.keys(PHOTO_KIND_LABELS) as Array<keyof typeof PHOTO_KIND_LABELS>).map((key) => <option key={key} value={key}>{PHOTO_KIND_LABELS[key]}</option>)}</select></div>
+      <label className={`inline-flex min-h-11 cursor-pointer items-center rounded-md border border-border bg-card px-4 text-sm font-semibold text-foreground ${busy ? "pointer-events-none opacity-60" : ""}`} data-photo-add="true">{busy ?? "Add photos"}<input type="file" accept="image/jpeg,image/png,image/webp" multiple className="sr-only" disabled={Boolean(busy)} onChange={(event) => { const files = event.target.files; void pick(files).finally(() => { event.target.value = ""; }); }} /></label>
+    </div>
+    {said.length > 0 && <ul className="mt-2 space-y-1 text-sm text-foreground" data-photo-said="true">{said.map((line, index) => <li key={index} className="break-words">{line}</li>)}</ul>}
+    <p className="mt-2 text-[11px] text-muted-foreground">Add only photos the community gave you or that you took yourself: whole pictures, at least 800 wide. They show after the photos already here, in the order you add them, so add the outside of the building first. Up to {list.data?.limit ?? 40} shown per community.</p>
+  </fieldset>;
+}
+
 function CommunitySheet({ initial, onClose, onSaved }: { initial: CommunityForm; onClose: () => void; onSaved: () => void }) {
   const { api } = useOffice();
   const [form, setForm] = useState(initial);
@@ -212,6 +281,7 @@ function CommunitySheet({ initial, onClose, onSaved }: { initial: CommunityForm;
       <div className="grid grid-cols-2 gap-3">{text("phone", "Office phone", { type: "tel" })}{text("websiteUrl", "Website")}</div>
       {text("managementCompany", "Management company")}
       {initial.handle && <WebsiteRefresh handle={initial.handle} savedWebsite={initial.websiteUrl} onDone={onSaved} />}
+      {initial.handle && <CommunityPhotos handle={initial.handle} onChanged={onSaved} />}
       <fieldset className="rounded-xl border border-gold/50 p-3"><legend className="px-1 text-sm font-semibold text-foreground">Second chance</legend>
         <div className="grid grid-cols-2 gap-x-3">{flag("acceptsBrokenLease", "Broken lease OK")}{flag("acceptsEviction", "Past eviction OK")}{flag("acceptsFelony", "Felony OK")}{flag("acceptsMisdemeanor", "Misdemeanor OK")}{flag("acceptsForeclosure", "Foreclosure OK")}{flag("acceptsBankruptcy", "Bankruptcy OK")}{flag("acceptsLowCredit", "Low credit OK")}{flag("incomeRestricted", "Income-restricted")}</div>
         <textarea rows={2} maxLength={2000} placeholder="What they told you (team only)" value={form.secondChanceNotes} onChange={(event) => setForm({ ...form, secondChanceNotes: event.target.value })} className="mt-2 w-full rounded-md border border-input bg-card px-3 py-2 text-base" />

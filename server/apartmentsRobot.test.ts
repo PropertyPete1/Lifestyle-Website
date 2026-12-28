@@ -62,17 +62,18 @@ describe("reading a renter's text", () => {
 describe("what the robot says", () => {
   it("texts the way Peter does, says who it is from and how to stop in the first text, and never claims to be a person", () => {
     const hello = robotTexts.hello(lead());
-    expect(hello).toBe("Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. Want me to send a few that fit? Reply STOP to opt out.");
+    expect(hello).toBe("Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. Want me to send a few that fit?");
     // Asked straight out, it says it is automated. That line does not change with the voice.
     expect(robotTexts.bot()).toBe("I'm an automated assistant for Peter Allen at Lifestyle Design Realty. Peter is a real person and reads these. Want him to call you?");
     const others = [hello, robotTexts.list(lead(), { url: "https://example.com/l", count: 3 }), robotTexts.nudge(lead(), { url: "https://example.com/l" }), robotTexts.nudge(lead(), { url: null }), robotTexts.who(), robotTexts.callComing(), robotTexts.stopped(), robotTexts.restarted(), robotTexts.help(), robotTexts.askTourTime(lead(), "Elm Row"), robotTexts.escortTimes(lead(), { community: "Elm Row", times: [] }), robotTexts.tourSet({ community: "Elm Row", when: "Saturday at 10 AM" }), robotTexts.afterTour(lead(), "Elm Row"), robotTexts.passedToAgent()];
     for (const text of others) expect(text).not.toMatch(/real person|human|not a (ro)?bot|not automated|no bot|typing this myself/i);
     // Short, the way a person texts: nothing over one long text, no "Dear", no exclamation pile.
     for (const text of others) { expect(text.length).toBeLessThanOrEqual(200); expect(text).not.toMatch(/Dear |!!|Thank you for/); }
-    for (const text of [hello, robotTexts.nudge(lead(), { url: "https://example.com/l" }), robotTexts.nudge(lead(), { url: null })]) expect(text).toMatch(/Reply STOP to opt out\.$/);
+    // Peter, Dec 28 2026: a personal text. Nothing the robot sends says "Reply STOP", "opt out" or "unsubscribe"; a renter who says stop is still never texted again (tested below).
+    for (const text of others) expect(text).not.toMatch(/reply stop|\bSTOP\b|opt.?out|unsubscrib|reply start|\bSTART\b/i);
     expect(robotTexts.bot()).toContain("I'm an automated assistant for Peter Allen");
     expect(robotTexts.who()).toBe("It's Peter Allen with Lifestyle Design Realty. I'm a licensed Texas agent and I help with apartments and tours. Want me to call you?");
-    expect(robotTexts.stopped()).toBe("You're unsubscribed from Lifestyle Design Realty apartment texts. No more messages will be sent. Reply START to get them again.");
+    expect(robotTexts.stopped()).toBe("Got it, I won't text you again. Take care.");
     expect(robotTexts.escortTimes(lead(), { community: "Elm Row", times: ["Sat 10 AM", "Sat 2 PM", "Sun 1 PM"] })).toBe("Jamie, I'll take you through Elm Row myself. Which works: Sat 10 AM, Sat 2 PM or Sun 1 PM?");
   });
 

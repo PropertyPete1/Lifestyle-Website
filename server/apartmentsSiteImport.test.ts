@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { DAILY_BATCH_LIMIT, REFRESH_PARALLEL_MAX, SiteVisitError, runDailySiteBatch, fetchPhoto, photoStorageKey, politeGet, preparePhoto, refreshState, resetRefreshes, startRefresh, visitSite, type RefreshResult, type SiteDeps } from "./apartmentsSiteImport";
+import { DAILY_BATCH_LIMIT, REFRESH_PARALLEL_MAX, SiteVisitError, looksLikeBotCheck, runDailySiteBatch, fetchPhoto, photoStorageKey, politeGet, preparePhoto, refreshState, resetRefreshes, startRefresh, visitSite, type RefreshResult, type SiteDeps } from "./apartmentsSiteImport";
 import { SITE_USER_AGENT } from "./apartmentsSiteParse";
 
 // A pretend community site. Nothing here touches the network.
@@ -103,6 +103,43 @@ describe("safety", () => {
   });
 });
 
+describe("a page that checks its visitors are people", () => {
+  const CHECK = `<html><head><title>Just a moment...</title></head><body>Enable JavaScript and cookies to continue</body></html>`;
+
+  it("is told apart from a plain refusal, and is never asked twice or answered", async () => {
+    const checked = site({ "https://www.elmrow-sample.com/robots.txt": { status: 403, body: CHECK }, "https://www.elmrow-sample.com/": { status: 403, body: CHECK } });
+    await expect(visitSite("https://www.elmrow-sample.com/", checked.deps)).rejects.toMatchObject({ reason: "bot_check" });
+    // robots.txt once, the home page once, and nothing after that: no second try, no other page, no other address.
+    expect(checked.seen.map((entry) => entry.url)).toEqual(["https://www.elmrow-sample.com/robots.txt", "https://www.elmrow-sample.com/"]);
+    expect(checked.seen.every((entry) => entry.agent === SITE_USER_AGENT)).toBe(true);
+
+    const refused = site({ "https://www.elmrow-sample.com/": { status: 403, body: "<html><body>Forbidden</body></html>" } });
+    await expect(visitSite("https://www.elmrow-sample.com/", refused.deps)).rejects.toMatchObject({ reason: "unavailable" });
+    const gone = site({});
+    await expect(visitSite("https://www.elmrow-sample.com/", gone.deps)).rejects.toMatchObject({ reason: "unavailable" });
+  });
+
+  it("is recognised by the host's own header or by the words on the refusal, only on a refusal", () => {
+    const none = { get: () => null };
+    expect(looksLikeBotCheck(403, { get: (name) => (name === "cf-mitigated" ? "challenge" : null) }, "")).toBe(true);
+    expect(looksLikeBotCheck(403, none, "<title>Just a moment...</title>")).toBe(true);
+    expect(looksLikeBotCheck(429, none, "Please complete the CAPTCHA")).toBe(true);
+    expect(looksLikeBotCheck(503, none, "Checking your browser before accessing")).toBe(true);
+    expect(looksLikeBotCheck(403, none, "Forbidden")).toBe(false);
+    expect(looksLikeBotCheck(404, none, "Just a moment...")).toBe(false);
+    // A page that opened is never called a check, whatever it says.
+    expect(looksLikeBotCheck(200, none, "Just a moment... our pool is worth the wait")).toBe(false);
+  });
+
+  it("has no code that answers, waits out or gets around a check", async () => {
+    const { readFileSync } = await import("fs");
+    const code = ["server/apartmentsSiteImport.ts", "server/apartmentsSiteParse.ts"].map((file) => readFileSync(file, "utf8")).join("\n");
+    for (const banned of [/puppeteer|playwright|selenium|headless/i, /cf_clearance|__cf_bm|set-cookie/i, /["']cookie["']\s*:/i, /Mozilla\/5\.0|Chrome\/\d|Safari\/\d|Googlebot/i, /proxy/i, /archive\.org|webcache|cachedview/i]) expect(code).not.toMatch(banned);
+    // One user agent, ours, by name.
+    expect(code.match(/"user-agent"\s*:/g)).toHaveLength(1);
+  });
+});
+
 describe("photos", () => {
   it("takes only real image files of a sensible size", async () => {
     const big = Buffer.alloc(20_000, 1);
@@ -111,7 +148,11 @@ describe("photos", () => {
       "https://cdn.sample-photos.com/tiny.jpg": { type: "image/jpeg", body: Buffer.alloc(500, 1) },
       "https://cdn.sample-photos.com/page.jpg": { type: "text/html", body: "<html>".repeat(4000) },
       "https://cdn.sample-photos.com/drawing.jpg": { type: "image/svg+xml", body: big },
+      "https://cdn.sample-photos.com/plain-download.jpg": { type: "binary/octet-stream", body: big },
     });
+    // An image host that labels a picture as a plain download: taken here, and judged as a picture when it is prepared.
+    expect((await fetchPhoto({ url: "https://cdn.sample-photos.com/plain-download.jpg", caption: null, kind: "other" }, deps))?.length).toBe(20_000);
+    expect(await preparePhoto(big)).toBeNull();
     expect((await fetchPhoto({ url: "https://cdn.sample-photos.com/a.jpg", caption: null, kind: "other" }, deps))?.length).toBe(20_000);
     for (const name of ["tiny.jpg", "page.jpg", "drawing.jpg", "missing.jpg"]) expect(await fetchPhoto({ url: `https://cdn.sample-photos.com/${name}`, caption: null, kind: "other" }, deps)).toBeNull();
     expect(await fetchPhoto({ url: "https://10.0.0.5/a.jpg", caption: null, kind: "other" }, deps)).toBeNull();

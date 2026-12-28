@@ -105,7 +105,7 @@ describe("a conversation in practice", () => {
     expect(w.messages).toHaveLength(1);
     expect(w.messages[0]).toMatchObject({ direction: "out", status: "practice", counts: true });
     expect(w.messages[0].body).toContain("it's Peter with Lifestyle Design Realty");
-    expect(w.messages[0].body).toContain("Reply STOP");
+    expect(w.messages[0].body).not.toMatch(/STOP|opt out/i);
     // Nothing more until a day has passed.
     expect(await runRobotRound(w.store, hours(1))).toEqual({ looked: 1, wrote: 0 });
     expect(w.row(id).nextCheckAt).toEqual(hours(24));
@@ -170,7 +170,7 @@ describe("when the renter writes", () => {
     const night = new Date("2026-12-29T07:00:00Z");
     expect(await robotReceive(w.store, id, "please stop texting me", night)).toEqual({ ok: true });
     expect(w.row(id)).toMatchObject({ stage: "stopped", optedOutAt: night });
-    expect(w.out(id).at(-1)).toContain("unsubscribed");
+    expect(w.out(id).at(-1)).toContain("I won't text you again");
     const count = w.out(id).length;
     await robotReceive(w.store, id, "hello?", hours(40));
     await deskAct(w.store, id, { do: "resume" }, hours(41));

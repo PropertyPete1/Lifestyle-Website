@@ -417,7 +417,9 @@ export function findSpecial(html: string): string | null {
 export type SitePhotoKind = "exterior" | "interior" | "amenity" | "other";
 export type SitePhoto = { url: string; caption: string | null; kind: SitePhotoKind };
 
-const NOT_A_PHOTO = /(logo|icon|sprite|favicon|badge|equal[-_ ]?housing|ada[-_ ]|pet[-_ ]?friendly[-_ ]?icon|floor[-_ ]?plan|floorplan|site[-_ ]?map|sitemap|\bmap\b|placeholder|spinner|loading|avatar|headshot|staff|team[-_ ]|social|facebook|instagram|twitter|youtube|tiktok|linkedin|yelp|google[-_ ]?play|app[-_ ]?store|award|accolade|pixel|tracking|banner[-_ ]?ad|qr[-_ ]?code|1x1|blank\.)/i;
+const NOT_A_PHOTO = /(logo|icon|sprite|favicon|badge|equal[-_ ]?housing|\bada[-_ ]|pet[-_ ]?friendly[-_ ]?icon|floor[-_ ]?plan|floorplan|site[-_ ]?map|sitemap|\bmap\b|placeholder|spinner|loading|avatar|headshot|staff|team[-_ ]|social|facebook|instagram|twitter|youtube|tiktok|linkedin|yelp|google[-_ ]?play|app[-_ ]?store|award|accolade|pixel|tracking|banner[-_ ]?ad|qr[-_ ]?code|1x1|blank\.)/i;
+/** Pictures that are not of this community: a website theme's sample pictures, stock photo libraries, and stand-in images. */
+const NOT_THEIR_PHOTO = /(\/s3\/themes\/|shutterstock|istock|getty[-_ ]?images|adobe[-_ ]?stock|stock[-_ ]?photo|unsplash|pexels|placeholder|placehold\.|dummyimage)/i;
 const KIND_WORDS: Array<[SitePhotoKind, RegExp]> = [
   ["exterior", /(exterior|building|aerial|drone|front|entrance|facade|street|community[-_ ]?view|property[-_ ]?view|courtyard|skyline)/i],
   ["amenity", /(pool|gym|fitness|clubhouse|club[-_ ]?room|lounge|grill|bbq|dog[-_ ]?park|playground|amenit|rooftop|business[-_ ]?center|cowork|spa|sauna|firepit|fire[-_ ]?pit|garage|parking|mail|package)/i],
@@ -439,25 +441,138 @@ function bestFromSrcset(srcset: string): string | null {
   return best?.url ?? null;
 }
 
+/* Sites built on the big apartment website systems hand a page small, cropped copies of each picture and
+   keep the size in the address. A small copy is thrown away when it is stored (photoShapeOk), which is
+   why whole communities ended up with no photos (found Dec 28 2026 on eight real home pages: seven used
+   one system, all with pictures 192 to 576 wide). These rules ask the same image host for the whole
+   picture instead. Only the size part of the address changes; the host and the picture stay the same. */
+
+const FULL_WIDTH = 1600;
+const TRANSFORM_KEYS = new Set(["a", "ar", "b", "bo", "c", "co", "d", "dn", "dpr", "e", "f", "fl", "g", "h", "l", "o", "q", "r", "t", "u", "w", "x", "y", "z"]);
+const isTransformPart = (part: string) => part.length > 0 && part.split(",").every((token) => { const cut = token.indexOf("_"); return cut > 0 && cut < token.length - 1 && TRANSFORM_KEYS.has(token.slice(0, cut)); });
+const usesUploadTransforms = (host: string) => host === "resource.rentcafe.com" || host === "res.cloudinary.com" || host.endsWith(".cloudinary.com");
+
+/** Splits an "/image/upload/<size parts>/<the picture>" address. Null when it is not one, or when it is signed (a signed address must not be changed). */
+function uploadParts(url: URL): { head: string; sizes: string[]; rest: string[] } | null {
+  if (!usesUploadTransforms(url.hostname.toLowerCase())) return null;
+  const marker = "/image/upload/";
+  const at = url.pathname.indexOf(marker);
+  if (at < 0) return null;
+  const parts = url.pathname.slice(at + marker.length).split("/");
+  if (parts.some((part) => /^s--[\w-]+--$/.test(part))) return null;
+  let count = 0;
+  while (count < parts.length - 1 && isTransformPart(parts[count])) count += 1;
+  return { head: url.pathname.slice(0, at + marker.length), sizes: parts.slice(0, count), rest: parts.slice(count) };
+}
+
+/**
+ * The address of the whole picture, at a size worth keeping, for an image address that states a small
+ * size. An address this does not understand comes back unchanged. Never changes the host, never touches
+ * a signed address, and only rewrites a size it can read.
+ */
+export function fullSizePhotoUrl(input: URL): URL {
+  const url = new URL(input.toString());
+  const host = url.hostname.toLowerCase();
+  const small = (width: number | null, height: number | null) => (width !== null && width < 800) || (height !== null && height < 450);
+
+  const upload = uploadParts(url);
+  if (upload) {
+    // The last size part is the size the page gets. One that is already big enough is left exactly as the site wrote it.
+    const last = upload.sizes[upload.sizes.length - 1] ?? "";
+    const stated = (key: string) => num(new RegExp(`(?:^|,)${key}_(\\d{1,5})(?:,|$)`).exec(last)?.[1]);
+    if (small(stated("w"), stated("h"))) url.pathname = `${upload.head}q_auto,f_auto,c_limit,w_${FULL_WIDTH}/${upload.rest.join("/")}`;
+    return url;
+  }
+  // ".../fit-in/400x225/<the picture>": the same address without the box is the whole picture.
+  if (host.endsWith(".entrata.com")) {
+    const boxed = /^\/fit-in\/\d{2,4}x\d{2,4}\//.exec(url.pathname);
+    if (boxed) url.pathname = url.pathname.slice(boxed[0].length - 1);
+    return url;
+  }
+  // "/media/<id>.jpg/v1/fill/w_400,h_300,.../name.jpg": the part before /v1/ is the whole picture.
+  if (host === "static.wixstatic.com") {
+    const whole = /^(\/media\/[^/]+\.(?:jpe?g|png|webp))\/v1\//i.exec(url.pathname);
+    if (whole) { url.pathname = whole[1]; url.search = ""; }
+    return url;
+  }
+  if (host === "images.squarespace-cdn.com" || host.endsWith(".squarespace.com")) {
+    const format = /^(\d{2,4})w$/.exec(url.searchParams.get("format") ?? "");
+    if (!url.searchParams.has("format") || (format && Number(format[1]) < 1500)) url.searchParams.set("format", "1500w");
+    return url;
+  }
+  // A site's own resizer: "/_next/image?url=...&w=640&q=75". 1920 is one of the sizes it always allows.
+  if (url.pathname === "/_next/image" && url.searchParams.has("url")) {
+    if (small(num(url.searchParams.get("w")), null)) url.searchParams.set("w", "1920");
+    return url;
+  }
+  // "photo-300x200.jpg" beside the uploaded "photo.jpg".
+  if (/\/wp-content\/uploads\//i.test(url.pathname)) {
+    const sized = /-(\d{2,4})x(\d{2,4})(\.(?:jpe?g|png|webp))$/i.exec(url.pathname);
+    if (sized && small(Number(sized[1]), Number(sized[2]))) url.pathname = url.pathname.slice(0, sized.index) + sized[3];
+    return url;
+  }
+  // "?w=400&h=300" or "?width=480": ask for a wider copy and let the height follow. A signed address ("s=", "sig=", "token=") is left alone.
+  if (url.search && !["s", "sig", "signature", "token", "expires"].some((key) => url.searchParams.has(key))) {
+    const widthKey = ["w", "width"].find((key) => /^\d{2,4}$/.test(url.searchParams.get(key) ?? ""));
+    const heightKey = ["h", "height"].find((key) => /^\d{2,4}$/.test(url.searchParams.get(key) ?? ""));
+    if (widthKey && small(Number(url.searchParams.get(widthKey)), heightKey ? Number(url.searchParams.get(heightKey)) : null)) {
+      url.searchParams.set(widthKey, String(FULL_WIDTH));
+      if (heightKey) url.searchParams.delete(heightKey);
+    }
+  }
+  return url;
+}
+
+/**
+ * One name for one picture, whatever size the address asks for: the same photo seen as a thumbnail on
+ * the home page and full size in the gallery is one photo, and a photo stored before the size rules
+ * above is not stored a second time.
+ */
+export function photoIdentity(raw: string): string {
+  let url: URL;
+  try { url = fullSizePhotoUrl(new URL(raw)); } catch { return raw.split("?")[0].toLowerCase(); }
+  const upload = uploadParts(url);
+  let path = upload ? `${upload.head}${upload.rest.join("/")}` : url.pathname;
+  const inner = url.pathname === "/_next/image" ? url.searchParams.get("url") : null;
+  if (inner) path = `${path}?${inner}`;
+  try { path = decodeURIComponent(path); } catch { /* keep it as written */ }
+  return `${url.hostname}${path}`.toLowerCase();
+}
+
+const LAZY_ATTRS = ["data-src", "data-lazy-src", "data-lazy", "data-original", "data-original-src", "data-full", "data-full-src", "data-large", "data-large-src", "data-image", "data-img", "data-img-src", "data-flickity-lazyload", "data-zoom-image", "data-hi-res"];
+const BACKGROUND_ATTRS = ["data-bg", "data-background", "data-background-image", "data-bg-src", "data-bgset", "data-image-src", "data-thumb-src"];
+const IMAGE_FILE = /\.(?:jpe?g|png|webp|avif)$/i;
+const cssUrls = (text: string) => Array.from(text.matchAll(/url\(\s*(?:&quot;|["'])?([^"')\s]+?)(?:&quot;|["'])?\s*\)/gi)).map((match) => decodeEntities(match[1]));
+
 /**
  * Photos of the community from a page: structured data and Open Graph
- * first, then the page's own images. Logos, icons, maps, floor plan
- * drawings, staff photos and anything marked small are left out. Exterior
- * photos come first, then amenities, then interiors (Builder Deals' rule:
- * lead with the whole building).
+ * first, then the page's own images in every shape a gallery commonly
+ * takes (plain and lazy images, picture sources, background pictures,
+ * links that open the big picture, and a gallery listed in the page's own
+ * data). Logos, icons, maps, floor plan drawings, staff photos, stock
+ * pictures and anything marked small are left out. An address that states
+ * a small size is swapped for the whole picture (fullSizePhotoUrl).
+ * Exterior photos come first, then amenities, then interiors (Builder
+ * Deals' rule: lead with the whole building).
  */
 export function findPhotos(html: string, pageUrl: string): SitePhoto[] {
   const found = new Map<string, SitePhoto>();
-  const add = (raw: string | null | undefined, caption: string | null, hint = "") => {
-    const url = safeSiteUrl(raw ?? "", pageUrl);
-    if (!url) return;
-    const path = decodeURIComponent(url.pathname).toLowerCase();
-    if (/\.(svg|gif|ico|webm|mp4|pdf)$/.test(path)) return;
+  /** Returns true when the address stated a small size and was swapped for the whole picture. */
+  const add = (raw: string | null | undefined, caption: string | null, hint = "", markedSmall = false): boolean => {
+    const stated = safeSiteUrl((raw ?? "").trim().replace(/ /g, "%20"), pageUrl);
+    if (!stated) return false;
+    const url = fullSizePhotoUrl(stated);
+    const grown = url.toString() !== stated.toString();
+    if (markedSmall && !grown) return false;
+    let path = url.pathname.toLowerCase();
+    try { path = decodeURIComponent(url.pathname).toLowerCase(); } catch { /* keep it as written */ }
+    if (/\.(svg|gif|ico|webm|mp4|pdf)$/.test(path)) return grown;
     const label = `${path} ${caption ?? ""} ${hint}`;
-    if (NOT_A_PHOTO.test(label)) return;
-    const key = `${url.hostname}${url.pathname}`.toLowerCase();
-    if (found.has(key) || found.size >= SITE_PHOTO_LIMIT * 3) return;
+    if (NOT_A_PHOTO.test(label) || NOT_THEIR_PHOTO.test(`${url.hostname} ${path}`)) return grown;
+    const key = photoIdentity(url.toString());
+    if (found.has(key) || found.size >= SITE_PHOTO_LIMIT * 3) return grown;
     found.set(key, { url: url.toString(), caption: caption && caption.length >= 3 && caption.length <= 190 ? caption : null, kind: photoKind(label) });
+    return grown;
   };
   for (const object of jsonLdObjects(html)) {
     const types = typesOf(object);
@@ -475,11 +590,47 @@ export function findPhotos(html: string, pageUrl: string): SitePhoto[] {
   for (const tag of html.match(/<img\b[^>]*>/gi) ?? []) {
     const width = Number(attr(tag, "width"));
     const height = Number(attr(tag, "height"));
-    if ((width > 0 && width < 500) || (height > 0 && height < 300)) continue;
-    const srcset = attr(tag, "data-srcset") ?? attr(tag, "srcset");
-    const src = (srcset ? bestFromSrcset(srcset) : null) ?? attr(tag, "data-src") ?? attr(tag, "data-lazy-src") ?? attr(tag, "src");
+    // A picture the page shows small is skipped, unless its address can be swapped for the whole picture.
+    const markedSmall = (width > 0 && width < 500) || (height > 0 && height < 300);
+    const srcset = attr(tag, "data-srcset") ?? attr(tag, "data-lazy-srcset") ?? attr(tag, "srcset");
+    const lazy = LAZY_ATTRS.map((name) => attr(tag, name)).find((value) => value && !value.startsWith("data:")) ?? BACKGROUND_ATTRS.map((name) => attr(tag, name)).find((value) => value && !value.startsWith("data:"));
+    const src = (srcset ? bestFromSrcset(srcset) : null) ?? lazy ?? attr(tag, "src");
     if (!src || src.startsWith("data:")) continue;
-    add(src, attr(tag, "alt") || attr(tag, "title"), `${attr(tag, "class") ?? ""} ${attr(tag, "id") ?? ""}`);
+    add(src, attr(tag, "alt") || attr(tag, "title"), `${attr(tag, "class") ?? ""} ${attr(tag, "id") ?? ""}`, markedSmall);
+  }
+  // <picture><source srcset="..."> (a video's or a sound's source has no srcset).
+  for (const tag of html.match(/<source\b[^>]*>/gi) ?? []) {
+    if (/^(?:video|audio)\//i.test(attr(tag, "type") ?? "")) continue;
+    const srcset = attr(tag, "data-srcset") ?? attr(tag, "srcset");
+    const best = srcset ? bestFromSrcset(srcset) : null;
+    if (best && !best.startsWith("data:")) add(best, null);
+  }
+  // A picture set as a background: style="background-image:url(...)" or one of the lazy background attributes. A gallery slide is often built this way.
+  for (const tag of html.match(/<(?!img\b|script\b|style\b|meta\b|link\b)[a-z][a-z0-9]*\b[^>]*\b(?:style|data-bg|data-background|data-background-image|data-bg-src|data-bgset|data-image-src|data-thumb-src)\s*=[^>]*>/gi) ?? []) {
+    const hint = `${attr(tag, "class") ?? ""} ${attr(tag, "id") ?? ""}`;
+    const caption = attr(tag, "aria-label") || attr(tag, "title");
+    const style = attr(tag, "style");
+    if (style && /background/i.test(style)) for (const value of cssUrls(style)) add(value, caption, hint);
+    for (const name of BACKGROUND_ATTRS) {
+      const value = attr(tag, name);
+      if (!value || value.startsWith("data:")) continue;
+      if (/url\(/i.test(value)) for (const inner of cssUrls(value)) add(inner, caption, hint);
+      else add(name === "data-bgset" ? bestFromSrcset(value) : value, caption, hint);
+    }
+  }
+  // A link that opens the big picture (a gallery's thumbnails usually are such links).
+  for (const tag of html.match(/<a\b[^>]*>/gi) ?? []) {
+    const target = [attr(tag, "href"), attr(tag, "data-src"), attr(tag, "data-href"), attr(tag, "data-full"), attr(tag, "data-image")].find((value) => value && IMAGE_FILE.test(value.split(/[?#]/)[0]));
+    if (target) add(target, attr(tag, "title") || attr(tag, "data-caption") || attr(tag, "aria-label"), `${attr(tag, "class") ?? ""} ${attr(tag, "id") ?? ""}`);
+  }
+  // A gallery listed in the page's own data: image addresses inside a script (not structured data, read above). Taken only when the script lists three or more pictures, so a lone logo or tracking image in a script is not.
+  for (const block of html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) ?? []) {
+    const open = /^<script\b[^>]*>/i.exec(block)?.[0] ?? "";
+    if (/application\/ld\+json/i.test(open) || attr(open, "src")) continue;
+    const body = block.slice(open.length, -9).replace(/\\u002f/gi, "/").replace(/\\\//g, "/").replace(/\\u0026/gi, "&");
+    const listed = Array.from(new Set(Array.from(body.matchAll(/(?:https:)?\/\/[a-z0-9.-]+\.[a-z]{2,}\/[^"'\\\s<>)]{1,600}?\.(?:jpe?g|png|webp)(?:\?[^"'\\\s<>)]{0,300})?/gi)).map((match) => (match[0].startsWith("//") ? `https:${match[0]}` : match[0]))));
+    if (listed.length < 3) continue;
+    for (const value of listed.slice(0, 120)) add(value, null);
   }
   const order: Record<SitePhotoKind, number> = { exterior: 0, amenity: 1, interior: 2, other: 3 };
   return Array.from(found.values()).map((photo, index) => ({ photo, index })).sort((a, b) => order[a.photo.kind] - order[b.photo.kind] || a.index - b.index).slice(0, SITE_PHOTO_LIMIT).map((entry) => entry.photo);
@@ -495,32 +646,43 @@ export function photoShapeOk(width: number | null | undefined, height: number | 
 
 /* ── which other pages to read ─────────────────────────────────────── */
 
-const PAGE_WORDS: Array<[string, RegExp]> = [
-  ["floorplans", /(floor[-_ ]?plans?|floorplans?|availability|apartments?[-_ ]?for[-_ ]?rent|pricing)/i],
-  ["photos", /(gallery|photos?|tour)/i],
-  ["specials", /(specials?|offers?|promotions?|deals?)/i],
+/* Each kind of page, with the words that name it, best first. A link is scored by the first set of words
+   it matches, so "Photo Gallery" beats "Virtual Tours" for the photos page wherever each sits in the menu
+   (seen on real menus Dec 28 2026: "Virtual Tours" and "Schedule a Tour" often come before "Gallery"). */
+const PAGE_WORDS: Array<[string, RegExp[]]> = [
+  ["floorplans", [/(floor[-_ ]?plans?|floorplans?|availability|apartments?[-_ ]?for[-_ ]?rent|pricing)/i]],
+  ["photos", [/(gallery|photos?|pictures)/i, /tour/i]],
+  ["specials", [/(specials?|offers?|promotions?|deals?)/i]],
+  ["amenities", [/(amenit|features)/i]],
 ];
+/** A page for booking a visit is not a photos page. */
+const BOOKING_PAGE = /(schedul|book|request|appointment|self[-_ ]?guided|in[-_ ]?person|contact)/i;
 
-/** Up to three more pages on the same site worth reading: floor plans, the gallery, specials. One of each. */
+/**
+ * Up to three more pages on the same site worth reading: floor plans, the gallery, specials, one of each,
+ * and the amenities page (it is mostly photos) when one of those three is missing.
+ */
 export function findPages(html: string, pageUrl: string): string[] {
   const base = safeSiteUrl(pageUrl);
   if (!base) return [];
-  const picked = new Map<string, string>();
-  for (const tag of html.match(/<a\b[^>]*>[\s\S]{0,200}?<\/a>/gi) ?? []) {
+  const picked = new Map<string, { url: string; rank: number }>();
+  for (const tag of html.match(/<a\b[^>]*>[\s\S]{0,400}?<\/a>/gi) ?? []) {
     const href = attr(tag, "href");
     if (!href || /^(mailto|tel|javascript|sms):/i.test(href) || href.startsWith("#")) continue;
     const url = safeSiteUrl(href, base.toString());
     if (!url || !sameSite(url, base) || /\.(pdf|jpe?g|png|webp|zip|docx?)$/i.test(url.pathname)) continue;
     if (url.pathname === base.pathname) continue;
     const label = `${url.pathname} ${visibleText(tag)}`;
-    for (const [kind, words] of PAGE_WORDS) {
-      if (picked.has(kind) || !words.test(label)) continue;
-      url.search = "";
-      picked.set(kind, url.toString());
+    for (const [kind, ranks] of PAGE_WORDS) {
+      const rank = ranks.findIndex((words) => words.test(label));
+      if (rank < 0) continue;
+      if (kind === "photos" && rank > 0 && BOOKING_PAGE.test(label)) continue;
+      const held = picked.get(kind);
+      if (!held || rank < held.rank) { url.search = ""; picked.set(kind, { url: url.toString(), rank }); }
       break;
     }
   }
-  return ["floorplans", "photos", "specials"].map((kind) => picked.get(kind)).filter((value): value is string => Boolean(value)).slice(0, SITE_PAGE_BUDGET - 1);
+  return Array.from(new Set(["floorplans", "photos", "specials", "amenities"].map((kind) => picked.get(kind)?.url).filter((value): value is string => Boolean(value)))).slice(0, SITE_PAGE_BUDGET - 1);
 }
 
 /* ── putting a visit together ──────────────────────────────────────── */
@@ -547,7 +709,7 @@ export function mergeReadings(readings: SiteReading[]): SiteReading {
         availableNow: first.availableNow || plan.availableNow,
       });
     }
-    for (const photo of reading.photos) { const key = photo.url.split("?")[0].toLowerCase(); if (!photos.has(key)) photos.set(key, photo); }
+    for (const photo of reading.photos) { const key = photoIdentity(photo.url); if (!photos.has(key)) photos.set(key, photo); }
     special = special ?? reading.special;
   }
   const order: Record<SitePhotoKind, number> = { exterior: 0, amenity: 1, interior: 2, other: 3 };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SITE_USER_AGENT, availabilityFromText, decodeEntities, findEmbeddedFloorplans, findFloorplans, findPages, findPhotos, findSpecial, isPrivateAddress, jsonLdObjects, mergeReadings, photoKind, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, visibleText } from "./apartmentsSiteParse";
+import { SITE_USER_AGENT, availabilityFromText, decodeEntities, findEmbeddedFloorplans, findFloorplans, findPages, findPhotos, findSpecial, fullSizePhotoUrl, photoIdentity, isPrivateAddress, jsonLdObjects, mergeReadings, photoKind, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, visibleText } from "./apartmentsSiteParse";
 
 // Made-up pages in the shapes apartment sites commonly use. No real community's page is stored here.
 const HOME = `<!doctype html><html><head>
@@ -243,5 +243,136 @@ describe("floor plans kept in the page's own data", () => {
     expect(findEmbeddedFloorplans(`<div data-floorplan-title="A1" data-bedrooms="1" data-price-min="" data-price-max=""></div>`, NOW)).toEqual([]);
     expect(findEmbeddedFloorplans(`<script>{"units":[{"type":"unit","floorplan_title":"A1","bedrooms":"1","bathrooms":"1","square_feet":"600","rent_min":"12","rent_max":"99999"}]}</script>`, NOW)).toEqual([]);
     expect(findEmbeddedFloorplans("<p>1 Bed | 1 Bath | 650 Sq Ft | $1,200</p>", NOW)).toEqual([]);
+  });
+});
+
+/* Dec 28 2026, queue item 12: why 45 paying communities had no photos. Made-up pages and made-up picture
+   names in the shapes read on real apartment sites; no real community's page is stored here. */
+describe("photos: the whole picture instead of a small copy", () => {
+  const full = (address: string) => fullSizePhotoUrl(new URL(address)).toString();
+
+  it("asks the image host for the whole picture when the address states a small size", () => {
+    // Size parts in the path, cropped and 192 wide.
+    expect(full("https://resource.rentcafe.com/image/upload/x_0,y_0,w_2400,h_1602,c_crop/q_auto,f_auto,c_lfill,w_192,ar_0.691/s3/2/11111/sample%20place-26.jpg")).toBe("https://resource.rentcafe.com/image/upload/q_auto,f_auto,c_limit,w_1600/s3/2/11111/sample%20place-26.jpg");
+    expect(full("https://res.cloudinary.com/sample-assets/image/upload/x_165,y_-1,h_1081,w_1621,c_crop/q_auto,f_auto,fl_lossy,g_center,h_200,w_300/g5/sample-client/uploads/abc123.jpg")).toBe("https://res.cloudinary.com/sample-assets/image/upload/q_auto,f_auto,c_limit,w_1600/g5/sample-client/uploads/abc123.jpg");
+    // A box in the path.
+    expect(full("https://medialibrarycfo.entrata.com/fit-in/400x225/11111/MLv3/9/36/2026/08/06/012151/sample.jpg")).toBe("https://medialibrarycfo.entrata.com/11111/MLv3/9/36/2026/08/06/012151/sample.jpg");
+    expect(full("https://static.wixstatic.com/media/abc_123~mv2.jpg/v1/fill/w_400,h_300,al_c,q_80/pool.jpg")).toBe("https://static.wixstatic.com/media/abc_123~mv2.jpg");
+    expect(full("https://images.squarespace-cdn.com/content/v1/abc/pool.jpg?format=500w")).toBe("https://images.squarespace-cdn.com/content/v1/abc/pool.jpg?format=1500w");
+    expect(full("https://www.elmrow-sample.com/wp-content/uploads/2026/05/pool-300x200.jpg")).toBe("https://www.elmrow-sample.com/wp-content/uploads/2026/05/pool.jpg");
+    expect(full("https://www.elmrow-sample.com/_next/image?url=%2Fmedia%2Fpool.jpg&w=640&q=75")).toBe("https://www.elmrow-sample.com/_next/image?url=%2Fmedia%2Fpool.jpg&w=1920&q=75");
+    expect(full("https://cdn.sample-photos.com/elmrow/pool.jpg?w=400&h=300&fit=crop")).toBe("https://cdn.sample-photos.com/elmrow/pool.jpg?w=1600&fit=crop");
+  });
+
+  it("leaves alone an address that is already big, signed, or not understood", () => {
+    for (const address of [
+      "https://cdn.sample-photos.com/elmrow/pool.jpg",
+      "https://cdn.sample-photos.com/elmrow/pool.jpg?w=1800",
+      "https://cdn.sample-photos.com/elmrow/pool.jpg?w=400&s=0a1b2c3d",
+      "https://www.elmrow-sample.com/wp-content/uploads/2026/05/pool-1600x1067.jpg",
+      "https://www.elmrow-sample.com/media/unit-300x200.jpg",
+      "https://res.cloudinary.com/sample-assets/image/upload/s--AbCd1234--/c_fill,w_300/sample/pool.jpg",
+      "https://res.cloudinary.com/sample-assets/image/upload/v1712345678/sample/pool.jpg",
+      "https://res.cloudinary.com/sample-assets/image/upload/x_0,y_121,h_959,w_1919,c_crop/q_auto,f_auto,fl_lossy,g_center,h_750,w_1500/g5/sample-client/uploads/abc123.jpg",
+      "https://resource.rentcafe.com/image/upload/x_0,y_0,w_1536,h_1024,c_crop/q_auto,f_auto,c_limit,w_1200/s3/2/11111/living%20room.png",
+      "https://resource.rentcafe.com/image/upload/q_auto,f_auto/s3/2/11111/sample%20place.jpg",
+      "https://resource.rentcafe.com/image/upload/s3/2/11111/c_pool.jpg",
+      "https://medialibrarycfo.entrata.com/11111/MLv3/3/21/sample.jpg",
+    ]) expect(full(address)).toBe(address);
+    // Only the size changes: never the host, never the picture.
+    expect(new URL(full("https://resource.rentcafe.com/image/upload/c_lfill,w_192/s3/2/11111/a.jpg")).hostname).toBe("resource.rentcafe.com");
+  });
+
+  it("knows one picture by one name whatever size is asked for", () => {
+    const same = ["https://resource.rentcafe.com/image/upload/q_auto,f_auto/s3/2/11111/sample place(1).jpg", "https://resource.rentcafe.com/image/upload/x_0,y_0,w_2400,h_1602,c_crop/q_auto,f_auto,c_limit,w_576/s3/2/11111/sample%20place(1).jpg", "https://resource.rentcafe.com/image/upload/q_auto,f_auto,c_limit,w_1600/s3/2/11111/sample%20place(1).jpg"].map(photoIdentity);
+    expect(new Set(same).size).toBe(1);
+    expect(photoIdentity("https://medialibrarycfo.entrata.com/fit-in/400x225/11111/a.jpg")).toBe(photoIdentity("https://medialibrarycfo.entrata.com/11111/a.jpg"));
+    expect(photoIdentity("https://cdn.sample-photos.com/a.jpg?w=400")).toBe(photoIdentity("https://cdn.sample-photos.com/A.jpg"));
+    expect(photoIdentity("https://cdn.sample-photos.com/a.jpg")).not.toBe(photoIdentity("https://cdn.sample-photos.com/b.jpg"));
+    expect(photoIdentity("https://www.elmrow-sample.com/_next/image?url=%2Fa.jpg&w=640")).not.toBe(photoIdentity("https://www.elmrow-sample.com/_next/image?url=%2Fb.jpg&w=640"));
+  });
+
+  it("keeps a picture the page shows small when the whole picture can be asked for, once", () => {
+    const page = `<img src="https://resource.rentcafe.com/image/upload/x_0,y_0,w_2400,h_1602,c_crop/q_auto,f_auto,c_lfill,w_192,ar_0.691/s3/2/11111/sample pool-1.jpg" width="192" height="278" alt="Resort pool">
+<img src="https://resource.rentcafe.com/image/upload/q_auto,f_auto,c_limit,w_576/s3/2/11111/sample%20pool-1.jpg" alt="Resort pool again">
+<img src="https://medialibrarycfo.entrata.com/fit-in/400x225/11111/MLv3/9/36/exterior-front.jpg" width="400" height="225" alt="Front entrance">
+<img src="/media/tiny-thumb.jpg" width="120" height="80" alt="Pool">
+<img src="https://resource.rentcafe.com/image/upload/q_auto,f_auto,c_lfill,w_576,ar_1.022,g_auto/s3/themes/sample/images/amenity-image.jpg" alt="Amenities">
+<img src="https://resource.rentcafe.com/image/upload/c_fill,w_576/s3/2/11111/sample_tx_shutterstock_12345.png" alt="Downtown">
+<img src="https://via.placeholder.com/2000x1200" alt="Hero">
+<img src="https://resource.rentcafe.com/image/upload/c_limit,w_387,h_50/s3/2/11111/sample%20logo%20-%20transparent.png" alt="Sample">
+<img src="https://res.cloudinary.com/sample-assets/image/upload/x_0,y_0,h_960,w_1920,c_crop/q_auto,f_auto,fl_lossy,g_center,h_750,w_1500/g5/sample-client/uploads/kitchen1.jpg" alt="Kitchen">
+<img src="https://res.cloudinary.com/sample-assets/image/upload/c_fill,h_200,w_300/g5/sample-client/uploads/kitchen1.jpg" alt="Kitchen small">`;
+    expect(findPhotos(page, "https://www.elmrow-sample.com/").map((photo) => photo.url)).toEqual([
+      "https://medialibrarycfo.entrata.com/11111/MLv3/9/36/exterior-front.jpg",
+      "https://resource.rentcafe.com/image/upload/q_auto,f_auto,c_limit,w_1600/s3/2/11111/sample%20pool-1.jpg",
+      "https://res.cloudinary.com/sample-assets/image/upload/x_0,y_0,h_960,w_1920,c_crop/q_auto,f_auto,fl_lossy,g_center,h_750,w_1500/g5/sample-client/uploads/kitchen1.jpg",
+    ]);
+  });
+});
+
+describe("photos: the shapes a gallery page takes", () => {
+  const GALLERY = `<html><body>
+<img class="lazy" src="data:image/gif;base64,R0lGOD" data-lazy="/media/g/clubhouse-lounge.jpg" alt="Clubhouse">
+<img src="/media/blank.gif" data-original="/media/g/fitness-center.jpg" alt="Fitness">
+<img src="/media/loading-spinner.gif" data-flickity-lazyload="/media/g/dog-park.jpg">
+<picture><source type="image/webp" srcset="/media/g/kitchen-640.webp 640w, /media/g/kitchen-1920.webp 1920w"><source type="video/mp4" src="/media/clip.mp4"></picture>
+<div class="slide" style="background-image: url('/media/g/exterior-aerial.jpg'); height: 400px" aria-label="Aerial view of the community"></div>
+<div class="slide" style="background:url(&quot;/media/g/pool-night.jpg&quot;) center/cover"></div>
+<div class="slide lazy-bg" data-bg="url(/media/g/grill-area.jpg)"></div>
+<section data-background-image="/media/g/courtyard.jpg"></section>
+<div style="color:red;background-image:url(/media/sprites/icons.png)"></div>
+<a class="lightbox" href="/media/g/bedroom-large.jpg" title="Primary bedroom"><img src="/media/g/bedroom-thumb.jpg" width="150" height="100" alt=""></a>
+<a href="/media/g/living-room.JPG?v=3" data-fancybox="gallery">Living room</a>
+<a href="/brochure.pdf">Brochure</a> <a href="/media/site-map.jpg">Site map</a>
+<script>window.__GALLERY__ = {"photos":[{"url":"https:\\/\\/cdn.sample-photos.com\\/elmrow\\/balcony.jpg","alt":"Balcony"},{"url":"https:\\/\\/cdn.sample-photos.com\\/elmrow\\/laundry.jpg?w=320"},{"url":"\\u002F\\u002Fcdn.sample-photos.com\\u002Felmrow\\u002Fgarage.webp"},{"url":"https://cdn.sample-photos.com/elmrow/logo-dark.png"}]};</script>
+<script>var tracker = {"img":"https://cdn.sample-photos.com/elmrow/hidden-one.jpg"};</script>
+<script src="https://cdn.sample-photos.com/elmrow/a.jpg,https://cdn.sample-photos.com/elmrow/b.jpg,https://cdn.sample-photos.com/elmrow/c.jpg"></script>
+</body></html>`;
+
+  it("reads lazy images, picture sources, background pictures, links to the big picture and a gallery in the page's own data", () => {
+    const photos = findPhotos(GALLERY, "https://www.elmrow-sample.com/gallery");
+    expect(photos.map((photo) => photo.url).sort()).toEqual([
+      "https://cdn.sample-photos.com/elmrow/balcony.jpg",
+      "https://cdn.sample-photos.com/elmrow/garage.webp",
+      "https://cdn.sample-photos.com/elmrow/laundry.jpg?w=1600",
+      "https://www.elmrow-sample.com/media/g/bedroom-large.jpg",
+      "https://www.elmrow-sample.com/media/g/clubhouse-lounge.jpg",
+      "https://www.elmrow-sample.com/media/g/courtyard.jpg",
+      "https://www.elmrow-sample.com/media/g/dog-park.jpg",
+      "https://www.elmrow-sample.com/media/g/exterior-aerial.jpg",
+      "https://www.elmrow-sample.com/media/g/fitness-center.jpg",
+      "https://www.elmrow-sample.com/media/g/grill-area.jpg",
+      "https://www.elmrow-sample.com/media/g/kitchen-1920.webp",
+      "https://www.elmrow-sample.com/media/g/living-room.JPG?v=3",
+      "https://www.elmrow-sample.com/media/g/pool-night.jpg",
+    ]);
+    // The building leads, as before.
+    expect(photos[0]).toEqual({ url: "https://www.elmrow-sample.com/media/g/exterior-aerial.jpg", caption: "Aerial view of the community", kind: "exterior" });
+    expect(photos.find((photo) => photo.url.endsWith("bedroom-large.jpg"))?.caption).toBe("Primary bedroom");
+  });
+
+  it("takes nothing from a page with no pictures of the place, and never an unsafe address", () => {
+    expect(findPhotos(`<div style="background-image:url(http://insecure-sample.com/a.jpg)"></div><a href="https://10.0.0.5/a.jpg">x</a><div data-bg="javascript:alert(1)"></div><script>var a=["https://localhost/a.jpg","https://localhost/b.jpg","https://localhost/c.jpg"]</script>`, "https://www.elmrow-sample.com/")).toEqual([]);
+    expect(findPhotos("<script>var x = 1;</script><p>No pictures here.</p>", "https://www.elmrow-sample.com/")).toEqual([]);
+  });
+});
+
+describe("which page is the photos page", () => {
+  const menu = (links: string) => `<nav>${links}</nav>`;
+  const at = "https://www.elmrow-sample.com/";
+
+  it("picks the gallery over a tour page wherever each sits in the menu", () => {
+    expect(findPages(menu(`<a href="/virtualtours">Virtual Tours</a><a href="/amenities">Amenities</a><a href="/photogallery">Gallery</a><a href="/scheduletour">Schedule a Tour</a>`), at)).toEqual(["https://www.elmrow-sample.com/photogallery", "https://www.elmrow-sample.com/amenities"]);
+    expect(findPages(menu(`<a href="/scheduletour?tourType=GT">Schedule a tour</a><a href="/floorplans">Floor Plans</a><a href="/photos/">Photos &amp; Tour</a><a href="/specials">Specials</a><a href="/amenities">Amenities</a>`), at)).toEqual(["https://www.elmrow-sample.com/floorplans", "https://www.elmrow-sample.com/photos/", "https://www.elmrow-sample.com/specials"]);
+  });
+
+  it("never spends the photos page on a page for booking a visit, and falls back to a tour page only when there is no gallery", () => {
+    expect(findPages(menu(`<a href="/scheduletour">Schedule a Tour</a><a href="/contactus">Request a tour</a><a href="/book-a-tour">Book</a>`), at)).toEqual([]);
+    expect(findPages(menu(`<a href="/scheduletour">Schedule a Tour</a><a href="/virtual-tour">Virtual Tour</a>`), at)).toEqual(["https://www.elmrow-sample.com/virtual-tour"]);
+  });
+
+  it("reads the amenities page only when a page is to spare, and a link with a long label is still seen", () => {
+    expect(findPages(menu(`<a href="/apartments/tx/sample/amenities">Amenities</a><a href="/apartments/tx/sample/photo-gallery"><span class="icon"><svg viewBox="0 0 24 24"><path d="${"M1 1L2 2".repeat(30)}"/></svg></span>Photo Gallery</a>`), at)).toEqual(["https://www.elmrow-sample.com/apartments/tx/sample/photo-gallery", "https://www.elmrow-sample.com/apartments/tx/sample/amenities"]);
   });
 });

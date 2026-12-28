@@ -99,6 +99,11 @@ export default function ApartmentsAdmin() {
     onSuccess: (result) => { setPinsSaid(result.message); void utils.apartments.admin.mapPins.invalidate(); },
     onError: () => toast.error("That did not work. Try again in a minute."),
   });
+  /* Photos: paying communities with none, and why. Names and counts only. */
+  const gapsAsked = trpc.apartments.admin.photoGaps.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  // An answer that is not the list (an older server during a deploy) is shown as "could not be loaded", never as a broken page.
+  const gapsData = gapsAsked.data && Array.isArray(gapsAsked.data.groups) ? gapsAsked.data : undefined;
+  const gaps = { data: gapsData, isError: gapsAsked.isError || (gapsAsked.isSuccess && !gapsData) };
   const sheetWhen = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" }) : null);
   const shell = (children: React.ReactNode) => <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-admin="true">
     <header className="border-b border-border/70 px-4 py-4 sm:px-6"><p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Owner settings</p><p className="font-serif text-xl font-semibold text-foreground">{OFFICE_NAME}</p></header>
@@ -274,6 +279,18 @@ export default function ApartmentsAdmin() {
       {pins.data && <Button type="button" variant="outline" disabled={placePins.isPending || pins.data.ready === 0} className="mt-3 min-h-12 px-6 text-base" onClick={() => placePins.mutate()} data-map-pins-go="true">{placePins.isPending ? "Looking…" : pins.data.ready === 0 ? "Nothing to look up" : `Put ${Math.min(pins.data.ready, pins.data.batch)} on the map`}</Button>}
       {(pinsSaid ?? pins.data?.message) && <p className="mt-3 break-words text-base text-foreground" data-map-pins-said="true">{pinsSaid ?? pins.data?.message}</p>}
       <p className="mt-3 text-xs text-muted-foreground">A pin is kept only when the answer is that exact street address. If the answer is only close, the community stays off the map and is tried again in 30 days.</p>
+    </section>
+
+    <section className="mt-12 border-t border-border pt-8" data-photo-gaps={gaps.data ? String(gaps.data.without) : "loading"}>
+      <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">Photos</h2>
+      <p className="mt-2 text-base text-muted-foreground">Each paying community's own page is read once a day and its photos are copied here. This lists the paying communities that still have no photo, and why. A page that checks its visitors are people is never worked around: it is listed so a person can add the photos.</p>
+      <p className="mt-4 break-words text-lg font-semibold text-foreground" data-photo-gaps-count="true">{gaps.data ? `${gaps.data.withPhotos} of ${gaps.data.paying} paying communities have photos. ${gaps.data.without} have none.` : gaps.isError ? "This list could not be loaded. Reload the page." : "Loading…"}</p>
+      {gaps.data && gaps.data.byHand > 0 && <p className="mt-1 break-words text-sm text-foreground">{gaps.data.byHand} of those need a person. In the agent office, open the community, tap Edit, then Add photos.</p>}
+      {gaps.data?.groups.map((group) => <div key={group.key} className="mt-5 rounded-2xl border border-border bg-card p-4" data-photo-gap-group={group.key}>
+        <p className="break-words text-base font-semibold text-foreground">{group.title} · {group.names.length}</p>
+        <p className="mt-1 break-words text-sm text-muted-foreground">{group.help}</p>
+        <ul className="mt-3 grid gap-x-6 gap-y-1 text-sm text-foreground sm:grid-cols-2">{group.names.map((name, index) => <li key={`${name}-${index}`} className="min-w-0 break-words">{name}</li>)}</ul>
+      </div>)}
     </section>
 
     <section className="mt-12 border-t border-border pt-8" data-campaign={campaign.data ? (campaign.data.on ? "on" : "off") : "loading"}>

@@ -47,8 +47,11 @@ import { ENV } from "./_core/env";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { commitBulkCommissions, planBulk } from "./apartmentsBulk";
 import { changeLease, leaseFromDoc, leasesToRetry, liveLeaseFubApi, openLease, syncLease, type LeaseDeps, type LeaseStore } from "./apartmentsLeases";
-import { billingKeyStatus, loadBillingKeys, saveBillingKeys } from "./apartmentsBillingDoor";
+import { billingKeyStatus, checkBilling, loadBillingKeys, saveBillingKeys } from "./apartmentsBillingDoor";
 import { billingSettingsStore, newImportKey } from "./apartmentsRoutes";
+
+/** The public address of this site, the same one the checkout and the robot use. */
+const siteOrigin = () => (process.env.DEALS_SITE_ORIGIN?.trim() || "https://lifestyledesignrealty.com").replace(/\/+$/, "");
 import { apartmentsSubscriberRouter } from "./apartmentsSubscriberRouter";
 import { SUBSCRIBER_TEAM_PAY_SETTING, forSubscriberClient, subscriberConsentText, subscriberNotices, subscriberOwner } from "./apartmentsSubscriberOffice";
 import { apartmentsOfficeRouter, openSubscriberById, subscriberTeamPay } from "./apartmentsSubscriberOfficeRouter";
@@ -1153,6 +1156,8 @@ export const apartmentsRouter = router({
       const saved = await saveBillingKeys(billingSettingsStore, input);
       return saved.ok ? { ok: true as const, status: billingKeyStatus(await loadBillingKeys(billingSettingsStore)) } : { ok: false as const, message: saved.message };
     }),
+    /** "Check Stripe": asks Stripe everything that can be known without a card. Charges nobody; never returns a key. */
+    checkBilling: adminProcedure.mutation(async () => checkBilling(await loadBillingKeys(billingSettingsStore), { origin: siteOrigin() })),
     /** A key for the daily sheet task. The key is returned once and never stored; only its SHA-256 is. */
     createImportKey: adminProcedure.input(z.object({ label: z.string().trim().min(2).max(120) })).mutation(async ({ input }) => {
       const db = await requireDb();

@@ -16,6 +16,7 @@ import { ROBOT_LIVE_WORD, SEND_MODE_LABELS } from "@shared/apartmentsRobotSend";
 export default function ApartmentsAdmin() {
   const utils = trpc.useUtils();
   const status = trpc.apartments.admin.billingKeys.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const check = trpc.apartments.admin.checkBilling.useMutation();
   const [secretKey, setSecretKey] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -112,6 +113,18 @@ export default function ApartmentsAdmin() {
     <h1 className="font-serif text-3xl font-semibold leading-tight text-foreground">Subscription payments</h1>
     <p className="mt-2 text-base text-muted-foreground" data-payments={data.open ? "open" : "closed"}>{data.open ? "Payments are open. Outside agents can start their free trial." : "Payments are closed until both keys below are saved."}</p>
     <ul className="mt-5">{row("Stripe secret key", data.secretKey)}{row("Webhook signing secret", data.webhookSecret)}</ul>
+
+    <div className="mt-5 rounded-2xl border border-border bg-card p-4" data-billing-check="true">
+      <p className="text-sm text-muted-foreground">This asks Stripe whether everything is set up right: the account, the bank, the messages back to this site, and a checkout page that is opened and closed again. Nobody is charged.</p>
+      <Button type="button" disabled={check.isPending || !data.secretKey} onClick={() => check.mutate()} className="mt-3 min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" data-billing-check-go="true">{check.isPending ? "Asking Stripe…" : "Check Stripe (charges nobody)"}</Button>
+      {check.data && <ul className="mt-4 space-y-2" data-billing-check-result={check.data.allOk ? "ok" : "problem"}>
+        {check.data.lines.map((line) => <li key={line.what} className="flex items-start gap-3 text-sm" data-billing-line={line.ok === true ? "ok" : line.ok === false ? "problem" : "note"}>
+          <span aria-hidden="true" className={line.ok === true ? "mt-0.5 font-bold text-emerald-600" : line.ok === false ? "mt-0.5 font-bold text-destructive" : "mt-0.5 font-bold text-muted-foreground"}>{line.ok === true ? "✓" : line.ok === false ? "✕" : "•"}</span>
+          <span className="min-w-0"><span className="font-medium text-foreground">{line.what}</span><span className="block break-words text-muted-foreground">{line.detail}</span></span>
+        </li>)}
+      </ul>}
+      {check.error && <p className="mt-3 text-sm text-destructive" role="alert">The check did not run. Try again in a minute.</p>}
+    </div>
 
     <ol className="mt-6 list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
       <li>In Stripe, open Developers, then API keys. Copy the secret key and paste it below.</li>

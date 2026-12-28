@@ -196,7 +196,7 @@ describe("what the Mac is handed", () => {
     await approveLine(w.mac, hello.id, NOON);
     await robotReceive(w.desk, id, "Stop texting me", NIGHT);
     expect(w.row(id).stage).toBe("stopped");
-    const confirmation = w.out(id).find((line) => line.body.includes("unsubscribed"))!;
+    const confirmation = w.out(id).find((line) => line.body.includes("I won't text you again"))!;
     expect((await handOut(w.mac, NIGHT)).texts).toEqual([]);
     expect(await approveLine(w.mac, confirmation.id, NIGHT)).toEqual({ ok: true });
     expect((await handOut(w.mac, NIGHT)).texts.map((text) => text.id)).toEqual([confirmation.id]);

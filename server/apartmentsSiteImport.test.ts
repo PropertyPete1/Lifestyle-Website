@@ -111,7 +111,11 @@ describe("photos", () => {
       "https://cdn.sample-photos.com/tiny.jpg": { type: "image/jpeg", body: Buffer.alloc(500, 1) },
       "https://cdn.sample-photos.com/page.jpg": { type: "text/html", body: "<html>".repeat(4000) },
       "https://cdn.sample-photos.com/drawing.jpg": { type: "image/svg+xml", body: big },
+      "https://cdn.sample-photos.com/plain-download.jpg": { type: "binary/octet-stream", body: big },
     });
+    // An image host that labels a picture as a plain download: taken here, and judged as a picture when it is prepared.
+    expect((await fetchPhoto({ url: "https://cdn.sample-photos.com/plain-download.jpg", caption: null, kind: "other" }, deps))?.length).toBe(20_000);
+    expect(await preparePhoto(big)).toBeNull();
     expect((await fetchPhoto({ url: "https://cdn.sample-photos.com/a.jpg", caption: null, kind: "other" }, deps))?.length).toBe(20_000);
     for (const name of ["tiny.jpg", "page.jpg", "drawing.jpg", "missing.jpg"]) expect(await fetchPhoto({ url: `https://cdn.sample-photos.com/${name}`, caption: null, kind: "other" }, deps)).toBeNull();
     expect(await fetchPhoto({ url: "https://10.0.0.5/a.jpg", caption: null, kind: "other" }, deps)).toBeNull();

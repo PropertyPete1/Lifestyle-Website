@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import { lookup } from "dns/promises";
 import { and, eq, isNotNull, ne, or, lt, isNull, asc } from "drizzle-orm";
 import { apartmentCommunities, apartmentFloorplans, apartmentPhotos, type ApartmentCommunity } from "../drizzle/schema";
-import { SITE_PAGE_BUDGET, SITE_USER_AGENT, findPages, isPrivateAddress, mergeReadings, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, type SitePhoto, type SiteReading } from "./apartmentsSiteParse";
+import { SITE_PAGE_BUDGET, SITE_USER_AGENT, findPages, isPrivateAddress, mergeReadings, photoIdentity, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, type SitePhoto, type SiteReading } from "./apartmentsSiteParse";
 import { centralDate } from "@shared/apartments";
 import { getDb } from "./db";
 import { storagePut } from "./storage";
@@ -151,7 +151,9 @@ export async function visitSite(rawUrl: string, deps: SiteDeps = {}): Promise<Si
 export async function fetchPhoto(photo: SitePhoto, deps: SiteDeps = {}): Promise<Buffer | null> {
   try {
     const result = await politeGet(photo.url, { accept: "image/avif,image/webp,image/jpeg,image/png", maxBytes: PHOTO_MAX_BYTES, timeoutMs: PHOTO_TIMEOUT_MS }, deps);
-    if (result.status !== 200 || !result.contentType.startsWith("image/") || result.contentType.includes("svg") || result.body.length < 15_000) return null;
+    // Some image hosts label a picture as a plain download; preparePhoto decides whether it really is one.
+    const pictureType = result.contentType.startsWith("image/") || result.contentType.includes("octet-stream");
+    if (result.status !== 200 || !pictureType || result.contentType.includes("svg") || result.body.length < 15_000) return null;
     return result.body;
   } catch {
     return null;
@@ -208,13 +210,15 @@ export async function refreshCommunityFromSite(communityId: number, options: { f
   }
 
   const existing = await db.select({ id: apartmentPhotos.id, sourceUrl: apartmentPhotos.sourceUrl, sortOrder: apartmentPhotos.sortOrder }).from(apartmentPhotos).where(eq(apartmentPhotos.communityId, community.id));
-  const have = new Set(existing.map((row) => row.sourceUrl).filter((value): value is string => Boolean(value)));
+  // Matched by the picture, not by the exact address: a photo stored from a small-size address is the same photo at full size.
+  const have = new Set(existing.map((row) => row.sourceUrl).filter((value): value is string => Boolean(value)).map(photoIdentity));
   let order = existing.reduce((highest, row) => Math.max(highest, row.sortOrder), -1) + 1;
   let photosAdded = 0;
   const wait = deps.wait ?? defaultWait;
   for (const photo of reading.photos) {
     if (existing.length + photosAdded >= PHOTOS_PER_VISIT) break;
-    if (have.has(photo.url)) continue;
+    if (have.has(photoIdentity(photo.url))) continue;
+    have.add(photoIdentity(photo.url));
     await wait(250);
     const bytes = await fetchPhoto(photo, deps);
     const prepared = bytes ? await preparePhoto(bytes) : null;

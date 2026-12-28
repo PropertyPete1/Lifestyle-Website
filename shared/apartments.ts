@@ -15,7 +15,7 @@ export type ApartmentMarket = (typeof APARTMENT_MARKETS)[number];
 
 /** Shown beside the inquiry button and stored with every inquiry. */
 export const APARTMENTS_CONSENT_TEXT =
-  "By tapping Send, you agree that Lifestyle Design Realty may call and text you about apartments at the number you entered, including automated texts. Consent is not a condition of leasing.";
+  "By tapping Send, you agree that Lifestyle Design Realty may call and text you about apartments at the number you entered, including automated texts. Consent is not a condition of leasing. Message and data rates may apply. Reply STOP to stop texts.";
 
 /** Site setting that decides whether renters see community names before they inquire. Default: hidden. */
 export const APARTMENTS_REVEAL_SETTING = "apartments.reveal";

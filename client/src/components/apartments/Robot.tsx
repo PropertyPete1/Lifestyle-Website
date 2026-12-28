@@ -7,6 +7,7 @@ import { trpc } from "@/lib/trpc";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
 import { MAC_LINE_LABELS } from "@shared/apartmentsRobotMac";
+import { LIVE_LINE_LABELS, SEND_MODE_LABELS } from "@shared/apartmentsRobotSend";
 
 /**
  * Robot (Dec 24, 2026): the texting robot's practice desk, for Peter and team leads. It shows every conversation,
@@ -26,7 +27,7 @@ const hourLabel = (hour: number) => `${hour % 12 === 0 ? 12 : hour % 12} ${hour 
 const QUICK_REPLIES = ["Yes", "Who is this?", "Are you a bot?", "Call me", "STOP"] as const;
 
 type LineDo = "approve" | "drop" | "take_back";
-function LineRow({ line, onDone, onLine, practiceRenter, busy }: { line: Line; onDone: (id: number) => void; onLine: (id: number, what: LineDo) => void; practiceRenter: boolean; busy: boolean }) {
+function LineRow({ line, onDone, onLine, practiceRenter, live, busy }: { line: Line; onDone: (id: number) => void; onLine: (id: number, what: LineDo) => void; practiceRenter: boolean; live: boolean; busy: boolean }) {
   if (line.direction === "note") {
     const open = line.status === "open";
     return <li className={`rounded-xl border px-3 py-2 text-sm ${open ? "border-gold/70 bg-secondary" : "border-border bg-card text-muted-foreground"}`} data-robot-line="note" data-robot-note={line.status}>
@@ -36,15 +37,28 @@ function LineRow({ line, onDone, onLine, practiceRenter, busy }: { line: Line; o
   }
   const out = line.direction === "out";
   const dropped = line.status === "dropped";
+  // Live, a real renter: a text that went is a solid bubble; one that has not gone is dashed like a practice line.
+  const real = live && !practiceRenter;
+  const sent = line.status === "sent";
+  const label = out ? (real ? LIVE_LINE_LABELS[line.status] : undefined) ?? MAC_LINE_LABELS[line.status] ?? "Practice, not sent" : "From the renter";
   const small = "min-h-9 rounded-full border border-border bg-card px-3 text-sm text-foreground disabled:opacity-50";
   return <li className={`flex ${out ? "justify-end" : "justify-start"}`} data-robot-line={out ? "out" : "in"} data-robot-line-status={line.status}>
-    <div className={`max-w-[88%] min-w-0 rounded-2xl px-3 py-2 text-sm ${out ? `border border-dashed bg-card ${dropped ? "border-border text-muted-foreground" : line.status === "approved" ? "border-gold bg-secondary text-foreground" : "border-gold/70 text-foreground"}` : "bg-secondary text-foreground"}`}>
+    <div className={`max-w-[88%] min-w-0 rounded-2xl px-3 py-2 text-sm ${out ? `border ${sent ? "border-solid" : "border-dashed"} bg-card ${dropped ? "border-border text-muted-foreground" : line.status === "approved" ? "border-gold bg-secondary text-foreground" : "border-gold/70 text-foreground"}` : "bg-secondary text-foreground"}`}>
       <p className={`whitespace-pre-wrap break-words ${dropped ? "line-through" : ""}`}>{line.body}</p>
-      <p className="mt-1 text-xs text-muted-foreground">{out ? MAC_LINE_LABELS[line.status] ?? "Practice, not sent" : "From the renter"} · {when(line.at)}</p>
+      <p className="mt-1 text-xs text-muted-foreground" data-robot-line-label="true">{label} · {when(line.at)}</p>
       {line.why && <p className="mt-0.5 break-words text-xs text-muted-foreground">Why: {line.why}</p>}
       {/* Only a made-up practice renter's text can be approved for the Mac; the server refuses any other. */}
       {out && practiceRenter && line.status === "practice" && <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" disabled={busy} onClick={() => onLine(line.id, "approve")} className={`${small} border-gold/70 font-medium`} data-robot-approve={line.id}>Approve for my Mac</button>
+        <button type="button" disabled={busy} onClick={() => onLine(line.id, "drop")} className={small} data-robot-drop={line.id}>Throw away</button>
+      </div>}
+      {/* Live, a real renter: "Send it" starts the text's wait and the Mac sends it; the server checks every rule again when the Mac asks. */}
+      {out && real && line.status === "draft" && <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" disabled={busy} onClick={() => onLine(line.id, "approve")} className={`${small} border-gold/70 font-medium`} data-robot-send={line.id}>Send it</button>
+        <button type="button" disabled={busy} onClick={() => onLine(line.id, "drop")} className={small} data-robot-drop={line.id}>Throw away</button>
+      </div>}
+      {out && real && line.status === "approved" && <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" disabled={busy} onClick={() => onLine(line.id, "take_back")} className={small} data-robot-take-back={line.id}>Take it back</button>
         <button type="button" disabled={busy} onClick={() => onLine(line.id, "drop")} className={small} data-robot-drop={line.id}>Throw away</button>
       </div>}
       {out && practiceRenter && line.status === "approved" && <div className="mt-2 flex flex-wrap gap-2">
@@ -55,7 +69,7 @@ function LineRow({ line, onDone, onLine, practiceRenter, busy }: { line: Line; o
   </li>;
 }
 
-function Conversation({ thread, refresh }: { thread: Thread; refresh: () => void }) {
+function Conversation({ thread, refresh, live }: { thread: Thread; refresh: () => void; live: boolean }) {
   const [reply, setReply] = useState("");
   const [tourAt, setTourAt] = useState("");
   const onError = (error: { message?: string }) => toast.error(error.message || "That did not save.");
@@ -80,7 +94,7 @@ function Conversation({ thread, refresh }: { thread: Thread; refresh: () => void
     {thread.tour && <p className="mt-2 break-words text-sm text-foreground" data-robot-tour="true">Tour: <b className="font-semibold">{thread.tour.community}</b>{thread.tour.escortOnly ? " · you take them yourself" : ""} · {thread.tour.when ?? "no time yet"} · guest card {thread.tour.guestCardSent ? "sent" : "not sent yet"}</p>}
 
     <ul className="mt-3 space-y-2" data-robot-lines={thread.lines.length}>
-      {thread.lines.map((line) => <LineRow key={line.id} line={line} busy={busy} practiceRenter={thread.sandbox} onDone={(id) => run({ do: "note_done", id })} onLine={(id, what) => lineDo.mutate({ id, do: what })} />)}
+      {thread.lines.map((line) => <LineRow key={line.id} line={line} busy={busy} live={live} practiceRenter={thread.sandbox} onDone={(id) => run({ do: "note_done", id })} onLine={(id, what) => lineDo.mutate({ id, do: what })} />)}
       {thread.lines.length === 0 && <li className="text-sm text-muted-foreground">Nothing written yet. The robot looks every few minutes.</li>}
     </ul>
 
@@ -142,6 +156,7 @@ export function Robot() {
   if (desk.isError || !desk.data) return <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-6 text-center text-sm text-foreground" data-robot="failed">{desk.error?.message || "The robot's desk did not load. Pull down to refresh."}</p>;
   const data = desk.data;
   const off = data.mode === "off";
+  const live = data.mode === "live";
   const mine = data.threads.filter((thread) => thread.needsYou > 0);
   const rest = data.threads.filter((thread) => thread.needsYou === 0);
 
@@ -149,13 +164,15 @@ export function Robot() {
     <div className={`flex items-start gap-3 rounded-2xl border px-4 py-3 ${off ? "border-border bg-card" : "border-gold/70 bg-secondary"}`} data-robot-banner={data.mode}>
       <Bot className="mt-0.5 h-5 w-5 shrink-0 text-gold" />
       <div className="min-w-0 text-sm text-foreground">
-        <p className="font-semibold">{off ? "The robot is off." : "Practice: the robot writes, nothing is sent."}</p>
+        <p className="font-semibold">{off ? "The robot is off." : live ? `Live: ${SEND_MODE_LABELS[data.send]}.` : "Practice: the robot writes, nothing is sent."}</p>
         <p className="mt-0.5 text-muted-foreground">{off
           ? "It reads nothing and writes nothing. Peter turns practice on from the apartments admin page."
+          : live
+          ? `${data.send === "auto" ? "Texts go out from your Mac on their own, 1 to 2 minutes after a renter who is texting, 5 to 10 minutes otherwise." : data.send === "approve" ? "Every text waits here for your tap. \"Send it\" starts its wait and your Mac sends it." : "Texts are written and none can go out until a way of sending is picked on the apartments admin page."} A solid bubble went from your phone; a dashed one has not gone. Its rules: ${hourLabel(data.rules.from)} to ${hourLabel(data.rules.until)} Central, at most ${data.rules.startsPerDay} texts it starts to one person a day, ${data.rules.nudges} nudges, then it hands over to Peter. STOP always ends it. Your Mac has to be on, with its helper running.`
           : `No text leaves this site and no phone is connected. Each dashed bubble is what the robot would have texted, with its reason. Its rules: ${hourLabel(data.rules.from)} to ${hourLabel(data.rules.until)} Central, at most ${data.rules.startsPerDay} texts it starts to one person a day, ${data.rules.nudges} nudges, then it goes quiet and hands over to Peter. STOP always ends it.`}</p>
         {!off && <p className="mt-1 text-muted-foreground" data-robot-mac={data.mac.connected ? (data.mac.seenAt ? "seen" : "key") : "none"}>{data.mac.connected
-          ? (data.mac.seenAt ? `Your Mac's practice helper last asked ${when(data.mac.seenAt)}.` : "A key for your Mac is made, but the helper has not asked yet.")
-          : "Your Mac is not connected. Peter can make its key on the apartments admin page."} On a practice renter you can approve a text for the Mac: the helper shows it there and still sends nothing.</p>}
+          ? (data.mac.seenAt ? `Your Mac's helper last asked ${when(data.mac.seenAt)}.` : "A key for your Mac is made, but the helper has not asked yet.")
+          : "Your Mac is not connected. Peter can make its key on the apartments admin page."}{live ? "" : " On a practice renter you can approve a text for the Mac: the helper shows it there and still sends nothing."}</p>}
       </div>
     </div>
 
@@ -169,11 +186,11 @@ export function Robot() {
 
     {mine.length > 0 && <section className="mt-6" aria-label="Needs you">
       <h2 className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Needs you · {data.needsYou}</h2>
-      <div className="mt-2 grid gap-4 xl:grid-cols-2">{mine.map((thread) => <Conversation key={thread.id} thread={thread} refresh={refresh} />)}</div>
+      <div className="mt-2 grid gap-4 xl:grid-cols-2">{mine.map((thread) => <Conversation key={thread.id} thread={thread} refresh={refresh} live={live} />)}</div>
     </section>}
     {rest.length > 0 && <section className="mt-6" aria-label="Conversations">
       <h2 className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{mine.length > 0 ? "Everyone else" : "Conversations"} · {rest.length}</h2>
-      <div className="mt-2 grid gap-4 xl:grid-cols-2">{rest.map((thread) => <Conversation key={thread.id} thread={thread} refresh={refresh} />)}</div>
+      <div className="mt-2 grid gap-4 xl:grid-cols-2">{rest.map((thread) => <Conversation key={thread.id} thread={thread} refresh={refresh} live={live} />)}</div>
     </section>}
   </div>;
 }

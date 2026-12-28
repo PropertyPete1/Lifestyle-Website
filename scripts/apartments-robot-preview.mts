@@ -76,7 +76,7 @@ function world() {
   const names = new Map(COMMUNITIES.map((c) => [c.handle, c.name]));
   const desk = () => {
     const list = [...threads.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).map((row) => deskView(row, messages.filter((line) => line.threadId === row.id), names));
-    return { mode: state.mode, mac: { ...macState }, rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list };
+    return { mode: state.mode, mac: { ...macState }, send: "off" as const, rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list };
   };
   return { store, mac, macState, hoursState, state, now, desk, messages };
 }
@@ -115,7 +115,7 @@ for (const width of [1440, 1024, 390]) {
       else if (path === "apartments.admin.makeRobotMacKey") { w.macState.connected = true; answers.push(ok({ key: newMacKey().key })); }
       else if (path === "apartments.admin.removeRobotMacKey") { w.macState.connected = false; w.macState.seenAt = null; answers.push(ok({ ...w.macState })); }
       else if (path === "apartments.admin.wipeRobotPractice") answers.push(ok({ conversations: 0 }));
-      else if (path === "apartments.admin.robot") answers.push(ok({ mode: w.state.mode, modes: ["off", "practice"] }));
+      else if (path === "apartments.admin.robot") answers.push(ok({ mode: w.state.mode, modes: ["off", "practice"], liveBuilt: false, send: "off", sendModes: ["off", "approve", "auto"] }));
       else if (path === "apartments.admin.setRobot") { w.state.mode = input.mode === "practice" ? "practice" : "off"; answers.push(ok({ mode: w.state.mode })); }
       else if (path === "apartments.admin.billingKeys") answers.push(ok({ secretKey: null, webhookSecret: null, open: false, webhookPath: "/api/apartments/billing/webhook" }));
       else if (path === "apartments.admin.subscriberPay") answers.push(ok({ teamPay: true }));

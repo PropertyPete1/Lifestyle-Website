@@ -69,6 +69,25 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
    These are usual hours, not his calendar; he still sets the real time. With none typed, the renter is told he
    will text a time. Second half NOT BUILT: reading his real calendar so a booked time is never offered.
 
+5. **The real-send side (queue item 11).** STARTED Dec 28; built and LOCKED OFF (`ROBOT_LIVE_BUILT` is false, so live
+   cannot be picked on the real site). Peter, Dec 28: answer in a random 1 to 2 minutes when a renter is texting, 5
+   to 10 minutes when not; text the way he texts.
+   - Two switches on `/apartments/admin`, both off: the robot's mode gains "live" (he types LIVE into a box), and how
+     texts go: "I approve each text" or "Send on its own".
+   - Every text gets a random wait and a "not before". A conversation moves on only when his Mac reports the text
+     went. "Throw away" moves nothing. Every rule (their form and agreement, stop, hours, the day's count, pause,
+     a 12-hour limit on an approval) is checked again at the moment a text is handed to the Mac.
+   - The Mac helper started with `--live` asks every 15 seconds, hands texts to the Messages app, never sends the
+     same text twice, and reads new texts only from numbers that have a robot conversation. Without `--live` it is
+     the practice helper it always was.
+   - Files: `shared/apartmentsRobotSend.ts`, `server/apartmentsRobotSend.ts`, `server/apartmentsRobotSendLive.ts`,
+     tests `server/apartmentsRobotSend.test.ts` and `server/apartmentsRobotHelper.test.ts`; migration 0043.
+   - Left before it can be turned on: his voice in the texts, a look at the live screens in a test browser, one
+     end-to-end run with stand-in programs, then the lock comes off. After that it still waits for his go.
+   - For Peter's Mac when the day comes: Messages signed in, iPhone "Text Message Forwarding" on for this Mac,
+     Terminal given "Full Disk Access" (so the helper can read replies), the Mac awake, then
+     `node apartments-robot-mac-helper.mjs --live`. None of this has run on a real Mac.
+
 ## Things for Peter to decide (the build does not wait on these)
 
 - **"Are you a bot?"** He said: say it is his assistant if asked. The robot says "this is Peter's assistant"

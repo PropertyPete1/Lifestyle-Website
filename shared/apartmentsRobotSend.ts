@@ -234,8 +234,11 @@ export function holdReason(input: { mode: RobotMode; send: SendMode; thread: Thr
 export type MacLiveCall =
   /** `live` is true only from the helper started with --live. Without it nothing is handed out, so a practice helper is never given a real number. */
   | { do: "next"; live: boolean }
-  /** `sent`: ids of texts the Messages app took. `failed`: ids it could not send. `received`: texts that came in. */
-  | { do: "report"; sent: number[]; failed: number[]; received: MacReceived[] };
+  /**
+   * `sent`: ids of texts the Messages app took. `failed`: ids it could not send. `held`: ids it was handed and did
+   * NOT send because that renter had just written (their text is in `received`). `received`: texts that came in.
+   */
+  | { do: "report"; sent: number[]; failed: number[]; held: number[]; received: MacReceived[] };
 
 const ids = (value: unknown): number[] | null => {
   if (value === undefined) return [];
@@ -254,7 +257,8 @@ export function readMacLiveCall(text: string): MacLiveCall | { error: string } {
   if ("shown" in data) return { error: "shown_is_for_practice" };
   const sent = ids(data.sent);
   const failed = ids(data.failed);
-  if (!sent || !failed || sent.some((id) => failed.includes(id))) return { error: "invalid_ids" };
+  const held = ids(data.held);
+  if (!sent || !failed || !held || sent.some((id) => failed.includes(id) || held.includes(id)) || failed.some((id) => held.includes(id))) return { error: "invalid_ids" };
   const list = data.received === undefined ? [] : data.received;
   if (!Array.isArray(list) || list.length > MAC_REPORT_LIMIT) return { error: "invalid_received" };
   const received: MacReceived[] = [];
@@ -264,7 +268,7 @@ export function readMacLiveCall(text: string): MacLiveCall | { error: string } {
     if (!/^\+1\d{10}$/.test(entry.phoneE164) || !/^[A-Za-z0-9_\-:.]{6,80}$/.test(entry.ref) || !entry.body.trim() || entry.body.length > 2000) return { error: "invalid_received" };
     received.push({ phoneE164: entry.phoneE164, body: entry.body, ref: entry.ref });
   }
-  return { do: "report", sent, failed, received };
+  return { do: "report", sent, failed, held, received };
 }
 
 /** How a text's state reads on the Robot tab in live. */

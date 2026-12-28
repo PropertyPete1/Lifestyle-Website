@@ -208,7 +208,7 @@ export async function handOutLive(deps: LiveDeps, now: Date): Promise<MacLiveHan
   return { mode: "live", practice: false, texts, listen };
 }
 
-export type MacLiveReportResult = { mode: "live"; sent: number; failed: number; received: number; ignored: number };
+export type MacLiveReportResult = { mode: "live"; sent: number; failed: number; held: number; received: number; ignored: number };
 
 /**
  * What the Mac reports in live. "Sent" is taken only for a text this site handed out and still holds as
@@ -216,8 +216,8 @@ export type MacLiveReportResult = { mode: "live"; sent: number; failed: number; 
  * has a real robot conversation, once.
  */
 export async function takeReportLive(deps: LiveDeps, report: Extract<MacLiveCall, { do: "report" }>, now: Date, receive: (store: RobotStore, threadId: number, text: string, now: Date) => Promise<DeskResult>): Promise<MacLiveReportResult> {
-  const result: MacLiveReportResult = { mode: "live", sent: 0, failed: 0, received: 0, ignored: 0 };
-  if ((await deps.mac.mode()) !== "live" || !deps.desk.live) { result.ignored = report.sent.length + report.failed.length + report.received.length; return result; }
+  const result: MacLiveReportResult = { mode: "live", sent: 0, failed: 0, held: 0, received: 0, ignored: 0 };
+  if ((await deps.mac.mode()) !== "live" || !deps.desk.live) { result.ignored = report.sent.length + report.failed.length + report.held.length + report.received.length; return result; }
   const handed = async (id: number) => {
     const found = await lineAndThread(deps.mac, id);
     return found && found.line.direction === "out" && found.line.status === "approved" && found.line.handedAt && isRealRenter(found.thread) ? found : null;
@@ -236,6 +236,13 @@ export async function takeReportLive(deps: LiveDeps, report: Extract<MacLiveCall
     await deps.desk.updateThread(found.thread.id, { waitingOn: "Your Mac could not send a text. It needs your tap." });
     await deps.mac.addNote(found.thread.id, "Your Mac could not send one of the texts. It is back to waiting for your tap. Check that Messages is open and your iPhone is connected.", "The helper on the Mac reported a problem.", now);
     result.failed += 1;
+  }
+  // The Mac held a text back because that renter had just written: it is out of date, so it is thrown away. The robot answers their text below.
+  for (const id of report.held) {
+    const found = await handed(id);
+    if (!found) { result.ignored += 1; continue; }
+    await deps.desk.live.setLine(id, { status: "dropped", settledAt: now, handedAt: null });
+    result.held += 1;
   }
   for (const text of report.received) {
     const thread = await deps.mac.threadByPhone(text.phoneE164);

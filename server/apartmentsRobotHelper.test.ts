@@ -47,13 +47,13 @@ async function site(next: Call, options: { reportFails?: boolean } = {}) {
 }
 
 /** A made-up home folder with stand-ins for the two programs. */
-function mac(options: { rows?: unknown[]; sendFails?: boolean; state?: unknown } = {}) {
+function mac(options: { rows?: unknown[]; sendFails?: boolean; readFails?: boolean; state?: unknown } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ldr-helper-"));
   open.dir = dir;
   const log = join(dir, "programs.log");
   const stand = (name: string, body: string) => { const file = join(dir, name); writeFileSync(file, `#!/usr/bin/env node\nconst fs = require("node:fs");\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ program: ${JSON.stringify(name)}, args: process.argv.slice(2) }) + "\\n");\n${body}\n`); chmodSync(file, 0o755); return file; };
   const osascript = stand("osascript", options.sendFails ? "process.exit(1);" : "");
-  const sqlite = stand("sqlite3", `const q = process.argv[process.argv.length - 1];\nprocess.stdout.write(q.includes("MAX(ROWID)") ? '[{"newest":100}]' : ${JSON.stringify(JSON.stringify(options.rows ?? []))});`);
+  const sqlite = stand("sqlite3", options.readFails ? "process.exit(1);" : `const q = process.argv[process.argv.length - 1];\nprocess.stdout.write(q.includes("MAX(ROWID)") ? '[{"newest":100}]' : ${JSON.stringify(JSON.stringify(options.rows ?? []))});`);
   if (options.state !== undefined) writeFileSync(join(dir, ".ldr-robot-state.json"), JSON.stringify(options.state));
   const programs = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as { program: string; args: string[] }) : []);
   const state = () => JSON.parse(readFileSync(join(dir, ".ldr-robot-state.json"), "utf8")) as { sent: Record<string, string>; lastRow: number | null };
@@ -84,7 +84,7 @@ describe("the Mac helper, live (stand-in programs; nothing is sent)", () => {
     expect(sends[0].args.slice(-2)).toEqual([RENTER, tricky.body]);
     expect(sends[0].args.slice(0, -2).join(" ")).not.toContain("rm -rf");
     expect(sends[0].args.slice(0, -2).filter((arg) => arg !== "-e")).toEqual(["on run {targetPhone, messageText}", 'tell application "Messages"', "set smsService to 1st account whose service type = SMS", "send messageText to participant targetPhone of smsService", "end tell", "end run"]);
-    expect(s.calls).toEqual([{ do: "next", live: true }, { do: "report", sent: [7], failed: [], received: [] }]);
+    expect(s.calls).toEqual([{ do: "next", live: true }, { do: "report", sent: [7], failed: [], held: [], received: [] }]);
     expect(m.state().sent).toEqual({ 7: "sent" });
   }, 60_000);
 
@@ -94,7 +94,7 @@ describe("the Mac helper, live (stand-in programs; nothing is sent)", () => {
     await helper(s.url, m.env, ["--live", "--once"]);
     await helper(s.url, m.env, ["--live", "--once"]);
     expect(m.programs().filter((item) => item.program === "osascript")).toHaveLength(1);
-    expect(s.calls.filter((call) => call.do === "report")).toEqual([{ do: "report", sent: [7], failed: [], received: [] }, { do: "report", sent: [7], failed: [], received: [] }]);
+    expect(s.calls.filter((call) => call.do === "report")).toEqual([{ do: "report", sent: [7], failed: [], held: [], received: [] }, { do: "report", sent: [7], failed: [], held: [], received: [] }]);
   }, 60_000);
 
   it("a send that was started and never finished is not tried again: it is reported failed for Peter to look at", async () => {
@@ -103,7 +103,7 @@ describe("the Mac helper, live (stand-in programs; nothing is sent)", () => {
     const ran = await helper(s.url, m.env, ["--live", "--once"]);
     expect(ran.text).toContain("It was NOT sent again");
     expect(m.programs().filter((item) => item.program === "osascript")).toHaveLength(0);
-    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [7], received: [] });
+    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [7], held: [], received: [] });
   }, 60_000);
 
   it("when Messages does not take a text it is reported failed, never sent", async () => {
@@ -111,7 +111,7 @@ describe("the Mac helper, live (stand-in programs; nothing is sent)", () => {
     const m = mac({ sendFails: true, state: { sent: {}, lastRow: 100 } });
     const ran = await helper(s.url, m.env, ["--live", "--once"]);
     expect(ran.text).toContain("It was not sent.");
-    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [7], received: [] });
+    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [7], held: [], received: [] });
     expect(m.state().sent).toEqual({});
   }, 60_000);
 
@@ -129,7 +129,7 @@ describe("the Mac helper, live (stand-in programs; nothing is sent)", () => {
     const m = mac({ state: { sent: {}, lastRow: 100 } });
     await helper(s.url, m.env, ["--live", "--once"]);
     expect(m.programs().filter((item) => item.program === "osascript")).toEqual([]);
-    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [1, 2, 3, 4, 5], received: [] });
+    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [1, 2, 3, 4, 5], held: [], received: [] });
   }, 90_000);
 
   it("without --live it runs no program at all and does not say it is the live helper, even when the site is live", async () => {
@@ -161,9 +161,33 @@ describe("the Mac helper, live (stand-in programs; nothing is sent)", () => {
     expect(question).toContain("m.is_from_me = 0 AND m.ROWID > 100");
     expect(question).not.toMatch(/DROP|5550100|not a number/);
     expect(question).not.toMatch(/INSERT|UPDATE|DELETE|ATTACH/i);
-    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [], received: [{ phoneE164: RENTER, body: "yes please", ref: "imsg-AAAA-1111" }] });
+    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [], held: [], received: [{ phoneE164: RENTER, body: "yes please", ref: "imsg-AAAA-1111" }] });
     expect(JSON.stringify(s.calls)).not.toContain("someone else");
     expect(m.state().lastRow).toBe(103);
+  }, 60_000);
+
+  it("sends NOTHING when new texts cannot be read: a STOP has to be seen before any text goes", async () => {
+    for (const state of [{ sent: {}, lastRow: 100 }, undefined]) {
+      const s = await site(liveAnswer([hello]));
+      const m = mac({ readFails: true, state });
+      const ran = await helper(s.url, m.env, ["--live", "--once"]);
+      expect(ran.text).toContain("NOTHING was sent");
+      expect(m.programs().filter((item) => item.program === "osascript")).toEqual([]);
+      expect(s.calls).toEqual([{ do: "next", live: true }]);
+      await new Promise((resolve) => open.server!.close(resolve)); rmSync(open.dir!, { recursive: true, force: true }); open.server = null; open.dir = null;
+    }
+  }, 60_000);
+
+  it("holds back a text for a renter who has just written, passes their text on, and reads before it sends", async () => {
+    const other = { id: 8, to: "+12109990000", name: "Sam Lee", body: "Hey Sam, any of these catch your eye?" };
+    const s = await site(liveAnswer([hello, other], [RENTER, other.to]));
+    const m = mac({ rows: [{ row: 101, guid: "STOP-1", phone: RENTER, body: "STOP" }], state: { sent: {}, lastRow: 100 } });
+    const ran = await helper(s.url, m.env, ["--live", "--once"]);
+    expect(ran.text).toContain("Jamie Rivera just texted, so a text to them was held back.");
+    expect(m.programs().map((item) => item.program)).toEqual(["sqlite3", "osascript"]);
+    expect(m.programs()[1].args.slice(-2)).toEqual([other.to, other.body]);
+    expect(s.calls[1]).toEqual({ do: "report", sent: [8], failed: [], held: [7], received: [{ phoneE164: RENTER, body: "STOP", ref: "imsg-STOP-1" }] });
+    expect(m.state().sent).toEqual({ 8: "sent" });
   }, 60_000);
 
   it("keeps its place when the site did not take the report, so no incoming text is lost", async () => {

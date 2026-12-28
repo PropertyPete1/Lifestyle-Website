@@ -195,15 +195,27 @@ async function readNewTexts(listen, state) {
   return { ok: true, texts };
 }
 
-/** One live round: send what the site hands out, pass on what came in. Returns false when the site could not be reached. */
+/**
+ * One live round. New texts are read BEFORE anything is sent, and nothing is sent when they cannot be read: a
+ * renter's STOP has to be seen first. A text for someone who has just written is held back (the site throws it
+ * away and the robot answers what they said instead). Returns false when the site could not be reached.
+ */
 async function liveRound() {
   const answer = await call({ do: "next", live: true });
   if (!answer.ok) { console.error(`${clock()}  ${answer.error}`); return false; }
   if (answer.mode !== "live" || answer.practice !== false) { console.log(`${clock()}  The robot is not live on the site. Nothing was sent.`); return true; }
   const state = readState();
+  const texts = Array.isArray(answer.texts) ? answer.texts : [];
+  const incoming = await readNewTexts(Array.isArray(answer.listen) ? answer.listen.map(String) : [], state);
+  if (!incoming.ok) {
+    console.log(`${clock()}  New texts could not be read, so NOTHING was sent (a STOP has to be seen first). Give Terminal "Full Disk Access" in System Settings, Privacy & Security.`);
+    return true;
+  }
+  const wrote = new Set(incoming.texts.map((text) => text.phoneE164));
   const sent = [];
   const failed = [];
-  for (const text of Array.isArray(answer.texts) ? answer.texts : []) {
+  const held = [];
+  for (const text of texts) {
     const body = typeof text.body === "string" ? text.body : "";
     if (!Number.isInteger(text.id) || !US_NUMBER.test(String(text.to)) || PRACTICE_NUMBER.test(String(text.to)) || !body.trim() || body.length > 1000) { if (Number.isInteger(text.id)) failed.push(text.id); continue; }
     const before = state.sent[text.id];
@@ -211,6 +223,8 @@ async function liveRound() {
     if (before === "sent") { sent.push(text.id); continue; }
     // Started and never finished (the Mac slept or the helper stopped mid-send): nobody knows if it went, so it is not sent again. Peter decides.
     if (before === "sending") { failed.push(text.id); console.log(`${clock()}  A text to ${phoneLabel(text.to)} may or may not have gone earlier. It was NOT sent again. Check Messages.`); continue; }
+    // They have just written: this text is out of date. It is not sent.
+    if (wrote.has(String(text.to))) { held.push(text.id); console.log(`${clock()}  ${text.name} just texted, so a text to them was held back.`); continue; }
     state.sent[text.id] = "sending";
     writeState(state);
     if (await handToMessages(String(text.to), body)) {
@@ -225,12 +239,10 @@ async function liveRound() {
       console.log(`${clock()}  Messages did not take a text to ${phoneLabel(text.to)}. It was not sent.`);
     }
   }
-  const incoming = await readNewTexts(Array.isArray(answer.listen) ? answer.listen.map(String) : [], state);
-  if (!incoming.ok) console.log(`${clock()}  New texts could not be read. Give Terminal "Full Disk Access" in System Settings, Privacy & Security.`);
   const readable = incoming.texts.filter((text) => text.body);
   if (incoming.texts.length > readable.length) console.log(`${clock()}  A text came in that this helper could not read (a photo or a tapback). Look at your phone.`);
-  if (!sent.length && !failed.length && !incoming.texts.length) return true;
-  const report = await call({ do: "report", sent, failed, received: readable.map(({ phoneE164, body, ref }) => ({ phoneE164, body, ref })) });
+  if (!sent.length && !failed.length && !held.length && !incoming.texts.length) return true;
+  const report = await call({ do: "report", sent, failed, held, received: readable.map(({ phoneE164, body, ref }) => ({ phoneE164, body, ref })) });
   if (!report.ok) { console.error(`${clock()}  ${report.error}`); return false; }
   // Only once the site has them: move past the texts that were read, so none is lost if the site was down.
   if (incoming.texts.length) { state.lastRow = Math.max(state.lastRow ?? 0, ...incoming.texts.map((text) => text.row)); writeState(state); }

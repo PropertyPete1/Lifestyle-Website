@@ -31,6 +31,8 @@ export type RobotLead = {
   phoneE164: string | null;
   /** The consent line they agreed to when they filled in the form. No line, no text. */
   consentText: string | null;
+  /** What they marked under "Need a second chance?" (plain words like "broken lease"). Empty for most. */
+  needs?: readonly string[];
   /** How we got them. Only someone who filled in one of our own forms is ever texted. */
   source: "form" | "typed_in" | "crm" | "other";
   /** A lead that belongs to an outside agent's office is never the robot's. */
@@ -115,6 +117,9 @@ const joinNames = (names: string[]) => (names.length <= 1 ? names.join("") : `${
 export const robotTexts = {
   hello: (lead: Pick<RobotLead, "name">, voice: RobotVoice = PETER_VOICE) =>
     `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. Want me to send a few that fit?`,
+  /** The hello for someone who marked a second-chance need: no list is offered, a person picks their places. */
+  helloNeeds: (lead: Pick<RobotLead, "name">, voice: RobotVoice = PETER_VOICE) =>
+    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. I'll pull the places that fit your situation and text you shortly.`,
   list: (lead: Pick<RobotLead, "name">, input: { url: string; count: number }) =>
     `${firstName(lead.name)}, here ${input.count === 1 ? "is one" : `are ${input.count}`} I'd look at: ${input.url} Tap the heart on any you like and I'll set up a tour.`,
   nudge: (lead: Pick<RobotLead, "name">, input: { url: string | null }) =>
@@ -199,7 +204,16 @@ export function robotNextStep(thread: RobotThread, now: Date, voice: RobotVoice 
   if (thread.startsToday >= ROBOT_MAX_STARTS_PER_DAY) return stay("Enough texts for one day.");
 
   switch (thread.stage) {
-    case "new": return { stage: "hello_sent", actions: [draft(robotTexts.hello(thread.lead, voice), "First hello after the form.")] };
+    case "new": {
+      // A second-chance need (broken lease, eviction, record, credit): the robot never sends such a renter a list of
+      // places that may turn them down. It says hello and hands them to a person, who picks places that will take them.
+      const needs = (thread.lead.needs ?? []).filter(Boolean);
+      if (needs.length) return { stage: "with_peter", actions: [
+        draft(robotTexts.helloNeeds(thread.lead, voice), "First hello after the form. They marked a second-chance need, so no list is offered."),
+        { kind: "tell_peter", body: `${thread.lead.name} marked: ${needs.join(", ")}. The robot said hello and sent no list. Pick places that will take them and text them yourself.`, why: "Second-chance lead: a person picks the places." },
+      ] };
+      return { stage: "hello_sent", actions: [draft(robotTexts.hello(thread.lead, voice), "First hello after the form.")] };
+    }
     case "hello_sent":
     case "list_sent": {
       const quiet = hoursSince(thread.lastOutAt, now);

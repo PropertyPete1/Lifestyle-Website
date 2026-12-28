@@ -24,7 +24,7 @@ export const APARTMENTS_COPY = {
   locating: "Finding you…",
   noLocation: "We couldn't get your location. Pick an area instead.",
   secondChanceTitle: "Need a second chance?",
-  secondChanceSub: "A broken lease, an eviction, something on your record, low credit or a tight budget: there are places for you. Tap what applies and we show those.",
+  secondChanceSub: "A broken lease, an eviction, something on your record, low credit or a tight budget: there are places for you. Tap what applies and we match you.",
   needs: {
     brokenLease: "Broken lease",
     eviction: "Past eviction",
@@ -54,6 +54,11 @@ export const APARTMENTS_COPY = {
   emptySub: "Tell us your move date, budget and area. A locator will send you places that fit, at no cost to you.",
   noMatchTitle: "Nothing matches those filters yet",
   noMatchSub: "Loosen a filter, or tell us what you need and a locator will find it for you.",
+  // A second-chance need is picked and no community on the page has that answer on file. Never a dead end: a
+  // locator looks for them. Nothing is promised that the page cannot show.
+  needMatchTitle: "We'll find these for you",
+  needMatchSub: (labels: string[]) => `Places that work with ${labels.length === 1 ? `a ${labels[0].toLowerCase()}` : labels.map((label) => label.toLowerCase()).join(", ")} aren't listed here yet. Tell us where and when you're moving. A locator looks for the ones that fit and texts them to you, free.`,
+  needMatchCta: "Find my options",
   anyTitle: "Don't see the one you want?",
   anySub: "We can help with any apartment community in the area, not only the ones on this page. Tell us what you're after.",
   photosSoon: "Photos coming soon",

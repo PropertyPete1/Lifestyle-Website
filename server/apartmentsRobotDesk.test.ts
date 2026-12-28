@@ -4,7 +4,7 @@ import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/sch
 import { APARTMENTS_CONSENT_TEXT } from "../shared/apartments";
 import { ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY } from "../shared/apartmentsRobot";
 import {
-  ROBOT_MODES, ROBOT_PRACTICE_LINK, SANDBOX_PHONES, deskView, handBack, isSandboxPhone, nextOpening, robotListFor, robotMode, robotTakesLead, seesRobotDesk, startsToday, tourTimeText,
+  ROBOT_MODES, ROBOT_PRACTICE_LINK, SANDBOX_PHONES, deskView, handBack, isSandboxPhone, nextOpening, robotListFor, robotMode, robotTakesLead, seesRobotDesk, startsToday, tourTimeText, wantsFromWords,
   type DeskCommunity, type DeskLead, type ListPick, type RobotMode,
 } from "../shared/apartmentsRobotDesk";
 import { CLOSED_WEEK, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
@@ -331,6 +331,13 @@ describe("the robot's list", () => {
     expect(names(robotListFor({ communityId: null, budget: 1600, beds: "2 bedrooms" }, all))).toEqual(["Place 2", "Place 4", "Place 6", "Place 1"]);
     expect(names(robotListFor({ communityId: 1, budget: 1600, beds: "2" }, all))).toEqual(["Place 1", "Place 2", "Place 4", "Place 6"]);
     expect(names(robotListFor({ communityId: null, budget: null, beds: "Studio" }, all))).toHaveLength(5);
+    // What they say in a text is read the way Peter would read it; anything unclear is left alone.
+    expect(wantsFromWords(["Yes please. 2 bed in San Antonio under 1500, moving Feb 1"])).toEqual({ beds: "2", budget: 1500 });
+    expect(wantsFromWords(["need a two bedroom, budget is $1,650"])).toEqual({ beds: "2", budget: 1650 });
+    expect(wantsFromWords(["studio is fine, 1.2k max"])).toEqual({ beds: "studio", budget: 1200 });
+    expect(wantsFromWords(["3br 1800 a month"])).toEqual({ beds: "3", budget: 1800 });
+    expect(wantsFromWords(["actually make it 1 bed", "2 bed under 1500"])).toEqual({ beds: "1", budget: 1500 });
+    expect(wantsFromWords(["yes", "call me at 210 555 0142", "moving Feb 1 2027", "I'm at 1500 Main St", "we have 2 dogs", "under 30 minutes from work", ""])).toEqual({ beds: null, budget: null });
   });
 
   it("uses the whole market rather than a list of one, and gives nothing when there is nothing", () => {

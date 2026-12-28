@@ -321,6 +321,8 @@ export default function Apartments() {
   const notices = query.data?.notices ?? null;
   const list = query.data?.list ?? null;
   const anyNeed = Object.values(needs).some(Boolean);
+  // A second-chance need is picked and nothing on the page has that answer on file: the page asks to find them instead of showing "0".
+  const needDeadEnd = anyNeed && all.length > 0 && matches.length === 0;
   const nearMe = () => {
     if (here) { setHere(null); return; }
     if (!navigator.geolocation) { toast.error(APARTMENTS_COPY.noLocation); return; }
@@ -384,7 +386,7 @@ export default function Apartments() {
       </>}
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-        {(query.isLoading || all.length > 0) && <p className="text-sm font-medium text-foreground" data-apartments-count="true">{query.isLoading ? APARTMENTS_COPY.loading : APARTMENTS_COPY.count(matches.length)}</p>}
+        {(query.isLoading || all.length > 0) && !needDeadEnd && <p className="text-sm font-medium text-foreground" data-apartments-count="true">{query.isLoading ? APARTMENTS_COPY.loading : APARTMENTS_COPY.count(matches.length)}</p>}
         {matches.length > 0 && !wide && <div className="inline-flex rounded-xl border border-border bg-card p-1" role="group" aria-label={APARTMENTS_COPY.view}>
           {(["list", "map"] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode} onClick={() => setView(mode)} className={`min-h-10 rounded-lg px-4 text-sm font-medium ${view === mode ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{mode === "list" ? APARTMENTS_COPY.list : APARTMENTS_COPY.map}</button>)}
         </div>}
@@ -395,9 +397,9 @@ export default function Apartments() {
 
       {!query.isLoading && !query.isError && matches.length === 0 && <div className="mt-6 rounded-2xl border border-border bg-card px-5 py-10 text-center" data-apartments-empty="true">
         <Building2 className="mx-auto h-10 w-10 text-gold" />
-        <h2 className="mt-3 font-serif text-2xl font-semibold text-foreground">{all.length === 0 ? APARTMENTS_COPY.emptyTitle : APARTMENTS_COPY.noMatchTitle}</h2>
-        <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{all.length === 0 ? APARTMENTS_COPY.emptySub : APARTMENTS_COPY.noMatchSub}</p>
-        <Button type="button" className="mt-5 min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={() => setAsking({ handle: null })}>{APARTMENTS_COPY.generalCta}</Button>
+        <h2 className="mt-3 font-serif text-2xl font-semibold text-foreground">{all.length === 0 ? APARTMENTS_COPY.emptyTitle : needDeadEnd ? APARTMENTS_COPY.needMatchTitle : APARTMENTS_COPY.noMatchTitle}</h2>
+        <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{all.length === 0 ? APARTMENTS_COPY.emptySub : needDeadEnd ? APARTMENTS_COPY.needMatchSub(NEED_KEYS.filter((key) => needs[key]).map((key) => APARTMENTS_COPY.needs[key])) : APARTMENTS_COPY.noMatchSub}</p>
+        <Button type="button" className="mt-5 min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" data-apartments-need-cta={needDeadEnd ? "true" : undefined} onClick={() => setAsking({ handle: null })}>{needDeadEnd ? APARTMENTS_COPY.needMatchCta : APARTMENTS_COPY.generalCta}</Button>
       </div>}
 
       {/* Wide screens: the map stays put on the left and the list scrolls on the right. Phones: one at a time, by the List / Map switch. */}

@@ -1,4 +1,10 @@
-import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/schema";
 import { APARTMENTS_CONSENT_TEXT } from "../shared/apartments";
@@ -607,6 +613,71 @@ describe("what a step becomes in live", () => {
     expect(afterSent('{"stage":"list_sent","nudges":2,"optedOutAt":"x"}', NOON)).toEqual({ stage: "list_sent", nudges: 2, lastOutAt: NOON, waitingOn: null, nextCheckAt: at(30 * MINUTE) });
     expect(afterSent("not json", NOON)).toMatchObject({ lastOutAt: NOON });
   });
+});
+
+describe("end to end: the real helper script against the real door, with stand-ins for the Mac's two programs", () => {
+  it("hello goes after its wait, their reply is read, and the list goes 1 to 2 minutes later; the stand-in is asked to send each text once", async () => {
+    const w = world({ send: "auto" });
+    const id = await w.lead();
+    const key = `ldr_mac_${"d".repeat(64)}`;
+    const clock = { now: NOON };
+    const deps = { keyHash: hashMacKey(key), mac: w.mac, desk: w.desk, seen: async () => undefined };
+    const server = createServer((req, res) => {
+      let text = "";
+      req.on("data", (chunk) => { text += chunk; });
+      req.on("end", () => { void handleMacCall(deps, (String(req.headers.authorization ?? "").match(/^Bearer (.+)$/) ?? [])[1] ?? null, text, clock.now).then((answer) => { res.statusCode = answer.status; res.setHeader("content-type", "application/json"); res.end(JSON.stringify(answer.json)); }); });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const dir = mkdtempSync(join(tmpdir(), "ldr-e2e-"));
+    try {
+      const log = join(dir, "programs.log");
+      const rowsFile = join(dir, "rows.json");
+      writeFileSync(rowsFile, "[]");
+      const stand = (name: string, body: string) => { const file = join(dir, name); writeFileSync(file, `#!/usr/bin/env node\nconst fs = require("node:fs");\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ program: ${JSON.stringify(name)}, args: process.argv.slice(2) }) + "\\n");\n${body}\n`); chmodSync(file, 0o755); return file; };
+      const env = { PATH: process.env.PATH ?? "", HOME: "/nonexistent-home-for-tests", LDR_SITE: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, LDR_ROBOT_KEY: key, LDR_ROBOT_OSASCRIPT: stand("osascript", ""), LDR_ROBOT_SQLITE: stand("sqlite3", `const q = process.argv[process.argv.length - 1];\nprocess.stdout.write(q.includes("MAX(ROWID)") ? '[{"newest":100}]' : fs.readFileSync(${JSON.stringify(rowsFile)}, "utf8"));`), LDR_ROBOT_HOME: dir };
+      const helper = () => new Promise<string>((resolve) => { execFile(process.execPath, [fileURLToPath(new URL("../scripts/apartments-robot-mac-helper.mjs", import.meta.url)), "--live", "--once"], { env, timeout: 20_000 }, (_error, stdout, stderr) => resolve(`${stdout}\n${stderr}`)); });
+      const sends = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { program: string; args: string[] }).filter((item) => item.program === "osascript").map((item) => item.args.slice(-2)) : []);
+
+      // Before the hello's wait is over the Mac is handed nothing.
+      const hello = w.out(id)[0];
+      clock.now = at(-SECOND, hello.notBefore!);
+      await helper();
+      expect(sends()).toEqual([]);
+      clock.now = hello.notBefore!;
+      expect(await helper()).toContain("Sent to Jamie Rivera at (210) 777-1234.");
+      expect(sends()).toEqual([[REAL, robotTexts.hello({ name: "Jamie Rivera" })]]);
+      expect(hello.status).toBe("sent");
+      expect(w.row(id).stage).toBe("hello_sent");
+
+      // They answer three minutes later; the helper reads it from the stand-in store and passes it on.
+      const yesAt = at(3 * MINUTE, hello.notBefore!);
+      clock.now = yesAt;
+      writeFileSync(rowsFile, JSON.stringify([{ row: 101, guid: "E2E-YES-0001", phone: REAL, body: "Yes please" }]));
+      expect(await helper()).toContain("Passed 1 new text to the site.");
+      writeFileSync(rowsFile, "[]");
+      const list = w.out(id)[1];
+      expect(list.status).toBe("approved");
+      const wait = list.notBefore!.getTime() - yesAt.getTime();
+      expect(wait).toBeGreaterThanOrEqual(60 * SECOND); expect(wait).toBeLessThanOrEqual(120 * SECOND);
+      clock.now = at(30 * SECOND, yesAt);
+      await helper();
+      expect(sends()).toHaveLength(1);
+      clock.now = list.notBefore!;
+      await helper();
+      expect(sends()).toHaveLength(2);
+      expect(sends()[1][0]).toBe(REAL);
+      expect(sends()[1][1]).toContain("https://lifestyledesignrealty.com/apartments?list=");
+      expect(w.row(id).stage).toBe("list_sent");
+      // Asking again sends nothing more.
+      clock.now = at(5 * MINUTE, list.notBefore!);
+      await helper();
+      expect(sends()).toHaveLength(2);
+      expect(w.messages.filter((line) => line.direction === "in")).toHaveLength(1);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
 
 describe("the site's side of live never sends by itself", () => {

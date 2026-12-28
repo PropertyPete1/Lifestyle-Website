@@ -505,7 +505,9 @@ describe("what the Mac reports in live", () => {
   });
 
   it("is read strictly: 'shown' belongs to practice, an id cannot be both sent and failed", () => {
-    expect(readMacLiveCall('{"do":"next"}')).toEqual({ do: "next" });
+    expect(readMacLiveCall('{"do":"next"}')).toEqual({ do: "next", live: false });
+    expect(readMacLiveCall('{"do":"next","live":true}')).toEqual({ do: "next", live: true });
+    expect(readMacLiveCall('{"do":"next","live":"yes"}')).toEqual({ do: "next", live: false });
     expect(readMacLiveCall('{"do":"report","sent":[3,3,4]}')).toEqual({ do: "report", sent: [3, 4], failed: [], received: [] });
     expect(readMacLiveCall('{"do":"report","shown":[3]}')).toEqual({ error: "shown_is_for_practice" });
     expect(readMacLiveCall('{"do":"report","sent":[3],"failed":[3]}')).toEqual({ error: "invalid_ids" });
@@ -521,7 +523,10 @@ describe("what the Mac reports in live", () => {
     const hello = w.out(id)[0];
     const key = `ldr_mac_${"a".repeat(64)}`;
     const deps = { keyHash: hashMacKey(key), mac: w.mac, desk: w.desk, seen: async () => undefined };
-    const first = await handleMacCall(deps, key, '{"do":"next"}', hello.notBefore!);
+    // The practice helper (it does not say "live") is handed nothing, not even a number to listen to.
+    expect(await handleMacCall(deps, key, '{"do":"next"}', hello.notBefore!)).toMatchObject({ status: 200, json: { ok: true, mode: "live", practice: false, texts: [], listen: [] } });
+    expect(hello.handedAt).toBeNull();
+    const first = await handleMacCall(deps, key, '{"do":"next","live":true}', hello.notBefore!);
     expect(first).toMatchObject({ status: 200, json: { ok: true, mode: "live", practice: false, texts: [{ id: hello.id, to: REAL }] } });
     expect(await handleMacCall(deps, key, '{"do":"report","shown":[1]}', hello.notBefore!)).toMatchObject({ status: 400 });
     expect(await handleMacCall(deps, "ldr_mac_" + "b".repeat(64), '{"do":"next"}', hello.notBefore!)).toMatchObject({ status: 401 });

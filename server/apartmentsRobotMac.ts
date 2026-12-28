@@ -177,7 +177,8 @@ export async function handleMacCall(deps: MacDoorDeps | null, token: string | nu
     if ("error" in live) return { status: 400, json: { ok: false, error: live.error } };
     await deps.seen(now);
     const both = { desk: deps.desk, mac: deps.mac };
-    if (live.do === "next") return { status: 200, json: { ok: true, ...(await handOutLive(both, now)) } };
+    // A helper that did not say it is the live one (the practice helper) is handed nothing: no text, no number.
+    if (live.do === "next") return { status: 200, json: { ok: true, ...(live.live ? await handOutLive(both, now) : { mode: "live", practice: false, texts: [], listen: [] }) } };
     return { status: 200, json: { ok: true, practice: false, ...(await takeReportLive(both, live, now, robotReceive)) } };
   }
   const call = readMacCall(body);

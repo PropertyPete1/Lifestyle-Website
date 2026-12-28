@@ -232,7 +232,8 @@ export function holdReason(input: { mode: RobotMode; send: SendMode; thread: Thr
 /* ── what the Mac says back in live ────────────────────────────────── */
 
 export type MacLiveCall =
-  | { do: "next" }
+  /** `live` is true only from the helper started with --live. Without it nothing is handed out, so a practice helper is never given a real number. */
+  | { do: "next"; live: boolean }
   /** `sent`: ids of texts the Messages app took. `failed`: ids it could not send. `received`: texts that came in. */
   | { do: "report"; sent: number[]; failed: number[]; received: MacReceived[] };
 
@@ -248,7 +249,7 @@ export function readMacLiveCall(text: string): MacLiveCall | { error: string } {
   try { json = JSON.parse(text); } catch { return { error: "invalid_json" }; }
   if (!json || typeof json !== "object" || Array.isArray(json)) return { error: "invalid_body" };
   const data = json as Record<string, unknown>;
-  if (data.do === "next") return { do: "next" };
+  if (data.do === "next") return { do: "next", live: data.live === true };
   if (data.do !== "report") return { error: "unknown_action" };
   if ("shown" in data) return { error: "shown_is_for_practice" };
   const sent = ids(data.sent);

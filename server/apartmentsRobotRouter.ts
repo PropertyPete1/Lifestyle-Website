@@ -6,7 +6,10 @@ import type { TrpcContext } from "./_core/context";
 import { publicProcedure, router } from "./_core/trpc";
 import { deskAct, robotHeart, robotReceive, startSandbox, type DeskResult } from "./apartmentsRobotDesk";
 import { currentRobotMode, robotDbStore, robotDeskRows } from "./apartmentsRobotLive";
+import { isRealRenter } from "../shared/apartmentsRobotSend";
 import { approveLine, dropLine, takeBackLine } from "./apartmentsRobotMac";
+import { approveLive, dropLive, takeBackLive } from "./apartmentsRobotSend";
+import { currentSendMode } from "./apartmentsRobotSendLive";
 import { macDbStore, macKeyStatus } from "./apartmentsRobotMacLive";
 import { getDb } from "./db";
 import { dealsPublicHeaders } from "./dealsService";
@@ -52,6 +55,8 @@ export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
         mode,
         /** Whether a key for Peter's Mac is on file and when the Mac last asked. Never the key. */
         mac: await macKeyStatus(),
+        /** Live only: how texts go (each waits for a tap, or on their own). Off in every other mode. */
+        send: mode === "live" ? await currentSendMode() : ("off" as const),
         rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES },
         needsYou: threads.reduce((sum, thread) => sum + thread.needsYou, 0),
         threads,
@@ -83,9 +88,16 @@ export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
      * all three for a real renter. Approving sends nothing: the helper on the Mac shows the text and reports "shown".
      */
     line: publicProcedure.input(z.object({ id: idInput, do: z.enum(["approve", "drop", "take_back"]) })).mutation(async ({ input, ctx }) => {
-      const { db } = await open(ctx);
+      const { db, store } = await open(ctx);
       const mac = macDbStore(db);
       const now = new Date();
+      // Live, a real renter's text: the tap starts its wait and the Mac sends it; every rule is checked again when the Mac asks.
+      const line = await mac.line(input.id);
+      const thread = line ? await mac.thread(line.threadId) : null;
+      if (thread && isRealRenter(thread) && (await currentRobotMode()) === "live") {
+        const both = { desk: store, mac };
+        return done(input.do === "approve" ? await approveLive(both, input.id, now) : input.do === "drop" ? await dropLive(both, input.id, now) : await takeBackLive(both, input.id, now));
+      }
       return done(input.do === "approve" ? await approveLine(mac, input.id, now) : input.do === "drop" ? await dropLine(mac, input.id, now) : await takeBackLine(mac, input.id, now));
     }),
 

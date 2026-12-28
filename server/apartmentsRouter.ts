@@ -53,8 +53,11 @@ import { apartmentsSubscriberRouter } from "./apartmentsSubscriberRouter";
 import { SUBSCRIBER_TEAM_PAY_SETTING, forSubscriberClient, subscriberConsentText, subscriberNotices, subscriberOwner } from "./apartmentsSubscriberOffice";
 import { apartmentsOfficeRouter, openSubscriberById, subscriberTeamPay } from "./apartmentsSubscriberOfficeRouter";
 import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLeads";
-import { ROBOT_MODES, ROBOT_SETTING, seesRobotDesk } from "../shared/apartmentsRobotDesk";
-import { currentRobotMode, openRobotThreadFor } from "./apartmentsRobotLive";
+import { ROBOT_LIVE_BUILT, ROBOT_MODES, ROBOT_SETTING, seesRobotDesk } from "../shared/apartmentsRobotDesk";
+import { ROBOT_SEND_SETTING, SEND_MODES } from "../shared/apartmentsRobotSend";
+import { switchRobot } from "./apartmentsRobotSend";
+import { currentSendMode } from "./apartmentsRobotSendLive";
+import { currentRobotMode, openRobotThreadFor, robotHeartFor } from "./apartmentsRobotLive";
 import { makeRobotRouter } from "./apartmentsRobotRouter";
 import { ROBOT_OPEN_HOURS_SETTING, TOUR_HOURS, WEEK_DAYS, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { macKeyStatus, makeMacKey, removeMacKey, wipeRealPractice } from "./apartmentsRobotMacLive";
@@ -362,6 +365,8 @@ export const apartmentsRouter = router({
     const next = toggleLoved(list.loved, list.picks, input.handle, input.loved);
     if (!next.changed) return { loved: next.loved };
     await db.update(apartmentClientLists).set({ loved: JSON.stringify(next.loved), lastLovedAt: new Date() }).where(eq(apartmentClientLists.id, list.id));
+    // A list the texting robot sent (live only; nothing happens otherwise): the heart tells the robot which community they want to see.
+    if (input.loved && list.subscriberId === null) await robotHeartFor(list.token, input.handle);
     // The locator's Follow Up Boss contact gets a line when the client loves one (never when they take it back).
     if (input.loved && list.fubPersonId) {
       const [community] = await db.select({ name: apartmentCommunities.name, city: apartmentCommunities.city }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
@@ -1052,7 +1057,15 @@ export const apartmentsRouter = router({
       return { reveal: await revealMode(), teamLeads: leads.map((lead) => ({ id: lead.id, name: lead.name, email: lead.email, phoneE164: lead.phoneE164, fubUserId: lead.fubUserId, active: lead.active })) };
     }),
     /** The texting robot: off, or practice (it writes what it would say and nothing leaves the site). There is no live setting here. */
-    robot: adminProcedure.query(async () => ({ mode: await currentRobotMode(), modes: ROBOT_MODES })),
+    robot: adminProcedure.query(async () => ({ mode: await currentRobotMode(), modes: ROBOT_MODES, liveBuilt: ROBOT_LIVE_BUILT, send: await currentSendMode(), sendModes: SEND_MODES })),
+    /** How texts go once the robot is live: nothing goes, each waits for Peter's tap, or on their own. Changes nothing while the robot is off or practising. */
+    setRobotSend: adminProcedure.input(z.object({ send: z.enum(SEND_MODES) })).mutation(async ({ input }) => { await setSiteSetting(ROBOT_SEND_SETTING, input.send); return { send: await currentSendMode() }; }),
+    /** Live: refused until it is all built, then only with the word typed in. Turning it on clears the practice lines written to real renters first. Sends nothing. */
+    setRobotLive: adminProcedure.input(z.object({ word: z.string().max(20) })).mutation(async ({ input }) => {
+      const result = await switchRobot({ built: ROBOT_LIVE_BUILT, set: (mode) => setSiteSetting(ROBOT_SETTING, mode), wipePractice: async (now) => (await wipeRealPractice(now)).conversations }, { mode: "live", word: input.word }, new Date());
+      if (!result.ok) throw new TRPCError({ code: "BAD_REQUEST", message: result.problem });
+      return { mode: await currentRobotMode(), wiped: result.wiped };
+    }),
     setRobot: adminProcedure.input(z.object({ mode: z.enum(ROBOT_MODES) })).mutation(async ({ input }) => {
       await setSiteSetting(ROBOT_SETTING, input.mode);
       return { mode: await currentRobotMode() };

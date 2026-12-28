@@ -1,6 +1,7 @@
 import express, { type Express } from "express";
 import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { apartmentRobotMessages, apartmentRobotThreads } from "../drizzle/schema";
+import { isSandboxPhone } from "../shared/apartmentsRobotDesk";
 import { MAC_KEY_SETTING, MAC_SEEN_SETTING, wipedThread } from "../shared/apartmentsRobotMac";
 import { MAC_DOOR_MAX_BYTES, MAC_DOOR_PATH, macDoorHandler, newMacKey, type MacDoorDeps, type MacStore } from "./apartmentsRobotMac";
 import { currentRobotMode, robotDbStore } from "./apartmentsRobotLive";
@@ -29,11 +30,14 @@ export function macDbStore(db: Db): MacStore {
         .where(and(eq(apartmentRobotMessages.threadId, threadId), eq(apartmentRobotMessages.direction, "in"), isNull(apartmentRobotMessages.macRef))).orderBy(desc(apartmentRobotMessages.id)).limit(1);
       if (newest) await db.update(apartmentRobotMessages).set({ macRef: ref }).where(eq(apartmentRobotMessages.id, newest.id));
     },
+    listenTo: async (limit) => (await db.select({ phone: apartmentRobotThreads.phoneE164 }).from(apartmentRobotThreads).where(eq(apartmentRobotThreads.sandbox, false)).orderBy(desc(apartmentRobotThreads.updatedAt)).limit(limit)).map((row) => row.phone).filter((phone) => !isSandboxPhone(phone)),
     wipeReal: async (now) => {
       // Real renters only, and never one who said stop: that conversation is left exactly as it is.
       const rows = await db.select({ id: apartmentRobotThreads.id }).from(apartmentRobotThreads)
         .where(and(eq(apartmentRobotThreads.sandbox, false), isNull(apartmentRobotThreads.optedOutAt), ne(apartmentRobotThreads.stage, "stopped"))).limit(5000);
-      const ids = rows.map((row) => row.id);
+      // A conversation in which a text really went is real history: it is never wiped, however often practice or live is switched.
+      const real = new Set(rows.length ? (await db.selectDistinct({ threadId: apartmentRobotMessages.threadId }).from(apartmentRobotMessages).where(eq(apartmentRobotMessages.status, "sent"))).map((row) => row.threadId) : []);
+      const ids = rows.map((row) => row.id).filter((id) => !real.has(id));
       for (let i = 0; i < ids.length; i += 500) {
         const batch = ids.slice(i, i + 500);
         // What the robot wrote and its notes go; a text that really came from a renter is never deleted.

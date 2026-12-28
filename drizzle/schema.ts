@@ -1275,6 +1275,12 @@ export const apartmentRobotMessages = mysqlTable(
     handedAt: timestamp("handed_at"),
     /** On a text the Mac reported as received: the Mac's own id for it, so the same text is never read twice. */
     macRef: varchar("mac_ref", { length: 80 }),
+    /** Live only: the earliest moment this text may be handed to the Mac (the robot's random wait, so it answers the way a person does). */
+    notBefore: timestamp("not_before"),
+    /** Live only: the random wait picked for this text, in milliseconds. Kept so the next text never gets the same wait. */
+    waitMs: int("wait_ms"),
+    /** Live only: what changes on the conversation once the Mac reports this text really went (JSON). Until then the conversation has not moved. */
+    onSent: text("on_sent"),
   },
   (t) => [index("idx_apartment_robot_messages_thread").on(t.threadId, t.createdAt), index("idx_apartment_robot_messages_status").on(t.status, t.createdAt), uniqueIndex("idx_apartment_robot_messages_mac_ref").on(t.macRef)]
 );

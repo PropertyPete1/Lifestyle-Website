@@ -373,7 +373,7 @@ describe("the helper script for the Mac (practice)", () => {
     const first = await helper(site, made.key);
     expect(first.code).toBe(0);
     expect(first.text).toContain("PRACTICE, NOT SENT  ->  Pat Example at (210) 555-0100 (a made-up number)");
-    expect(first.text).toContain("this is Peter's assistant at Lifestyle Design Realty");
+    expect(first.text).toContain("it's Peter with Lifestyle Design Realty");
     expect(first.text).toContain("Showed 1 practice text. Nothing was sent.");
     expect(first.text).not.toContain(made.key);
     expect(hello.status).toBe("rehearsed");
@@ -435,12 +435,14 @@ describe("nothing can send", () => {
     expect(code("./apartmentsRobotMacLive.ts")).not.toMatch(/status:\s*"approved"\s*[,}]\s*\)?\s*\.where|set\(\{[^}]*status:\s*"approved"/);
   });
 
-  it("the helper script holds no way to open or read Messages, and talks only to the site's one door", () => {
+  it("the helper script's practice run (no --live flag) runs no program and reports nothing as sent; its live side is held in apartmentsRobotHelper.test.ts", () => {
     const source = code("../scripts/apartments-robot-mac-helper.mjs");
-    expect(source).not.toMatch(/child_process|osascript|execFile|exec\(|spawn|chat\.db|sqlite|imessage|tell application|sms:|open -a/i);
+    const practice = source.slice(0, source.indexOf("const LOCAL_TEST")).replace('import { execFile } from "node:child_process";', "");
+    expect(practice.length).toBeGreaterThan(1000);
+    expect(practice).not.toMatch(/execFile|osascript|exec\(|spawn|chat\.db|sqlite|imessage|tell application|sms:|open -a/i);
+    expect(practice).not.toMatch(/sent:\s|"sent"/);
     expect(source.match(/fetch\(/g)).toHaveLength(1);
     expect(source).toContain("fetch(DOOR,");
-    expect(source).not.toMatch(/sent:\s|"sent"/);
     expect(source).not.toMatch(/console\.(log|error)\([^)]*KEY\b/);
   });
 });

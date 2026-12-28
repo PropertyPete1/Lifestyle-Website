@@ -1,11 +1,21 @@
 #!/usr/bin/env node
 /**
- * The texting robot's helper for Peter's Mac. PRACTICE VERSION (Dec 24, 2026).
+ * The texting robot's helper for Peter's Mac (practice: Dec 24, 2026; the real-send step: Dec 28, 2026).
  *
- * THIS SCRIPT CANNOT SEND A TEXT. It does not open Messages, does not read Messages, and runs no other program.
- * It asks the site for the practice texts Peter approved on the Robot tab (made-up practice renters only),
- * prints each one so he can see what WOULD go out, and tells the site "shown". That is all. Real sending is
- * not written yet and waits for Peter's own go.
+ * TWO WAYS TO RUN IT.
+ *
+ * 1. Practice (no flag). IT CANNOT SEND A TEXT this way. It asks the site for the practice texts Peter approved
+ *    on the Robot tab (made-up practice renters only), prints each one, and tells the site "shown".
+ *
+ * 2. Live (the --live flag). Only does anything when the SITE also says the robot is live, which only Peter can
+ *    turn on. It asks the site every 15 seconds for approved texts whose wait is over and hands each one to the
+ *    Messages app on this Mac, which sends it from his iPhone number (the iPhone needs "Text Message Forwarding"
+ *    on for this Mac). It also reads NEW texts that came in from numbers the site names (renters with an open
+ *    robot conversation) and passes them to the site so the robot can answer. It reads nothing else: no other
+ *    conversation, no contacts, no files.
+ *    It runs two programs that ship with every Mac and nothing else: /usr/bin/osascript (to hand a text to
+ *    Messages) and /usr/bin/sqlite3 (to read new texts, read-only). Reading texts needs "Full Disk Access" for
+ *    Terminal (System Settings, Privacy & Security). The first real text needs Peter's own go.
  *
  * Needs: Node 18 or newer. No packages to install.
  *
@@ -15,14 +25,17 @@
  *   3. Then:                     chmod 600 ~/.ldr-robot-key
  *
  * Use:
- *   node apartments-robot-mac-helper.mjs                 ask once, show what is waiting
- *   node apartments-robot-mac-helper.mjs --watch         keep asking once a minute (Ctrl-C to stop)
+ *   node apartments-robot-mac-helper.mjs                 ask once, show what is waiting (practice)
+ *   node apartments-robot-mac-helper.mjs --watch         keep asking once a minute (practice; Ctrl-C to stop)
  *   node apartments-robot-mac-helper.mjs reply +12105550100 "yes"
  *                                                        pretend a practice renter texted back (555-01xx numbers only)
+ *   node apartments-robot-mac-helper.mjs --live          LIVE: keep asking every 15 seconds and send (Ctrl-C to stop)
+ *   node apartments-robot-mac-helper.mjs --live --once   LIVE: one round, then stop
  *
  * The site's address can be changed with LDR_SITE (for testing). The key can also come from LDR_ROBOT_KEY.
  */
-import { readFileSync, statSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -72,6 +85,8 @@ async function round() {
   const answer = await call({ do: "next" });
   if (!answer.ok) { console.error(answer.error); return false; }
   if (answer.mode === "off") { console.log(`${clock()}  The robot is off on the site. Nothing to do.`); return true; }
+  // Without --live this helper only ever shows practice texts. A live answer is not touched.
+  if (answer.mode === "live" || answer.practice !== true) { console.log(`${clock()}  The robot is live on the site. This is the practice helper: nothing was shown or sent. Start it with --live to send.`); return true; }
   const texts = Array.isArray(answer.texts) ? answer.texts : [];
   if (!texts.length) { console.log(`${clock()}  Nothing is waiting.`); return true; }
   const shown = [];
@@ -100,10 +115,150 @@ async function pretendReply(phone, words) {
   console.log(report.received === 1 ? "Done. Look at the Robot tab to see the robot's answer. Nothing was sent." : "The site did not take that. Is that practice renter still on the Robot tab, and is practice on?");
 }
 
+/* ── LIVE: hand texts to Messages, read new texts from the named numbers ── */
+
+const LOCAL_TEST = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(SITE);
+// The two programs, by their full paths. Stand-ins can be named only when the "site" is a test on this same computer.
+const OSASCRIPT = (LOCAL_TEST && process.env.LDR_ROBOT_OSASCRIPT) || "/usr/bin/osascript";
+const SQLITE3 = (LOCAL_TEST && process.env.LDR_ROBOT_SQLITE) || "/usr/bin/sqlite3";
+const HOME = (LOCAL_TEST && process.env.LDR_ROBOT_HOME) || homedir();
+const CHAT_DB = join(HOME, "Library", "Messages", "chat.db");
+const STATE_FILE = join(HOME, ".ldr-robot-state.json");
+const US_NUMBER = /^\+1\d{10}$/;
+const LIVE_EVERY_MS = 15_000;
+
+/** Runs one of the two programs with its arguments as a list. Never through a shell, so nothing in a text can be run as a command. */
+const run = (program, args) => new Promise((resolve) => {
+  execFile(program, args, { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => resolve({ ok: !error, out: String(stdout ?? "") }));
+});
+
+/**
+ * What this Mac remembers between rounds: which texts it has handed to Messages (so the same text is never sent
+ * twice, even if the site hands it out again) and the last incoming text it has read.
+ */
+function readState() {
+  try {
+    const data = JSON.parse(readFileSync(STATE_FILE, "utf8"));
+    const sent = data && typeof data.sent === "object" && data.sent ? data.sent : {};
+    return { sent, lastRow: Number.isInteger(data.lastRow) ? data.lastRow : null };
+  } catch { return { sent: {}, lastRow: null }; }
+}
+function writeState(state) {
+  const ids = Object.keys(state.sent).map(Number).sort((a, b) => a - b);
+  for (const id of ids.slice(0, Math.max(0, ids.length - 2000))) delete state.sent[id];
+  const temp = `${STATE_FILE}.tmp`;
+  writeFileSync(temp, JSON.stringify(state), { mode: 0o600 });
+  renameSync(temp, STATE_FILE);
+}
+
+// The text and the number are handed to the script as arguments, never pasted into it.
+const SEND_SCRIPT = [
+  "on run {targetPhone, messageText}",
+  'tell application "Messages"',
+  "set smsService to 1st account whose service type = SMS",
+  "send messageText to participant targetPhone of smsService",
+  "end tell",
+  "end run",
+];
+async function handToMessages(to, body) {
+  const args = [];
+  for (const line of SEND_SCRIPT) args.push("-e", line);
+  return (await run(OSASCRIPT, [...args, to, body])).ok;
+}
+
+/** New texts from the named numbers only. The numbers are checked to be plain US numbers before they go near the question. */
+async function readNewTexts(listen, state) {
+  const numbers = listen.filter((number) => US_NUMBER.test(number) && !PRACTICE_NUMBER.test(number)).slice(0, 500);
+  if (state.lastRow === null) {
+    // First live round: start from the newest text there is, so nothing from before is ever read.
+    const newest = await run(SQLITE3, ["-readonly", "-json", CHAT_DB, "SELECT COALESCE(MAX(ROWID), 0) AS newest FROM message;"]);
+    let row = null;
+    try { row = JSON.parse(newest.out || "[]")[0]; } catch { /* unreadable */ }
+    if (!newest.ok || !row || !Number.isInteger(row.newest)) return { ok: false, texts: [] };
+    state.lastRow = row.newest;
+    writeState(state);
+    return { ok: true, texts: [] };
+  }
+  if (!numbers.length) return { ok: true, texts: [] };
+  const question = `SELECT m.ROWID AS row, m.guid AS guid, h.id AS phone, m.text AS body FROM message m JOIN handle h ON h.ROWID = m.handle_id WHERE m.is_from_me = 0 AND m.ROWID > ${Number(state.lastRow)} AND h.id IN (${numbers.map((number) => `'${number}'`).join(",")}) ORDER BY m.ROWID LIMIT 50;`;
+  const answer = await run(SQLITE3, ["-readonly", "-json", CHAT_DB, question]);
+  if (!answer.ok) return { ok: false, texts: [] };
+  let rows = [];
+  try { rows = JSON.parse(answer.out || "[]"); } catch { return { ok: false, texts: [] }; }
+  const texts = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !Number.isInteger(row.row) || !numbers.includes(row.phone)) continue;
+    const body = typeof row.body === "string" ? row.body.trim().slice(0, 1000) : "";
+    const ref = `imsg-${String(row.guid || row.row).replace(/[^A-Za-z0-9_\-:.]/g, "")}`.slice(0, 80);
+    texts.push({ row: row.row, phoneE164: row.phone, body, ref });
+  }
+  return { ok: true, texts };
+}
+
+/**
+ * One live round. New texts are read BEFORE anything is sent, and nothing is sent when they cannot be read: a
+ * renter's STOP has to be seen first. A text for someone who has just written is held back (the site throws it
+ * away and the robot answers what they said instead). Returns false when the site could not be reached.
+ */
+async function liveRound() {
+  const answer = await call({ do: "next", live: true });
+  if (!answer.ok) { console.error(`${clock()}  ${answer.error}`); return false; }
+  if (answer.mode !== "live" || answer.practice !== false) { console.log(`${clock()}  The robot is not live on the site. Nothing was sent.`); return true; }
+  const state = readState();
+  const texts = Array.isArray(answer.texts) ? answer.texts : [];
+  const incoming = await readNewTexts(Array.isArray(answer.listen) ? answer.listen.map(String) : [], state);
+  if (!incoming.ok) {
+    console.log(`${clock()}  New texts could not be read, so NOTHING was sent (a STOP has to be seen first). Give Terminal "Full Disk Access" in System Settings, Privacy & Security.`);
+    return true;
+  }
+  const wrote = new Set(incoming.texts.map((text) => text.phoneE164));
+  const sent = [];
+  const failed = [];
+  const held = [];
+  for (const text of texts) {
+    const body = typeof text.body === "string" ? text.body : "";
+    if (!Number.isInteger(text.id) || !US_NUMBER.test(String(text.to)) || PRACTICE_NUMBER.test(String(text.to)) || !body.trim() || body.length > 1000) { if (Number.isInteger(text.id)) failed.push(text.id); continue; }
+    const before = state.sent[text.id];
+    // Already handed to Messages on an earlier round: never a second time. Tell the site again that it went.
+    if (before === "sent") { sent.push(text.id); continue; }
+    // Started and never finished (the Mac slept or the helper stopped mid-send): nobody knows if it went, so it is not sent again. Peter decides.
+    if (before === "sending") { failed.push(text.id); console.log(`${clock()}  A text to ${phoneLabel(text.to)} may or may not have gone earlier. It was NOT sent again. Check Messages.`); continue; }
+    // They have just written: this text is out of date. It is not sent.
+    if (wrote.has(String(text.to))) { held.push(text.id); console.log(`${clock()}  ${text.name} just texted, so a text to them was held back.`); continue; }
+    state.sent[text.id] = "sending";
+    writeState(state);
+    if (await handToMessages(String(text.to), body)) {
+      state.sent[text.id] = "sent";
+      writeState(state);
+      sent.push(text.id);
+      console.log(`${clock()}  Sent to ${text.name} at ${phoneLabel(text.to)}.`);
+    } else {
+      delete state.sent[text.id];
+      writeState(state);
+      failed.push(text.id);
+      console.log(`${clock()}  Messages did not take a text to ${phoneLabel(text.to)}. It was not sent.`);
+    }
+  }
+  const readable = incoming.texts.filter((text) => text.body);
+  if (incoming.texts.length > readable.length) console.log(`${clock()}  A text came in that this helper could not read (a photo or a tapback). Look at your phone.`);
+  if (!sent.length && !failed.length && !held.length && !incoming.texts.length) return true;
+  const report = await call({ do: "report", sent, failed, held, received: readable.map(({ phoneE164, body, ref }) => ({ phoneE164, body, ref })) });
+  if (!report.ok) { console.error(`${clock()}  ${report.error}`); return false; }
+  // Only once the site has them: move past the texts that were read, so none is lost if the site was down.
+  if (incoming.texts.length) { state.lastRow = Math.max(state.lastRow ?? 0, ...incoming.texts.map((text) => text.row)); writeState(state); }
+  if (readable.length) console.log(`${clock()}  Passed ${readable.length} new text${readable.length === 1 ? "" : "s"} to the site.`);
+  return true;
+}
+
 const [command, ...rest] = process.argv.slice(2);
 if (command === "reply") await pretendReply(rest[0], rest.slice(1).join(" "));
-else if (command === "--watch") {
+else if (command === "--live") {
+  if (rest.length > 1 || (rest.length === 1 && rest[0] !== "--once")) fail("Use:  --live   or   --live --once");
+  if (rest[0] === "--once") process.exit((await liveRound()) ? 0 : 1);
+  console.log("LIVE helper running. It sends the texts the site hands out, from this Mac's Messages app. Ctrl-C to stop.");
+  for (;;) { await liveRound(); await new Promise((resolve) => setTimeout(resolve, LIVE_EVERY_MS)); }
+} else if (command === "--watch") {
   console.log("Practice helper running. It shows approved practice texts and sends nothing. Ctrl-C to stop.");
   for (;;) { await round(); await new Promise((resolve) => setTimeout(resolve, 60_000)); }
 } else if (command === undefined) process.exit((await round()) ? 0 : 1);
-else fail('Use:  node apartments-robot-mac-helper.mjs   |   --watch   |   reply +12105550100 "yes"');
+else fail('Use:  node apartments-robot-mac-helper.mjs   |   --watch   |   reply +12105550100 "yes"   |   --live');

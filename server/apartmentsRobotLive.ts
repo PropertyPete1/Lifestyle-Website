@@ -1,10 +1,12 @@
 import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
-import { apartmentCommunities, apartmentInquiries, apartmentPhotos, apartmentRobotMessages, apartmentRobotThreads, type ApartmentRobotThread } from "../drizzle/schema";
+import { apartmentCommunities, apartmentInquiries, apartmentPhotos, apartmentRobotMessages, apartmentRobotThreads, dealTeamAllowlist, type ApartmentRobotThread } from "../drizzle/schema";
 import { escortOnly } from "../shared/apartmentsRobot";
 import { ROBOT_SETTING, robotListFor, robotMode, robotTakesLead, type DeskCommunity, type RobotMode } from "../shared/apartmentsRobotDesk";
+import { isRealRenter } from "../shared/apartmentsRobotSend";
 import { ROBOT_OPEN_HOURS_SETTING, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { marketForCity } from "./apartmentsService";
-import { openRobotThread, runRobotRound, type RobotStore } from "./apartmentsRobotDesk";
+import { liveExtras } from "./apartmentsRobotSendLive";
+import { openRobotThread, robotHeart, runRobotRound, type RobotStore } from "./apartmentsRobotDesk";
 import { getDb, getSiteSettings } from "./db";
 
 /**
@@ -45,12 +47,16 @@ export function robotDbStore(db: Db): RobotStore {
     due: (now, limit) => db.select().from(apartmentRobotThreads).where(and(eq(apartmentRobotThreads.paused, false), lte(apartmentRobotThreads.nextCheckAt, now))).orderBy(asc(apartmentRobotThreads.nextCheckAt)).limit(limit),
     lead: async (row) => {
       if (row.inquiryId === null) return null;
-      const [inquiry] = await db.select({ consentText: apartmentInquiries.consentText, subscriberId: apartmentInquiries.subscriberId }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
+      const [inquiry] = await db.select({ consentText: apartmentInquiries.consentText, subscriberId: apartmentInquiries.subscriberId, locatorTeamId: apartmentInquiries.locatorTeamId }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
+      if (!inquiry) return null;
+      // Whose lead it is, read fresh: the robot keeps only a lead with no locator, or Peter's own.
+      const [locator] = inquiry.locatorTeamId ? await db.select({ email: dealTeamAllowlist.email }).from(dealTeamAllowlist).where(eq(dealTeamAllowlist.id, inquiry.locatorTeamId)).limit(1) : [];
+      const robots = robotTakesLead({ subscriberId: inquiry.subscriberId, hasLocator: Boolean(inquiry.locatorTeamId), locatorEmail: locator?.email ?? null });
       // Every row in apartment_inquiries was typed in by the renter on one of our forms; nothing else writes that table.
-      return inquiry ? { consentText: inquiry.consentText, source: "form", subscriberId: inquiry.subscriberId } : null;
+      return { consentText: inquiry.consentText, source: "form", subscriberId: inquiry.subscriberId, robots };
     },
     lines: (threadId) => db.select().from(apartmentRobotMessages).where(eq(apartmentRobotMessages.threadId, threadId)).orderBy(asc(apartmentRobotMessages.createdAt), asc(apartmentRobotMessages.id)).limit(500),
-    addLines: async (threadId, lines, now) => { if (lines.length) await db.insert(apartmentRobotMessages).values(lines.map((line) => ({ ...line, threadId, createdAt: now, settledAt: line.status === "practice" || line.status === "received" ? now : null }))); },
+    addLines: async (threadId, lines, now) => { if (lines.length) await db.insert(apartmentRobotMessages).values(lines.map((line) => ({ ...line, threadId, createdAt: now, settledAt: line.settledAt ?? (line.status === "practice" || line.status === "received" ? now : null) }))); },
     closeNotes: async (threadId, which, now) => {
       const one = "id" in which ? eq(apartmentRobotMessages.id, which.id) : eq(apartmentRobotMessages.kind, which.kind);
       await db.update(apartmentRobotMessages).set({ status: "done", settledAt: now }).where(and(eq(apartmentRobotMessages.threadId, threadId), eq(apartmentRobotMessages.direction, "note"), eq(apartmentRobotMessages.status, "open"), one));
@@ -73,6 +79,7 @@ export function robotDbStore(db: Db): RobotStore {
       await db.update(apartmentRobotMessages).set({ createdAt: back(apartmentRobotMessages.createdAt) }).where(eq(apartmentRobotMessages.threadId, threadId));
     },
     openTimes: async (now) => { const [row] = await getSiteSettings([ROBOT_OPEN_HOURS_SETTING]); return openTimesFrom(readOpenWeek(row?.value), now); },
+    live: liveExtras(db),
     removeThread: async (threadId) => {
       const [row] = await db.select({ id: apartmentRobotThreads.id }).from(apartmentRobotThreads).where(and(eq(apartmentRobotThreads.id, threadId), eq(apartmentRobotThreads.sandbox, true))).limit(1);
       if (!row) return;
@@ -103,6 +110,21 @@ export async function openRobotThreadFor(lead: { inquiryId: number; subscriberId
     if (!db) return;
     await openRobotThread(robotDbStore(db), lead, new Date());
   } catch { /* a lead is never lost over the robot: it is already saved and on its way to Follow Up Boss */ }
+}
+
+/**
+ * A heart tapped on a list the robot sent: that is the community they want to see. Never throws, and does
+ * nothing unless the robot is live and the list is one it made for a real renter.
+ */
+export async function robotHeartFor(listToken: string, handle: string): Promise<void> {
+  try {
+    if ((await currentRobotMode()) !== "live") return;
+    const db = await getDb();
+    if (!db) return;
+    const [row] = await db.select().from(apartmentRobotThreads).where(eq(apartmentRobotThreads.listToken, listToken)).limit(1);
+    if (!row || !isRealRenter(row)) return;
+    await robotHeart(robotDbStore(db), row.id, handle, new Date());
+  } catch { /* the heart itself is already saved on the list */ }
 }
 
 let running = false;

@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { trpc } from "@/lib/trpc";
 import { OFFICE_NAME } from "@shared/apartmentsOffice";
+import { ROBOT_LIVE_WORD, SEND_MODE_LABELS } from "@shared/apartmentsRobotSend";
 
 /**
  * Peter's own screen for the subscription's payment keys (Dec 24, 2026): /apartments/admin. Site admins only;
@@ -36,6 +37,16 @@ export default function ApartmentsAdmin() {
   const setRobot = trpc.apartments.admin.setRobot.useMutation({
     onSuccess: (result) => { toast.success(result.mode === "practice" ? "Practice is on. The robot writes what it would say; nothing is sent." : "The robot is off."); void utils.apartments.admin.robot.invalidate(); },
     onError: () => toast.error("That did not save. Try again."),
+  });
+  // Live (real sending). The server refuses it until it is all built, and then only with the word typed in.
+  const [liveWord, setLiveWord] = useState("");
+  const setRobotSend = trpc.apartments.admin.setRobotSend.useMutation({
+    onSuccess: (result) => { toast.success(`How texts go: ${SEND_MODE_LABELS[result.send]}.`); void utils.apartments.admin.robot.invalidate(); },
+    onError: () => toast.error("That did not save. Try again."),
+  });
+  const setRobotLive = trpc.apartments.admin.setRobotLive.useMutation({
+    onSuccess: () => { setLiveWord(""); toast.success("The robot is live."); void utils.apartments.admin.robot.invalidate(); },
+    onError: (error) => toast.error(error.message || "That did not save. Try again."),
   });
   const hours = trpc.apartments.admin.robotHours.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
   const [week, setWeek] = useState<OpenWeek | null>(null);
@@ -146,14 +157,31 @@ export default function ApartmentsAdmin() {
 
     <section className="mt-12 border-t border-border pt-8" data-robot-setting={robot.data ? robot.data.mode : "loading"}>
       <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">Texting robot</h2>
-      <p className="mt-2 text-base text-muted-foreground">The robot cannot send a text yet: no phone is connected and there is no setting here that sends. Practice lets it write what it would text each new renter from your forms, so you can read it on the Robot tab of the agent office and try it on made-up renters. The first real text waits for your own go.</p>
-      <p className="mt-4 text-lg font-semibold text-foreground">{robot.data ? (robot.data.mode === "practice" ? "Practice: it writes, nothing is sent." : "Off: it reads nothing and writes nothing.") : "Loading…"}</p>
-      {robot.data && <Button type="button" variant="outline" disabled={setRobot.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => setRobot.mutate({ mode: robot.data.mode === "practice" ? "off" : "practice" })} data-robot-setting-toggle="true">{setRobot.isPending ? "Saving…" : robot.data.mode === "practice" ? "Turn it off" : "Turn practice on"}</Button>}
+      <p className="mt-2 text-base text-muted-foreground">{robot.data?.liveBuilt
+        ? "The robot is off until you turn it on. Practice lets it write what it would text each new renter from your forms, so you can read it on the Robot tab of the agent office and try it on made-up renters; nothing is sent. Real texting is the box further down: it stays off until you type the word yourself, and this site never sends a text by itself. Only the helper on your own Mac can, through your Messages app."
+        : "The robot cannot send a text yet: no phone is connected and there is no setting here that sends. Practice lets it write what it would text each new renter from your forms, so you can read it on the Robot tab of the agent office and try it on made-up renters. The first real text waits for your own go."}</p>
+      <p className="mt-4 text-lg font-semibold text-foreground">{robot.data ? (robot.data.mode === "live" ? `Live: ${SEND_MODE_LABELS[robot.data.send]}.` : robot.data.mode === "practice" ? "Practice: it writes, nothing is sent." : "Off: it reads nothing and writes nothing.") : "Loading…"}</p>
+      {robot.data && <Button type="button" variant="outline" disabled={setRobot.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => setRobot.mutate({ mode: robot.data.mode === "off" ? "practice" : "off" })} data-robot-setting-toggle="true">{setRobot.isPending ? "Saving…" : robot.data.mode === "off" ? "Turn practice on" : "Turn it off"}</Button>}
+      {robot.data && !robot.data.liveBuilt && <p className="mt-4 rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground" data-robot-live="not-built">Real texting from your phone is still being built. It cannot be turned on from here yet, and it will stay off until it is finished and you say go.</p>}
+      {robot.data && robot.data.liveBuilt && <div className="mt-6 rounded-xl border border-gold/70 bg-secondary px-4 py-4" data-robot-live={robot.data.mode === "live" ? "on" : "off"}>
+        <h3 className="text-lg font-semibold text-foreground">Real texting from your phone</h3>
+        <p className="mt-1 text-sm text-muted-foreground">Live means the helper on your Mac sends the robot's texts through your Messages app, from your number, to renters who filled in your own forms and agreed to texts. Pick how texts go first. Both ways are off until you pick one.</p>
+        <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="How texts go">
+          {robot.data.sendModes.map((mode) => <Button key={mode} type="button" variant={robot.data.send === mode ? "default" : "outline"} disabled={setRobotSend.isPending} className="min-h-12 px-4 text-base" onClick={() => setRobotSend.mutate({ send: mode })} data-robot-send-mode={mode} aria-pressed={robot.data.send === mode}>{SEND_MODE_LABELS[mode]}</Button>)}
+        </div>
+        <p className="mt-2 text-xs text-muted-foreground">"I approve each text": every text waits on the Robot tab for your tap. "Send on its own": texts go 1 to 2 minutes after a renter who is texting and 5 to 10 minutes otherwise; anything the robot is not sure of still comes to you.</p>
+        {robot.data.mode !== "live" && <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); setRobotLive.mutate({ word: liveWord }); }}>
+          <div className="min-w-0 flex-1"><Label htmlFor="robot-live-word">To turn live on, type {ROBOT_LIVE_WORD} here</Label>
+            <Input id="robot-live-word" value={liveWord} onChange={(event) => setLiveWord(event.target.value)} maxLength={20} autoComplete="off" className="mt-1 min-h-12 text-base" /></div>
+          <Button type="submit" disabled={setRobotLive.isPending || !liveWord.trim()} className="min-h-12 shrink-0 px-6 text-base" data-robot-live-on="true">{setRobotLive.isPending ? "Turning on…" : "Turn live on"}</Button>
+        </form>}
+        {robot.data.mode !== "live" && <p className="mt-2 text-xs text-muted-foreground">Turning live on clears what the robot wrote to real renters while practising, so every conversation starts fresh.</p>}
+      </div>}
       <p className="mt-3 text-xs text-muted-foreground">It takes only renters who filled in one of your own forms with no other agent's link. Another agent's leads and outside agents' leads are never its.</p>
 
       <div className="mt-8" data-robot-mac-setting={mac.data ? (mac.data.connected ? "connected" : "none") : "loading"}>
         <h3 className="font-serif text-xl font-semibold text-foreground">Your Mac (practice)</h3>
-        <p className="mt-2 text-base text-muted-foreground">A small helper on your Mac can ask this site for the practice texts you approved on the Robot tab and show them to you. It sends nothing and does not open Messages. It is only ever given made-up practice renters; a real renter's number never leaves this site.</p>
+        <p className="mt-2 text-base text-muted-foreground">A small helper on your Mac asks this site what is waiting. Run plainly, it is the practice helper: it shows the practice texts you approved on the Robot tab, sends nothing, does not open Messages, and is only ever given made-up practice renters.{robot.data?.liveBuilt ? " Run with --live, and only while the robot is live here, it hands approved texts to your Messages app and reads replies from renters who have a robot conversation. It reads nothing else on your Mac." : " A real renter's number never leaves this site."}</p>
         <p className="mt-3 text-lg font-semibold text-foreground">{mac.data ? (mac.data.connected ? (mac.data.seenAt ? `A key is made. Your Mac last asked ${new Date(mac.data.seenAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" })}.` : "A key is made. Your Mac has not asked yet.") : "No key yet.") : "Loading…"}</p>
         {macKey && <div className="mt-3 rounded-2xl border border-gold/70 bg-secondary p-4" data-robot-mac-key="shown">
           <p className="text-sm font-semibold text-foreground">Your Mac's key. Copy it now: it is shown this one time only.</p>
@@ -166,6 +194,7 @@ export default function ApartmentsAdmin() {
             <li>On your Mac, open Terminal and type <span className="font-mono text-foreground">nano ~/.ldr-robot-key</span>. Paste the key, save and close.</li>
             <li>Type <span className="font-mono text-foreground">chmod 600 ~/.ldr-robot-key</span> so only you can read it.</li>
             <li>Run the practice helper (the file apartments-robot-mac-helper.mjs). It shows what is waiting and sends nothing.</li>
+            {robot.data?.liveBuilt && <li>For real texting, later and only on your go: on your iPhone turn on Text Message Forwarding for this Mac; on the Mac give Terminal "Full Disk Access" (System Settings, Privacy &amp; Security) so replies can be read; keep the Mac awake; then run the helper with <span className="font-mono text-foreground">--live</span> at the end. If it cannot read replies it sends nothing.</li>}
           </ol>
           <p className="mt-2 text-xs text-muted-foreground">Do not paste this key into a chat, an email or a text. If it gets out, make a new one here and the old one stops working.</p>
         </div>}

@@ -98,29 +98,34 @@ const firstName = (name: string) => name.trim().split(/\s+/)[0] || "there";
 const joinNames = (names: string[]) => (names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`);
 
 /**
- * Every text the robot can write. None of them takes a pay figure, so none can leak one. The first text says
- * who it is from and how to stop. Asked if it is a bot, it says plainly that it is automated: it never claims
- * to be a person.
+ * Every text the robot can write. None of them takes a pay figure, so none can leak one.
+ *
+ * The voice (Peter, Dec 28, 2026: "acts like me"): the texts go from his own phone, so they read the way he
+ * texts. Short, plain, first person, one thought a text, no "Dear", no pile of questions. The first text says
+ * who it is from and how to stop.
+ *
+ * THE LINE THAT STAYS: asked whether it is a bot or a real person, it says plainly that it is an automated
+ * assistant (`bot`). No text here says or hints "I'm a real person", and none may be added that does.
  */
 export const robotTexts = {
   hello: (lead: Pick<RobotLead, "name">, voice: RobotVoice = PETER_VOICE) =>
-    `Hi ${firstName(lead.name)}, this is ${voice.agentFirstName}'s assistant at ${voice.brokerage}. Thanks for asking about apartments. Want me to text you a short list that fits what you told us? Reply STOP to end.`,
+    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. Want me to send a few that fit? Reply STOP to opt out.`,
   list: (lead: Pick<RobotLead, "name">, input: { url: string; count: number }) =>
-    `${firstName(lead.name)}, here ${input.count === 1 ? "is an apartment" : `are ${input.count} apartments`} picked for you. Tap the heart on the ones you like and I'll set up tours: ${input.url}`,
+    `${firstName(lead.name)}, here ${input.count === 1 ? "is one" : `are ${input.count}`} I'd look at: ${input.url} Tap the heart on any you like and I'll set up a tour.`,
   nudge: (lead: Pick<RobotLead, "name">, input: { url: string | null }) =>
-    input.url ? `Hi ${firstName(lead.name)}, did any of these catch your eye? ${input.url} Tap a heart and I'll set up a tour. Reply STOP to end.` : `Hi ${firstName(lead.name)}, still looking for an apartment? Reply YES and I'll send a short list. Reply STOP to end.`,
-  who: (voice: RobotVoice = PETER_VOICE) => `This is ${voice.agentFullName}'s assistant at ${voice.brokerage}. I help with apartment lists and tour times. ${voice.agentFirstName} is a licensed Texas agent and can call you any time. Want that?`,
+    input.url ? `Hey ${firstName(lead.name)}, any of these catch your eye? ${input.url} Reply STOP to opt out.` : `Hey ${firstName(lead.name)}, still looking for a place? Say yes and I'll send a few. Reply STOP to opt out.`,
+  who: (voice: RobotVoice = PETER_VOICE) => `It's ${voice.agentFullName} with ${voice.brokerage}. I'm a licensed Texas agent and I help with apartments and tours. Want me to call you?`,
   bot: (voice: RobotVoice = PETER_VOICE) => `I'm an automated assistant for ${voice.agentFullName} at ${voice.brokerage}. ${voice.agentFirstName} is a real person and reads these. Want him to call you?`,
-  callComing: (voice: RobotVoice = PETER_VOICE) => `You got it. ${voice.agentFirstName} will call you soon.`,
+  callComing: (_voice: RobotVoice = PETER_VOICE) => `You got it. I'll call you soon.`,
   stopped: (voice: RobotVoice = PETER_VOICE) => `You're unsubscribed from ${voice.brokerage} apartment texts. No more messages will be sent. Reply START to get them again.`,
-  restarted: (voice: RobotVoice = PETER_VOICE) => `You're back on ${voice.brokerage} apartment texts. Reply STOP to end.`,
-  help: (voice: RobotVoice = PETER_VOICE) => `${voice.brokerage} apartment help: this is ${voice.agentFullName}'s assistant. Reply with your question and ${voice.agentFirstName} will answer. Reply STOP to end.`,
-  askTourTime: (lead: Pick<RobotLead, "name">, community: string) => `Great choice, ${firstName(lead.name)}. I'm letting ${community} know you're coming with us so you're on their list. What day and time work for a tour?`,
-  escortTimes: (lead: Pick<RobotLead, "name">, input: { community: string; times: string[] }, voice: RobotVoice = PETER_VOICE) =>
-    input.times.length ? `${firstName(lead.name)}, ${voice.agentFirstName} will take you through ${input.community} himself. Which works: ${joinNames(input.times)}?` : `${firstName(lead.name)}, ${voice.agentFirstName} will take you through ${input.community} himself. He'll text you a couple of times that work.`,
+  restarted: (voice: RobotVoice = PETER_VOICE) => `You're back on ${voice.brokerage} apartment texts. Reply STOP to opt out.`,
+  help: (voice: RobotVoice = PETER_VOICE) => `${voice.brokerage} apartment help, ${voice.agentFullName}. Text your question and I'll get you an answer. Reply STOP to opt out.`,
+  askTourTime: (lead: Pick<RobotLead, "name">, community: string) => `Good pick, ${firstName(lead.name)}. I'll let ${community} know you're coming through me. What day and time work for a tour?`,
+  escortTimes: (lead: Pick<RobotLead, "name">, input: { community: string; times: string[] }, _voice: RobotVoice = PETER_VOICE) =>
+    input.times.length ? `${firstName(lead.name)}, I'll take you through ${input.community} myself. Which works: ${joinNames(input.times)}?` : `${firstName(lead.name)}, I'll take you through ${input.community} myself. I'll text you a couple of times that work.`,
   tourSet: (input: { community: string; when: string }) => `You're set: ${input.community}, ${input.when}. Bring a photo ID. Text me if anything changes.`,
-  afterTour: (lead: Pick<RobotLead, "name">, community: string) => `Hi ${firstName(lead.name)}, how did ${community} go? If you liked it I can help with the application. If not, I'll send a few more.`,
-  passedToAgent: (voice: RobotVoice = PETER_VOICE) => `Good question. I'm passing that to ${voice.agentFirstName} and he'll text you back.`,
+  afterTour: (lead: Pick<RobotLead, "name">, community: string) => `Hey ${firstName(lead.name)}, how did ${community} go? If you liked it I can help with the application. If not I'll send a few more.`,
+  passedToAgent: (_voice: RobotVoice = PETER_VOICE) => `Good question. Let me check and I'll text you back.`,
 } as const;
 
 /* ── which communities go on a list ────────────────────────────────── */

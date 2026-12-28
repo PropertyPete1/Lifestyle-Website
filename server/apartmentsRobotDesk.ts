@@ -4,15 +4,17 @@ import {
   SANDBOX_LEAD, SANDBOX_PHONES, handBack, hasOpenGuestCard, settleStep, startsToday, toRobotThread, tourTimeText,
   type DeskChange, type DeskLead, type DeskLine, type DeskSavedLine, type ListPick, type RobotMode,
 } from "../shared/apartmentsRobotDesk";
+import { dropWaiting, hasWaitingText, writeLive, type LiveExtras } from "./apartmentsRobotSend";
 
 /**
  * The robot's desk, the part that keeps conversations (Dec 24, 2026; queue item 7, part 2).
  *
  * NOTHING HERE CAN SEND A TEXT. This file reads and writes the two robot tables through `RobotStore` and asks the
- * rules (shared/apartmentsRobot.ts) what to write next. There are two modes: "off" (the default: nothing is
- * read, nothing is written) and "practice" (the robot writes what it WOULD say as `practice` lines for Peter to
- * read). There is no live mode: no line is ever marked approved or sent by this code, and no phone, text service
- * or network is reachable from it. A test fails if one is added.
+ * rules (shared/apartmentsRobot.ts) what to write next. "off" (the default): nothing is read, nothing is
+ * written. "practice": the robot writes what it WOULD say as `practice` lines for Peter to read. "live" (queue
+ * item 11; cannot be picked until it is all built): a real renter's step is handed to ./apartmentsRobotSend.ts,
+ * which keeps texts waiting for Peter's tap or his Mac. No line is marked approved or sent by this file, and no
+ * phone, text service or network is reachable from it. A test fails if one is added.
  */
 
 export type RobotCommunity = { id: number; name: string; escortOnly: boolean };
@@ -38,6 +40,8 @@ export type RobotStore = {
   removeThread: (threadId: number) => Promise<void>;
   /** Peter's usual open times for a tour he takes himself, as said in a text. Left out = none to offer. */
   openTimes?: (now: Date) => Promise<string[]>;
+  /** The real-send side's extras (queue item 11). Left out = live writes drafts that cannot go anywhere. */
+  live?: LiveExtras;
 };
 
 export type DeskResult = { ok: true } | { ok: false; problem: string };
@@ -46,6 +50,8 @@ const problem = (text: string): DeskResult => ({ ok: false, problem: text });
 async function write(store: RobotStore, row: ApartmentRobotThread, step: RobotStep, now: Date, from: "clock" | "reply", lines: DeskSavedLine[]): Promise<number> {
   const list = step.actions.some((action) => action.kind === "make_list") ? await store.pickList(row) : null;
   const settled = settleStep(row, step, now, { from, guestCardOpen: hasOpenGuestCard(lines), list, startsToday: startsToday(lines, now) });
+  // Live, a real renter: texts wait for Peter's tap or his Mac, and the conversation moves only when one really went.
+  if (!row.sandbox && (await store.mode()) === "live") return writeLive(store, row, settled, now, from, lines);
   if (settled.lines.length) await store.addLines(row.id, settled.lines, now);
   await store.updateThread(row.id, settled.change);
   return settled.lines.length;
@@ -57,6 +63,8 @@ export async function stepThread(store: RobotStore, row: ApartmentRobotThread, n
   const lead = row.sandbox ? SANDBOX_LEAD : await store.lead(row);
   if (!lead) { await store.updateThread(row.id, { waitingOn: "Their form entry is no longer on file.", nextCheckAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) }); return 0; }
   const lines = await store.lines(row.id);
+  // Live: while a text of theirs has not gone yet, the robot writes nothing more on its own.
+  if (!row.sandbox && hasWaitingText(lines) && (await store.mode()) === "live") { await store.updateThread(row.id, { nextCheckAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) }); return 0; }
   return write(store, row, robotNextStep(toRobotThread(row, lead, lines, now), now), now, "clock", lines);
 }
 
@@ -97,6 +105,8 @@ export async function robotReceive(store: RobotStore, threadId: number, text: st
   if (!row) return problem("That conversation is gone.");
   const lead = row.sandbox ? SANDBOX_LEAD : await store.lead(row);
   if (!lead) return problem("Their form entry is no longer on file.");
+  // Live: they wrote first, so a text that has not gone yet is out of date. It is thrown away and the robot answers what they said.
+  if (!row.sandbox && (await store.mode()) === "live") await dropWaiting(store, threadId, now);
   const before = await store.lines(threadId);
   await store.addLines(threadId, [{ direction: "in", kind: "text", body, why: null, status: "received", counts: false }], now);
   await store.updateThread(threadId, { lastInAt: now });
@@ -151,6 +161,8 @@ export async function deskAct(store: RobotStore, threadId: number, action: DeskA
     case "resume": await store.updateThread(threadId, { paused: false, nextCheckAt: now }); await again(); return { ok: true };
     case "take":
       if (stopped) return problem("They said stop.");
+      // Peter has it: nothing the robot wrote and has not sent goes out after this.
+      if (!row.sandbox) await dropWaiting(store, threadId, now);
       await store.updateThread(threadId, { stage: "with_peter", waitingOn: null }); return { ok: true };
     case "hand_back":
       if (stopped) return problem("They said stop. Only their own START brings them back.");

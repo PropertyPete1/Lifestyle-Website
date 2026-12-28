@@ -15,11 +15,16 @@ import {
 
 /** The one site setting for the robot. */
 export const ROBOT_SETTING = "apartments.robot";
-/** "live" is not here on purpose: the code cannot be put in it. */
+/**
+ * The modes the owner's page can set today. "live" (queue item 11, the real-send side) is a mode the rules know
+ * but nobody can pick yet: it joins this list only when `ROBOT_LIVE_BUILT` is true.
+ */
 export const ROBOT_MODES = ["off", "practice"] as const;
-export type RobotMode = (typeof ROBOT_MODES)[number];
-/** Off unless the setting says exactly "practice". A stored "live" (or anything else) is off. */
-export const robotMode = (value: string | null | undefined): RobotMode => (value === "practice" ? "practice" : "off");
+export type RobotMode = (typeof ROBOT_MODES)[number] | "live";
+/** False until every part of queue item 11 is built and tested. While false, a stored "live" reads as off everywhere. */
+export const ROBOT_LIVE_BUILT: boolean = false;
+/** Off unless the setting says exactly "practice", or "live" once live is built. Anything else is off. */
+export const robotMode = (value: string | null | undefined): RobotMode => (value === "practice" ? "practice" : value === "live" && ROBOT_LIVE_BUILT ? "live" : "off");
 
 /** The robot is Peter's assistant and would text from his phone, so it only takes leads that are his. */
 export const ROBOT_OWNER_EMAIL = "peter@lifestyledesignrealty.com";
@@ -49,8 +54,10 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
 export type DeskRow = ApartmentRobotThread;
-export type DeskLine = Pick<ApartmentRobotMessage, "direction" | "kind" | "body" | "why" | "status" | "counts">;
-export type DeskSavedLine = Pick<ApartmentRobotMessage, "id" | "direction" | "kind" | "body" | "why" | "status" | "counts" | "createdAt">;
+export type DeskLine = Pick<ApartmentRobotMessage, "direction" | "kind" | "body" | "why" | "status" | "counts">
+  /** Live only (shared/apartmentsRobotSend.ts): a text's wait, the moment before which it may not go, and what the conversation becomes once it went. */
+  & Partial<Pick<ApartmentRobotMessage, "notBefore" | "waitMs" | "onSent" | "settledAt">>;
+export type DeskSavedLine = Pick<ApartmentRobotMessage, "id" | "direction" | "kind" | "body" | "why" | "status" | "counts" | "createdAt"> & Partial<Pick<ApartmentRobotMessage, "settledAt" | "handedAt" | "notBefore" | "waitMs" | "onSent">>;
 export type DeskChange = Partial<Pick<ApartmentRobotThread,
   "inquiryId" | "locatorTeamId" | "name" | "stage" | "paused" | "optedOutAt" | "lastInAt" | "lastOutAt" | "nudges" | "listPicks" | "listToken" | "tourCommunityId" | "tourCommunity" | "tourEscortOnly" | "tourGuestCardSent" | "tourWhen" | "tourAt" | "waitingOn" | "nextCheckAt">>;
 

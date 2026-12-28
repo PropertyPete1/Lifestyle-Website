@@ -54,7 +54,7 @@ import { SUBSCRIBER_TEAM_PAY_SETTING, forSubscriberClient, subscriberConsentText
 import { apartmentsOfficeRouter, openSubscriberById, subscriberTeamPay } from "./apartmentsSubscriberOfficeRouter";
 import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLeads";
 import { ROBOT_MODES, ROBOT_SETTING, seesRobotDesk } from "../shared/apartmentsRobotDesk";
-import { currentRobotMode, openRobotThreadFor } from "./apartmentsRobotLive";
+import { currentRobotMode, openRobotThreadFor, robotHeartFor } from "./apartmentsRobotLive";
 import { makeRobotRouter } from "./apartmentsRobotRouter";
 import { ROBOT_OPEN_HOURS_SETTING, TOUR_HOURS, WEEK_DAYS, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { macKeyStatus, makeMacKey, removeMacKey, wipeRealPractice } from "./apartmentsRobotMacLive";
@@ -362,6 +362,8 @@ export const apartmentsRouter = router({
     const next = toggleLoved(list.loved, list.picks, input.handle, input.loved);
     if (!next.changed) return { loved: next.loved };
     await db.update(apartmentClientLists).set({ loved: JSON.stringify(next.loved), lastLovedAt: new Date() }).where(eq(apartmentClientLists.id, list.id));
+    // A list the texting robot sent (live only; nothing happens otherwise): the heart tells the robot which community they want to see.
+    if (input.loved && list.subscriberId === null) await robotHeartFor(list.token, input.handle);
     // The locator's Follow Up Boss contact gets a line when the client loves one (never when they take it back).
     if (input.loved && list.fubPersonId) {
       const [community] = await db.select({ name: apartmentCommunities.name, city: apartmentCommunities.city }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);

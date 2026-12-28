@@ -6,7 +6,9 @@ import {
   MAC_HAND_OUT_LIMIT, approvalRanOut, approveProblem, dropProblem, isPracticeRenter, mayHandOut, readMacCall, takeBackProblem,
   type MacCall,
 } from "../shared/apartmentsRobotMac";
+import { readMacLiveCall } from "../shared/apartmentsRobotSend";
 import { robotReceive, type DeskResult, type RobotStore } from "./apartmentsRobotDesk";
+import { handOutLive, takeReportLive } from "./apartmentsRobotSend";
 
 /**
  * The door Peter's Mac knocks on, and the approve / throw away buttons (Dec 24, 2026; queue item 7, part 4).
@@ -19,7 +21,8 @@ import { robotReceive, type DeskResult, type RobotStore } from "./apartmentsRobo
 
 export const MAC_DOOR_PATH = "/api/apartments/robot/mac";
 export const MAC_DOOR_MAX_BYTES = 64 * 1024;
-export const MAC_DOOR_CALLS_PER_HOUR = 240;
+/** In live the helper asks every 15 seconds (240 an hour) so a 1 to 2 minute answer goes on time, plus its reports. */
+export const MAC_DOOR_CALLS_PER_HOUR = 900;
 export const MAC_DOOR_AUTH_FAILURES_PER_HOUR = 20;
 
 export type MacLineChange = Partial<Pick<ApartmentRobotMessage, "status" | "settledAt" | "handedAt">>;
@@ -36,6 +39,8 @@ export type MacStore = {
   hasRef: (ref: string) => Promise<boolean>;
   /** Writes the Mac's id on the newest text from the renter in a conversation that has none. */
   stampRef: (threadId: number, ref: string) => Promise<void>;
+  /** Live only: the numbers that have a real robot conversation, the only ones the helper may read texts from. */
+  listenTo?: (limit: number) => Promise<string[]>;
   /** Clears every real renter's practice lines and sets those conversations back to new. Returns how many conversations. */
   wipeReal: (now: Date) => Promise<number>;
 };
@@ -166,6 +171,15 @@ export type MacDoorAnswer = { status: number; json: Record<string, unknown> };
 export async function handleMacCall(deps: MacDoorDeps | null, token: string | null, body: string, now: Date): Promise<MacDoorAnswer> {
   if (!deps) return { status: 503, json: { ok: false, error: "unavailable" } };
   if (!macKeyMatches(token, deps.keyHash)) return { status: 401, json: { ok: false, error: "unauthorized" } };
+  // Live (queue item 11; cannot be picked until it is all built): real renters' approved texts, and "sent" is taken back.
+  if ((await deps.mac.mode()) === "live") {
+    const live = readMacLiveCall(body);
+    if ("error" in live) return { status: 400, json: { ok: false, error: live.error } };
+    await deps.seen(now);
+    const both = { desk: deps.desk, mac: deps.mac };
+    if (live.do === "next") return { status: 200, json: { ok: true, ...(await handOutLive(both, now)) } };
+    return { status: 200, json: { ok: true, practice: false, ...(await takeReportLive(both, live, now, robotReceive)) } };
+  }
   const call = readMacCall(body);
   if ("error" in call) return { status: 400, json: { ok: false, error: call.error } };
   await deps.seen(now);

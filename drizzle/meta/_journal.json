@@ -302,6 +302,13 @@
       "when": 1798180873415,
       "tag": "0042_apartment_sheet_seen",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "5",
+      "when": 1798490418719,
+      "tag": "0043_apartment_robot_send",
+      "breakpoints": true
     }
   ]
 }

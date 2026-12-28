@@ -121,6 +121,89 @@ export async function openBillingPortal(keys: Pick<BillingKeys, "secretKey">, in
   return stripePage(keys.secretKey, "/billing_portal/sessions", new URLSearchParams({ customer: input.customerId, return_url: `${input.origin}${ACCOUNT_PATH}` }), fetcher);
 }
 
+/* ── "Check Stripe": everything that can be proved without a card ──── */
+
+export type BillingCheckLine = { ok: boolean | null; what: string; detail: string };
+export type BillingCheck = { ran: boolean; allOk: boolean; lines: BillingCheckLine[] };
+export const BILLING_EVENTS = ["checkout.session.completed", "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted"] as const;
+
+/** Nothing that looks like a key ever leaves in a message. */
+const noKeys = (text: string) => text.replace(/\b(sk|rk|pk|whsec)_[A-Za-z0-9_]+/g, "[key]").slice(0, 220);
+const sameAddress = (a: string, b: string) => {
+  try { const x = new URL(a), y = new URL(b); return x.protocol === y.protocol && x.host.replace(/^www\./, "") === y.host.replace(/^www\./, "") && x.pathname.replace(/\/$/, "") === y.pathname.replace(/\/$/, ""); } catch { return false; }
+};
+
+/**
+ * Peter, Dec 28 2026: he does no manual testing. This asks Stripe, with his own saved key, everything that can be
+ * known without a card or a texted code: which account the key belongs to, whether it can take payments and pay
+ * out, whether Stripe is set to send its messages to this site, whether a checkout page really opens (it is opened
+ * and closed again at once: nobody is charged and nothing is kept), and whether agents can cancel on their own.
+ * It never returns a key, and the only thing it writes in Stripe is that one checkout page it closes itself.
+ */
+export async function checkBilling(keys: BillingKeys, input: { origin: string }, fetcher: typeof fetch = fetch): Promise<BillingCheck> {
+  const lines: BillingCheckLine[] = [];
+  const add = (ok: boolean | null, what: string, detail: string) => { lines.push({ ok, what, detail: noKeys(detail) }); };
+  if (!keys.secretKey) return { ran: false, allOk: false, lines: [{ ok: false, what: "Stripe secret key", detail: "Not saved yet." }] };
+  const call = async (method: "GET" | "POST", path: string, params?: URLSearchParams): Promise<{ status: number; data: Record<string, unknown> }> => {
+    try {
+      const res = await fetcher(`${STRIPE_API}${path}${method === "GET" && params ? `?${params}` : ""}`, { method, headers: { Authorization: `Bearer ${keys.secretKey}`, ...(method === "POST" ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) }, ...(method === "POST" ? { body: (params ?? new URLSearchParams()).toString() } : {}), signal: AbortSignal.timeout(15_000) });
+      return { status: res.status, data: (await res.json().catch(() => ({}))) as Record<string, unknown> };
+    } catch { return { status: 0, data: {} }; }
+  };
+  const why = (res: { status: number; data: Record<string, unknown> }) => {
+    const error = res.data.error as { message?: unknown } | undefined;
+    return res.status === 0 ? "Stripe did not answer. Try again in a minute." : typeof error?.message === "string" ? error.message : `Stripe answered ${res.status}.`;
+  };
+
+  // 1. Whose account is this, and is it switched on?
+  const account = await call("GET", "/account");
+  if (account.status !== 200) {
+    add(false, "Stripe accepts the saved key", account.status === 401 ? "Stripe refused the key. Paste the secret key again." : why(account));
+    return { ran: true, allOk: false, lines };
+  }
+  const dashboard = ((account.data.settings as Record<string, unknown> | undefined)?.dashboard ?? {}) as { display_name?: unknown };
+  const profile = (account.data.business_profile ?? {}) as { name?: unknown };
+  const name = [dashboard.display_name, profile.name].find((value): value is string => typeof value === "string" && value.trim() !== "")?.trim() ?? "";
+  add(true, "Stripe accepts the saved key", keys.secretHint ? `Saved · ${keys.secretHint}` : "Saved.");
+  if (/grapefruit/i.test(name)) add(false, "The money goes to the right account", `This key belongs to "${name}". Apartment money must go to the Lifestyle Design Realty account, never Grapefruit's.`);
+  else add(name ? true : null, "The money goes to the right account", name ? `Account name in Stripe: "${name}".` : "Stripe gave no account name; open Stripe and make sure it is the Lifestyle Design Realty account.");
+  add(account.data.charges_enabled === true, "Stripe lets this account take card payments", account.data.charges_enabled === true ? "Yes." : "Not yet. Stripe is still waiting on business details for this account; a sign-up cannot be charged until it says yes.");
+  add(account.data.payouts_enabled === true, "Stripe can pay out to the bank", account.data.payouts_enabled === true ? "Yes." : "Not yet. Stripe has no confirmed bank account for this account, so money would wait inside Stripe.");
+
+  // 2. Is Stripe told to send its messages here?
+  const address = `${input.origin}${BILLING_WEBHOOK_PATH}`;
+  const hooks = await call("GET", "/webhook_endpoints", new URLSearchParams({ limit: "100" }));
+  const list = Array.isArray(hooks.data.data) ? (hooks.data.data as Array<{ url?: unknown; status?: unknown; enabled_events?: unknown }>) : [];
+  const hook = list.find((item) => typeof item.url === "string" && sameAddress(item.url, address));
+  if (hooks.status !== 200) add(false, "Stripe sends its messages to this site", why(hooks));
+  else if (!hook) add(false, "Stripe sends its messages to this site", `No destination in Stripe points at ${address}. Without it a paid agent's office never opens.`);
+  else {
+    const events = Array.isArray(hook.enabled_events) ? (hook.enabled_events as unknown[]).map(String) : [];
+    const missing = events.includes("*") ? [] : BILLING_EVENTS.filter((event) => !events.includes(event));
+    add(hook.status === "enabled", "Stripe sends its messages to this site", hook.status === "enabled" ? `Yes, to ${address}.` : "The destination is there but switched off in Stripe.");
+    add(missing.length === 0, "All four kinds of message are picked", missing.length === 0 ? "Yes." : `Missing: ${missing.join(", ")}.`);
+  }
+  add(keys.webhookSecret ? null : false, "Signing secret", keys.webhookSecret ? `Saved${keys.webhookHint ? ` · ${keys.webhookHint}` : ""}. Stripe never shows it again, so it can only be proved by the first real message; if that message is refused, paste the signing secret again.` : "Not saved yet.");
+
+  // 3. Does a checkout page really open? It is closed again at once: nobody is charged, nothing is kept.
+  const session = await call("POST", "/checkout/sessions", checkoutParams({ subscriberId: 0, email: "stripe-check@lifestyledesignrealty.com", customerId: null, trial: true, origin: input.origin }));
+  const sessionId = typeof session.data.id === "string" ? session.data.id : "";
+  const opened = session.status === 200 && sessionId !== "" && typeof session.data.url === "string" && /^https:\/\/[a-z0-9.-]+\.stripe\.com\//.test(session.data.url);
+  if (opened) {
+    const closed = await call("POST", `/checkout/sessions/${encodeURIComponent(sessionId)}/expire`);
+    add(true, "A checkout page opens for the 7-day trial", closed.status === 200 ? "Yes. It was opened and closed again; nobody was charged." : "Yes. It was opened; Stripe closes it by itself within a day. Nobody was charged.");
+  } else add(false, "A checkout page opens for the 7-day trial", why(session));
+
+  // 4. Can an agent change their card or cancel without calling anyone?
+  const portal = await call("GET", "/billing_portal/configurations", new URLSearchParams({ active: "true", limit: "5" }));
+  const configs = Array.isArray(portal.data.data) ? (portal.data.data as Array<{ features?: { subscription_cancel?: { enabled?: unknown } } }>) : [];
+  if (portal.status !== 200) add(false, "Agents can change their card or cancel", why(portal));
+  else if (configs.length === 0) add(false, "Agents can change their card or cancel", "The customer portal is not switched on in Stripe (Settings, Billing, Customer portal).");
+  else add(configs.some((item) => item.features?.subscription_cancel?.enabled === true), "Agents can change their card or cancel", configs.some((item) => item.features?.subscription_cancel?.enabled === true) ? "Yes, on Stripe's own page." : "The portal is on, but cancelling is switched off in it.");
+
+  return { ran: true, allOk: lines.every((line) => line.ok !== false), lines };
+}
+
 /* ── the door Stripe's messages come in through ────────────────────── */
 
 export type BillingRowWithClock = BillingRow & { billingEventAt: Date | null };

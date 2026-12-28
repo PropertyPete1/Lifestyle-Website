@@ -80,6 +80,13 @@ export default function ApartmentsAdmin() {
     onSuccess: (result) => { setSheetLook(result.look); void utils.apartments.admin.sheetSync.invalidate(); },
     onError: () => toast.error("That did not work. Try again."),
   });
+  /* Map pins: paying communities with an address and no spot on the map. Counts only. */
+  const pins = trpc.apartments.admin.mapPins.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const [pinsSaid, setPinsSaid] = useState<string | null>(null);
+  const placePins = trpc.apartments.admin.placeMapPins.useMutation({
+    onSuccess: (result) => { setPinsSaid(result.message); void utils.apartments.admin.mapPins.invalidate(); },
+    onError: () => toast.error("That did not work. Try again in a minute."),
+  });
   const sheetWhen = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" }) : null);
   const shell = (children: React.ReactNode) => <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-admin="true">
     <header className="border-b border-border/70 px-4 py-4 sm:px-6"><p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Owner settings</p><p className="font-serif text-xl font-semibold text-foreground">{OFFICE_NAME}</p></header>
@@ -215,6 +222,16 @@ export default function ApartmentsAdmin() {
       </div>}
       {sheet.data && !sheetLook && sheet.data.state.notes.length > 0 && <><p className="mt-3 text-sm font-medium text-foreground">Rows to look at in the sheet</p><ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-muted-foreground">{sheet.data.state.notes.map((note) => <li key={note} className="break-words">{note}</li>)}</ul></>}
       <p className="mt-3 text-xs text-muted-foreground">Pay an agent typed or reported in the office stays until you change that complex's row in the sheet. A read that would take the pay off many complexes, or change most of them at once, changes nothing and waits here for you.</p>
+    </section>
+
+    <section className="mt-12 border-t border-border pt-8" data-map-pins={pins.data ? String(pins.data.without) : "loading"}>
+      <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">Map pins</h2>
+      <p className="mt-2 text-base text-muted-foreground">A paying community with no spot on the map is missing from the renter's map. This looks up its street address and puts it there. It looks up {pins.data?.batch ?? 25} at a time, only when you press, and only fills an empty spot. It never moves a pin that is already there.</p>
+      <p className="mt-4 break-words text-lg font-semibold text-foreground" data-map-pins-count="true">{pins.data ? `${pins.data.withPin} of ${pins.data.paying} paying communities are on the map. ${pins.data.without} are not.` : "Loading…"}</p>
+      {pins.data && pins.data.noStreet > 0 && <p className="mt-1 break-words text-sm text-foreground">{pins.data.noStreet} of those have no street number on file, so there is nothing to look up. Add the address in the sheet or the agent office.</p>}
+      {pins.data && <Button type="button" variant="outline" disabled={placePins.isPending || pins.data.ready === 0} className="mt-3 min-h-12 px-6 text-base" onClick={() => placePins.mutate()} data-map-pins-go="true">{placePins.isPending ? "Looking…" : pins.data.ready === 0 ? "Nothing to look up" : `Put ${Math.min(pins.data.ready, pins.data.batch)} on the map`}</Button>}
+      {(pinsSaid ?? pins.data?.message) && <p className="mt-3 break-words text-base text-foreground" data-map-pins-said="true">{pinsSaid ?? pins.data?.message}</p>}
+      <p className="mt-3 text-xs text-muted-foreground">A pin is kept only when the answer is that exact street address. If the answer is only close, the community stays off the map and is tried again in 30 days.</p>
     </section>
 
     <section className="mt-12 border-t border-border pt-8" data-campaign={campaign.data ? (campaign.data.on ? "on" : "off") : "loading"}>

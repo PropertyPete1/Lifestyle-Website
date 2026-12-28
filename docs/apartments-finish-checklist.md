@@ -40,6 +40,22 @@ stacks so a long brokerage name wraps at its words, and the listing invoice colu
 A pale active tab in a screenshot is the 200 ms colour fade caught mid-way, not a fault. Not built and not
 in the queue: any CRM other than Follow Up Boss for outside agents (waiting on Peter's answer). Step 3 is open.
 
+**Dec 25 2026, 2:14 PM: DEPLOYED.** Peter said yes ("If u recommend", 2:03 PM). main is at
+`a3b3d4313415f1a045bf13f2e4f0681e16c67b31` (merge of `feat/apartments`). Manus task "Checkpoint and deploy
+Lifestyle-Website at ffd9666" (manus.im/app/kVCzku5NitKpDDG08eO0lk) pulled it, applied 0030 to 0042 with
+drizzle-kit migrate (six new tables; apartment_communities 4,996 rows before and after, deal_communities 980),
+pnpm check clean, 527 tests in 26 files, build clean, one checkpoint, published. No code, env, billing or
+automation change.
+
+Checked on the live site from Peter's browser pane, about 2:20 PM: `/`, `/deals`, `/links`, `/apartments`,
+`/apartments/team`, `/apartments/office`, `/apartments/admin` answer 200; `/apartments` shows 3,670
+communities, the map paints and photos load; `/apartments/agents` shows the sign-up page with the new list;
+`/apartments/team` (Peter's own session) shows all eight tabs and "128 communities with pay on file";
+robots.txt still disallows /apartments and the home page has no link to it. Commission sheet,
+"Check the sheet (changes nothing)": "It would read 4998 rows: pay set or changed at 1." The switch is
+still OFF (Peter's to turn on). NOT done yet: the test lease into Follow Up Boss, the client name box,
+anything Stripe, the Books tab (Steven's sign-in), the Robot tab on the live site.
+
 ## The one deploy (Manus; never from the daily run)
 
 - Merge `feat/apartments` into `main`, have Manus pull main at that sha.

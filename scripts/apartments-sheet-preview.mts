@@ -19,6 +19,7 @@ for (const width of [1440, 1024, 390]) {
   const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
   let on = false;
   let state: typeof never | typeof held = never;
+  let pins = { paying: 128, withPin: 50, without: 78, noStreet: 1, ready: 77, batch: 25, at: null as string | null, message: "" };
   page.on("pageerror", (error) => problems.push(`${width}: ${error.message}`));
   page.on("dialog", (dialog) => void dialog.accept());
   await page.route("**/api/trpc/**", async (route) => {
@@ -29,6 +30,8 @@ for (const width of [1440, 1024, 390]) {
     const answers = paths.map((path) => {
       const ok = (data: unknown) => ({ result: { data: superjson.serialize(data) } });
       if (path === "apartments.admin.billingKeys") return ok({ secretKey: null, webhookSecret: null, open: false, webhookPath: "/api/apartments/billing/webhook" });
+      if (path === "apartments.admin.mapPins") return ok(pins);
+      if (path === "apartments.admin.placeMapPins") { pins = { ...pins, withPin: 73, without: 55, ready: 52, at: "2026-12-26T18:00:00.000Z", message: "Looked up 25: 23 put on the map, 2 left off because the answer was not surely that address." }; return ok({ message: pins.message, status: pins }); }
       if (path === "apartments.admin.sheetSync") return ok(status());
       if (path === "apartments.admin.setSheetSync") { on = !on; return ok(status()); }
       if (path === "apartments.admin.checkSheet") return ok({ status: "checked", message: "It would read 5298 rows: pay set or changed at 3, 2 new, 4 kept as an agent entered them.", counts: null, reasons: [], notes });
@@ -75,6 +78,16 @@ for (const width of [1440, 1024, 390]) {
   expectThat((await page.locator("[data-sheet-held]").count()) === 0, "the held box should go once it is loaded");
   const text = await page.locator("[data-sheet-sync]").innerText();
   expectThat(!/\d+\s?%|\$\d/.test(text), "no pay figure belongs on this part of the page");
+  // Map pins (queue item 10): the count, one press, what it said. Counts only.
+  await page.waitForSelector('[data-map-pins="78"]');
+  expectThat(/50 of 128/.test(await page.locator('[data-map-pins-count="true"]').innerText()), "the map pin count should show");
+  expectThat(/Put 25 on the map/.test(await page.locator('[data-map-pins-go="true"]').innerText()), "the button should say how many it will look up");
+  await page.click('[data-map-pins-go="true"]');
+  await page.waitForSelector('[data-map-pins="55"]');
+  expectThat(/23 put on the map/.test(await page.locator('[data-map-pins-said="true"]').innerText()), "what the look-up did should show");
+  const pinWide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  if (pinWide > 1) problems.push(`${width} map pins: page is ${pinWide}px wider than the screen`);
+  await page.locator("[data-map-pins]").screenshot({ path: `${out}/pins-${width}.png` });
   await page.close();
 }
 await browser.close();

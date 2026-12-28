@@ -60,6 +60,7 @@ import { macKeyStatus, makeMacKey, removeMacKey, wipeRealPractice } from "./apar
 import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
 import { SHEET_SYNC_SETTING } from "../shared/apartmentsSheetSync";
 import { sheetLookNow, sheetNoticeFor, sheetSyncStatus } from "./apartmentsSheetSyncLive";
+import { mapPinStatus, placeMapPinsNow } from "./apartmentsMapPins";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { agentForLead, agentForTeamId, type DealsAgent } from "./dealsClientLinks";
@@ -1125,6 +1126,12 @@ export const apartmentsRouter = router({
     }),
     checkSheet: adminProcedure.mutation(async () => sheetLookNow("check")),
     loadSheet: adminProcedure.input(z.object({ force: z.boolean().default(false) })).mutation(async ({ input }) => ({ look: await sheetLookNow("load", input.force), status: await sheetSyncStatus() })),
+    /**
+     * Map pins (queue item 10). Paying communities with a street address and no coordinates are looked up through the
+     * site's own map connection, 25 a press at most, only when the owner presses. Counts only come back.
+     */
+    mapPins: adminProcedure.query(async () => mapPinStatus()),
+    placeMapPins: adminProcedure.mutation(async () => placeMapPinsNow()),
     /** The two payment keys: whether each is saved and how it ends. Never a key. */
     billingKeys: adminProcedure.query(async () => billingKeyStatus(await loadBillingKeys(billingSettingsStore))),
     /** Peter pastes his own keys here. They are sealed before they are saved and are never sent back. */

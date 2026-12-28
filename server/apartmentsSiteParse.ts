@@ -221,8 +221,114 @@ const isoDate = (value: unknown): string | null => {
   return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
 };
 
-/** Floor plans from schema.org data (FloorPlan, Apartment, Accommodation, Suite), then from plain "1 Bed | 1 Bath | 650 Sq Ft | $1,200" lines. */
-export function findFloorplans(html: string): SiteFloorplan[] {
+/* ── floor plans a site keeps in its own page data ─────────────────── */
+
+/** "A2 Floorplan", "a2" and "A2 Floor Plan" are one plan. */
+const planNameKey = (name: string) => name.toLowerCase().replace(/\bfloor\s?plans?\b/g, " ").replace(/[^a-z0-9]+/g, " ").trim();
+const jsonText = (raw: string): string => { try { return String(JSON.parse(`"${raw}"`)); } catch { return raw; } };
+const cleanPlanName = (raw: string) => decodeEntities(raw).replace(/\s+/g, " ").trim().slice(0, 120);
+
+type UnitSeen = { name: string; beds: number; baths: string | null; sqft: number | null; rentMin: number | null; rentMax: number | null; openNow: boolean; from: string | null; stated: number | null };
+
+/** One plan from the units a site lists under it: the lowest and highest rent, how many are listed, and when the first one opens. */
+function plansFromUnits(units: UnitSeen[]): SiteFloorplan[] {
+  const groups = new Map<string, UnitSeen[]>();
+  for (const unit of units) { const key = `${planNameKey(unit.name)}|${unit.beds}`; groups.set(key, [...(groups.get(key) ?? []), unit]); }
+  return Array.from(groups.values()).map((group) => {
+    const lows = group.map((unit) => unit.rentMin).filter((n): n is number => n !== null);
+    const highs = group.flatMap((unit) => [unit.rentMin, unit.rentMax]).filter((n): n is number => n !== null);
+    const sizes = group.map((unit) => unit.sqft).filter((n): n is number => n !== null);
+    const openNow = group.some((unit) => unit.openNow);
+    const dates = group.map((unit) => unit.from).filter((d): d is string => d !== null).sort();
+    const rentMin = lows.length ? Math.min(...lows) : null;
+    const rentMax = highs.length && Math.max(...highs) !== rentMin ? Math.max(...highs) : null;
+    return { name: group[0].name, beds: group[0].beds, baths: group[0].baths, sqft: sizes.length ? Math.min(...sizes) : null, rentMin, rentMax, availableFrom: openNow ? null : dates[0] ?? null, availableCount: Math.max(group.length, ...group.map((unit) => unit.stated ?? 0)), availableNow: openNow };
+  });
+}
+
+const dayOf = (ms: number): string | null => (Number.isFinite(ms) && ms > Date.UTC(2020, 0, 1) && ms < Date.UTC(2100, 0, 1) ? new Date(ms).toISOString().slice(0, 10) : null);
+
+/**
+ * Many community sites draw their floor plans with scripts, so the rents never appear as plain lines. The
+ * numbers are still in the page the site sends, in one of a few common shapes. Three are read here:
+ *  - a list of open units, each with "floorplan_title", "bedrooms", "square_feet", "rent_min" and "rent_max";
+ *  - a floor plan card tagged data-floorplan-title, data-bedrooms, data-price-min and data-price-max;
+ *  - a floor plan card tagged data-title, data-sqft and data-rent (one rent per open unit), with data-dates.
+ * Only what the community's own page states is taken. A site that loads its prices from somewhere else
+ * after the page opens gives nothing here.
+ */
+export function findEmbeddedFloorplans(html: string, now: number = Date.now()): SiteFloorplan[] {
+  const today = new Date(now).toISOString().slice(0, 10);
+  const field = (chunk: string, key: string, shape: string) => new RegExp(`"${key}"\\s*:\\s*"?(${shape})"?`).exec(chunk)?.[1] ?? null;
+
+  // Open units listed in the page's own data.
+  const units: UnitSeen[] = [];
+  const starts = Array.from(html.matchAll(/"floorplan_title"\s*:\s*"((?:[^"\\]|\\.){1,120})"/g));
+  starts.slice(0, 400).forEach((match, index) => {
+    const from = match.index ?? 0;
+    const chunk = html.slice(from, Math.min(starts[index + 1]?.index ?? from + 12_000, from + 12_000));
+    const beds = saneBeds(num(field(chunk, "bedrooms", "\\d")));
+    const name = cleanPlanName(jsonText(match[1]));
+    if (beds === null || !name) return;
+    const opens = num(field(chunk, "available_date", "\\d{9,13}"));
+    const opensMs = opens === null ? null : opens < 1e11 ? opens * 1000 : opens;
+    const day = opensMs === null ? null : dayOf(opensMs);
+    // The site's own count of open units of this plan sits just before the plan's name in each unit.
+    const countMatch = /"availability_count"\s*:\s*"?(\d{1,3})"?/.exec(html.slice(Math.max(0, from - 200), from));
+    const stated = countMatch && Number(countMatch[1]) <= 500 ? Number(countMatch[1]) : null;
+    const saysNow = /"available_display"\s*:\s*"[^"]{0,20}\bnow\b/i.test(chunk);
+    units.push({
+      name, beds,
+      baths: bathText(num(field(chunk, "bathrooms", "\\d(?:\\.\\d)?"))),
+      sqft: saneSqft(num(field(chunk, "square_feet", "\\d{3,4}"))),
+      rentMin: saneRent(num(field(chunk, "rent_min", "\\d{3,5}(?:\\.\\d+)?"))),
+      rentMax: saneRent(num(field(chunk, "rent_max", "\\d{3,5}(?:\\.\\d+)?"))),
+      openNow: saysNow || (day !== null && day <= today),
+      from: day !== null && day > today ? day : null,
+      stated,
+    });
+  });
+  if (units.some((unit) => unit.rentMin !== null)) return plansFromUnits(units).slice(0, SITE_FLOORPLAN_LIMIT);
+
+  const plans: SiteFloorplan[] = [];
+  const nearby = (from: number) => visibleText(html.slice(from, from + 6_000)).replace(/\s+/g, " ").slice(0, 600);
+  const bathsIn = (text: string) => bathText(num(/(\d(?:\.5)?)\s*(?:bath(?:room)?s?|ba)\b/i.exec(text)?.[1]));
+  const sqftIn = (text: string) => saneSqft(num(/(\d[\d,]{2,5})\s*(?:sq\.?\s*ft\.?|square feet|sf)\b/i.exec(text)?.[1]));
+
+  // Cards tagged with a title, a bedroom count and a price range.
+  for (const tag of Array.from(html.matchAll(/<[a-z0-9]+\b[^>]*\bdata-floorplan-title="[^"]*"[^>]*>/gi))) {
+    if (plans.length >= SITE_FLOORPLAN_LIMIT) break;
+    const name = cleanPlanName(attr(tag[0], "data-floorplan-title") ?? "");
+    const beds = saneBeds(num(attr(tag[0], "data-bedrooms")));
+    const low = saneRent(num(attr(tag[0], "data-price-min")));
+    const high = saneRent(num(attr(tag[0], "data-price-max")));
+    if (!name || beds === null || (low === null && high === null)) continue;
+    const text = nearby((tag.index ?? 0) + tag[0].length);
+    const rentMin = low ?? high;
+    plans.push({ name, beds, baths: bathsIn(text), sqft: sqftIn(text), rentMin, rentMax: high !== null && high !== rentMin ? high : null, availableFrom: null, availableCount: null, availableNow: false });
+  }
+  if (plans.length) return plans;
+
+  // Cards tagged with one rent per open unit.
+  for (const tag of Array.from(html.matchAll(/<[a-z0-9]+\b[^>]*\bdata-rent="[\d.,\s]*"[^>]*>/gi))) {
+    if (plans.length >= SITE_FLOORPLAN_LIMIT) break;
+    const name = cleanPlanName(attr(tag[0], "data-title") ?? attr(tag[0], "data-name") ?? "");
+    const text = nearby((tag.index ?? 0) + tag[0].length);
+    const classBeds = /\bbed-(\d)\b/.exec(attr(tag[0], "class") ?? "")?.[1] ?? null;
+    const textBeds = /\b(studio)\b|(\d)\s*(?:bed(?:room)?s?|br|bd)\b/i.exec(text);
+    const beds = saneBeds(classBeds !== null ? Number(classBeds) : textBeds ? (textBeds[1] ? 0 : Number(textBeds[2])) : null);
+    const rents = (attr(tag[0], "data-rent") ?? "").split(",").map((part) => saneRent(num(part.trim()))).filter((n): n is number => n !== null);
+    if (!name || beds === null || rents.length === 0) continue;
+    const days = (attr(tag[0], "data-dates") ?? "").split(",").map((part) => dayOf(Number(part.trim()))).filter((d): d is string => d !== null).sort();
+    const openNow = days.some((day) => day <= today);
+    const rentMin = Math.min(...rents);
+    plans.push({ name, beds, baths: bathsIn(text), sqft: saneSqft(num(attr(tag[0], "data-sqft"))) ?? sqftIn(text), rentMin, rentMax: Math.max(...rents) !== rentMin ? Math.max(...rents) : null, availableFrom: openNow ? null : days[0] ?? null, availableCount: rents.length, availableNow: openNow });
+  }
+  return plans;
+}
+
+/** Floor plans from schema.org data (FloorPlan, Apartment, Accommodation, Suite), then from the page's own floor plan data, then from plain "1 Bed | 1 Bath | 650 Sq Ft | $1,200" lines. */
+export function findFloorplans(html: string, now: number = Date.now()): SiteFloorplan[] {
   const plans: SiteFloorplan[] = [];
   const seen = new Set<string>();
   const add = (plan: SiteFloorplan) => {
@@ -247,6 +353,26 @@ export function findFloorplans(html: string): SiteFloorplan[] {
       availableFrom: isoDate((offers as Record<string, unknown> | undefined)?.availabilityStarts ?? object.availabilityStarts),
       ...offerAvailability(offers as Record<string, unknown> | undefined),
     });
+  }
+  // What the page's own data says fills in a plan already found (rent, openings, size) and adds the ones not found.
+  const embedded = findEmbeddedFloorplans(html, now);
+  if (embedded.length) {
+    for (const extra of embedded) {
+      const index = plans.findIndex((plan) => plan.beds === extra.beds && planNameKey(plan.name) === planNameKey(extra.name));
+      if (index < 0) { add(extra); continue; }
+      const first = plans[index];
+      plans[index] = {
+        ...first,
+        baths: first.baths ?? extra.baths,
+        sqft: first.sqft ?? extra.sqft,
+        rentMin: first.rentMin ?? extra.rentMin,
+        rentMax: first.rentMin === null ? extra.rentMax : first.rentMax,
+        availableFrom: first.availableFrom ?? extra.availableFrom,
+        availableCount: first.availableCount ?? extra.availableCount,
+        availableNow: first.availableNow || extra.availableNow,
+      };
+    }
+    return plans;
   }
   if (plans.length) return plans;
   // No structured data: read lines that state beds, baths and at least size or rent together.

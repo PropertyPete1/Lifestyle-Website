@@ -157,7 +157,9 @@ export default function ApartmentsAdmin() {
 
     <section className="mt-12 border-t border-border pt-8" data-robot-setting={robot.data ? robot.data.mode : "loading"}>
       <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">Texting robot</h2>
-      <p className="mt-2 text-base text-muted-foreground">The robot cannot send a text yet: no phone is connected and there is no setting here that sends. Practice lets it write what it would text each new renter from your forms, so you can read it on the Robot tab of the agent office and try it on made-up renters. The first real text waits for your own go.</p>
+      <p className="mt-2 text-base text-muted-foreground">{robot.data?.liveBuilt
+        ? "The robot is off until you turn it on. Practice lets it write what it would text each new renter from your forms, so you can read it on the Robot tab of the agent office and try it on made-up renters; nothing is sent. Real texting is the box further down: it stays off until you type the word yourself, and this site never sends a text by itself. Only the helper on your own Mac can, through your Messages app."
+        : "The robot cannot send a text yet: no phone is connected and there is no setting here that sends. Practice lets it write what it would text each new renter from your forms, so you can read it on the Robot tab of the agent office and try it on made-up renters. The first real text waits for your own go."}</p>
       <p className="mt-4 text-lg font-semibold text-foreground">{robot.data ? (robot.data.mode === "live" ? `Live: ${SEND_MODE_LABELS[robot.data.send]}.` : robot.data.mode === "practice" ? "Practice: it writes, nothing is sent." : "Off: it reads nothing and writes nothing.") : "Loading…"}</p>
       {robot.data && <Button type="button" variant="outline" disabled={setRobot.isPending} className="mt-3 min-h-12 px-6 text-base" onClick={() => setRobot.mutate({ mode: robot.data.mode === "off" ? "practice" : "off" })} data-robot-setting-toggle="true">{setRobot.isPending ? "Saving…" : robot.data.mode === "off" ? "Turn practice on" : "Turn it off"}</Button>}
       {robot.data && !robot.data.liveBuilt && <p className="mt-4 rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground" data-robot-live="not-built">Real texting from your phone is still being built. It cannot be turned on from here yet, and it will stay off until it is finished and you say go.</p>}
@@ -179,7 +181,7 @@ export default function ApartmentsAdmin() {
 
       <div className="mt-8" data-robot-mac-setting={mac.data ? (mac.data.connected ? "connected" : "none") : "loading"}>
         <h3 className="font-serif text-xl font-semibold text-foreground">Your Mac (practice)</h3>
-        <p className="mt-2 text-base text-muted-foreground">A small helper on your Mac can ask this site for the practice texts you approved on the Robot tab and show them to you. It sends nothing and does not open Messages. It is only ever given made-up practice renters; a real renter's number never leaves this site.</p>
+        <p className="mt-2 text-base text-muted-foreground">A small helper on your Mac asks this site what is waiting. Run plainly, it is the practice helper: it shows the practice texts you approved on the Robot tab, sends nothing, does not open Messages, and is only ever given made-up practice renters.{robot.data?.liveBuilt ? " Run with --live, and only while the robot is live here, it hands approved texts to your Messages app and reads replies from renters who have a robot conversation. It reads nothing else on your Mac." : " A real renter's number never leaves this site."}</p>
         <p className="mt-3 text-lg font-semibold text-foreground">{mac.data ? (mac.data.connected ? (mac.data.seenAt ? `A key is made. Your Mac last asked ${new Date(mac.data.seenAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" })}.` : "A key is made. Your Mac has not asked yet.") : "No key yet.") : "Loading…"}</p>
         {macKey && <div className="mt-3 rounded-2xl border border-gold/70 bg-secondary p-4" data-robot-mac-key="shown">
           <p className="text-sm font-semibold text-foreground">Your Mac's key. Copy it now: it is shown this one time only.</p>
@@ -192,6 +194,7 @@ export default function ApartmentsAdmin() {
             <li>On your Mac, open Terminal and type <span className="font-mono text-foreground">nano ~/.ldr-robot-key</span>. Paste the key, save and close.</li>
             <li>Type <span className="font-mono text-foreground">chmod 600 ~/.ldr-robot-key</span> so only you can read it.</li>
             <li>Run the practice helper (the file apartments-robot-mac-helper.mjs). It shows what is waiting and sends nothing.</li>
+            {robot.data?.liveBuilt && <li>For real texting, later and only on your go: on your iPhone turn on Text Message Forwarding for this Mac; on the Mac give Terminal "Full Disk Access" (System Settings, Privacy &amp; Security) so replies can be read; keep the Mac awake; then run the helper with <span className="font-mono text-foreground">--live</span> at the end. If it cannot read replies it sends nothing.</li>}
           </ol>
           <p className="mt-2 text-xs text-muted-foreground">Do not paste this key into a chat, an email or a text. If it gets out, make a new one here and the old one stops working.</p>
         </div>}

@@ -63,8 +63,9 @@ function world(options: { mode?: RobotMode; list?: ListPick; leads?: Record<numb
 const jamie = { inquiryId: 5, locatorTeamId: null, name: "Jamie Rivera", phoneE164: "+12105550123" };
 
 describe("the robot's switch", () => {
-  it("is off unless the setting says practice, and a stored 'live' is off", () => {
-    expect([null, undefined, "", "off", "on", "live", "LIVE", "Practice", "practice "].map(robotMode)).toEqual(["off", "off", "off", "off", "off", "off", "off", "off", "off"]);
+  it("is off unless the setting says exactly practice (or exactly live, which only the typed word can store)", () => {
+    expect([null, undefined, "", "off", "on", "LIVE", "Practice", "practice "].map(robotMode)).toEqual(["off", "off", "off", "off", "off", "off", "off", "off"]);
+    expect(robotMode("live")).toBe("live");
     expect(robotMode("practice")).toBe("practice");
     expect(ROBOT_MODES).toEqual(["off", "practice"]);
   });

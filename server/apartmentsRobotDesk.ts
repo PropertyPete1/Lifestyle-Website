@@ -12,7 +12,7 @@ import { dropWaiting, hasWaitingText, writeLive, type LiveExtras } from "./apart
  * NOTHING HERE CAN SEND A TEXT. This file reads and writes the two robot tables through `RobotStore` and asks the
  * rules (shared/apartmentsRobot.ts) what to write next. "off" (the default): nothing is read, nothing is
  * written. "practice": the robot writes what it WOULD say as `practice` lines for Peter to read. "live" (queue
- * item 11; cannot be picked until it is all built): a real renter's step is handed to ./apartmentsRobotSend.ts,
+ * item 11; off until Peter types the word on the owner's page): a real renter's step is handed to ./apartmentsRobotSend.ts,
  * which keeps texts waiting for Peter's tap or his Mac. No line is marked approved or sent by this file, and no
  * phone, text service or network is reachable from it. A test fails if one is added.
  */

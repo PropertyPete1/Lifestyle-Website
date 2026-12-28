@@ -10,7 +10,7 @@ import { getDb, getSiteSettings } from "./db";
  * The real-send side on the site's own database (queue item 11, Dec 28, 2026): how texts go, changing one text's
  * state, and making a renter's real list. Like the rest of the robot's site side this sends nothing and calls
  * nothing: it reads one site setting and writes the robot's messages table and the client lists table. None of
- * it is reached unless the robot's mode is "live", which cannot be picked yet.
+ * it is reached unless the robot's mode is "live", which is off until Peter types the word on the owner's page.
  */
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;

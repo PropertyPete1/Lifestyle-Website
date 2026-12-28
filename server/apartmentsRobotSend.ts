@@ -17,8 +17,8 @@ import type { MacStore, MacText } from "./apartmentsRobotMac";
  *    picked "send on its own", approved with a random wait;
  *  - the conversation moves on only when the Mac reports the text really went;
  *  - every rule is checked again at the moment a text is handed to the Mac.
- * None of it runs unless the robot's mode is "live", and live cannot be picked until `ROBOT_LIVE_BUILT` is true
- * (shared/apartmentsRobotDesk.ts). This file never calls out and runs no program; a test holds it to that.
+ * None of it runs unless the robot's mode is "live", which only Peter can turn on (and only while `ROBOT_LIVE_BUILT`
+ * in shared/apartmentsRobotDesk.ts is true). This file never calls out and runs no program; a test holds it to that.
  */
 
 export type LiveExtras = {

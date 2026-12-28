@@ -15,9 +15,9 @@ import { MAC_APPROVAL_GOOD_FOR_MS, MAC_HAND_OUT_AGAIN_MS, MAC_REPORT_LIMIT, type
  *  - whether an approved text of a REAL renter may be handed to Peter's Mac right now (every rule checked again);
  *  - what the Mac may report back in live, and what a conversation becomes once a text really went.
  *
- * LIVE CANNOT BE TURNED ON YET. `ROBOT_LIVE_BUILT` is false until every part of item 11 is built and tested; while
- * it is false a stored "live" reads as off everywhere. Even after that, only Peter turns live on, and the first
- * real text needs his own go.
+ * LIVE IS OFF BY DEFAULT. Only Peter turns it on, by typing the word on the owner's page, and he also has to pick
+ * how texts go and run the helper on his own Mac with --live. The first real text needs his own go. Setting
+ * `ROBOT_LIVE_BUILT` to false makes a stored "live" read as off everywhere at once.
  */
 
 export { ROBOT_LIVE_BUILT } from "./apartmentsRobotDesk";

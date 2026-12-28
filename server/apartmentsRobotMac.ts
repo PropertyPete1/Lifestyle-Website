@@ -171,7 +171,7 @@ export type MacDoorAnswer = { status: number; json: Record<string, unknown> };
 export async function handleMacCall(deps: MacDoorDeps | null, token: string | null, body: string, now: Date): Promise<MacDoorAnswer> {
   if (!deps) return { status: 503, json: { ok: false, error: "unavailable" } };
   if (!macKeyMatches(token, deps.keyHash)) return { status: 401, json: { ok: false, error: "unauthorized" } };
-  // Live (queue item 11; cannot be picked until it is all built): real renters' approved texts, and "sent" is taken back.
+  // Live (queue item 11; off until Peter types the word): real renters' approved texts, and "sent" is taken back.
   if ((await deps.mac.mode()) === "live") {
     const live = readMacLiveCall(body);
     if ("error" in live) return { status: 400, json: { ok: false, error: live.error } };

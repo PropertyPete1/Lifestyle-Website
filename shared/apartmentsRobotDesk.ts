@@ -16,13 +16,17 @@ import {
 /** The one site setting for the robot. */
 export const ROBOT_SETTING = "apartments.robot";
 /**
- * The modes the owner's page can set today. "live" (queue item 11, the real-send side) is a mode the rules know
- * but nobody can pick yet: it joins this list only when `ROBOT_LIVE_BUILT` is true.
+ * The modes the owner's plain switch can set. "live" (queue item 11, the real-send side) is never in this list:
+ * it has its own door, which wants the word typed in (`switchRobot` in server/apartmentsRobotSend.ts).
  */
 export const ROBOT_MODES = ["off", "practice"] as const;
 export type RobotMode = (typeof ROBOT_MODES)[number] | "live";
-/** False until every part of queue item 11 is built and tested. While false, a stored "live" reads as off everywhere. */
-export const ROBOT_LIVE_BUILT: boolean = false;
+/**
+ * True since Dec 28, 2026: every part of queue item 11 is built and tested (with stand-ins; never on a real Mac).
+ * Set it to false and a stored "live" reads as off everywhere, at once. Live is still OFF by default: only Peter
+ * turns it on, by typing the word on the owner's page, and the first real text needs his own go.
+ */
+export const ROBOT_LIVE_BUILT: boolean = true;
 /** Off unless the setting says exactly "practice", or "live" once live is built. Anything else is off. */
 export const robotMode = (value: string | null | undefined): RobotMode => (value === "practice" ? "practice" : value === "live" && ROBOT_LIVE_BUILT ? "live" : "off");
 

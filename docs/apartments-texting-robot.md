@@ -1,6 +1,6 @@
 # Apartments: the texting robot (queue item 7)
 
-Started Dec 24, 2026. **Nothing here sends a text.** The first real text needs Peter's own go in chat.
+Started Dec 24, 2026. **The site sends no text by itself.** Since Dec 28 the real-send side is built and OFF: a text can only go from the helper on Peter's own Mac, after he types LIVE on the owner's page. The first real text needs his own go in chat.
 
 ## What Peter asked for (Dec 23, 2026)
 
@@ -82,11 +82,43 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
      the practice helper it always was.
    - Files: `shared/apartmentsRobotSend.ts`, `server/apartmentsRobotSend.ts`, `server/apartmentsRobotSendLive.ts`,
      tests `server/apartmentsRobotSend.test.ts` and `server/apartmentsRobotHelper.test.ts`; migration 0043.
-   - Left before it can be turned on: his voice in the texts, a look at the live screens in a test browser, one
-     end-to-end run with stand-in programs, then the lock comes off. After that it still waits for his go.
+   - Finished Dec 28 evening: his voice, the live screens walked in a test browser, one end-to-end run with
+     stand-in programs, and the lock is off. It is still OFF until he types LIVE, and it still waits for his go.
+   - The helper reads replies before it sends. If it cannot read them it sends nothing, so a STOP is always seen
+     first. A text for someone who has just written is held back and thrown away.
    - For Peter's Mac when the day comes: Messages signed in, iPhone "Text Message Forwarding" on for this Mac,
      Terminal given "Full Disk Access" (so the helper can read replies), the Mac awake, then
      `node apartments-robot-mac-helper.mjs --live`. None of this has run on a real Mac.
+
+## What it texts, in Peter's voice (Dec 28, 2026; his to change)
+
+Peter: the robot "needs to make sure it acts like me". These go from his own phone, so they are short and in the
+first person. One line did not change and will not: asked if it is a bot or a real person, it says it is automated.
+
+- Hello: "Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. Want me to send a few that
+  fit? Reply STOP to opt out."
+- The list: "Jamie, here are 5 I'd look at: [link] Tap the heart on any you like and I'll set up a tour."
+- Nudge after a day: "Hey Jamie, any of these catch your eye? [link] Reply STOP to opt out." With no list yet:
+  "Hey Jamie, still looking for a place? Say yes and I'll send a few. Reply STOP to opt out."
+- Who is this: "It's Peter Allen with Lifestyle Design Realty. I'm a licensed Texas agent and I help with apartments
+  and tours. Want me to call you?"
+- Are you a bot (UNCHANGED): "I'm an automated assistant for Peter Allen at Lifestyle Design Realty. Peter is a real
+  person and reads these. Want him to call you?"
+- Call me: "You got it. I'll call you soon." (and Peter is told to call)
+- Wants a tour: "Good pick, Jamie. I'll let The Oaks know you're coming through me. What day and time work for a
+  tour?"
+- A complex he takes them to himself: "Jamie, I'll take you through The Oaks myself. Which works: Wednesday at 9 AM
+  or Saturday at 11 AM?"
+- Tour set: "You're set: The Oaks, Saturday at 10 AM. Bring a photo ID. Text me if anything changes."
+- Day after the tour: "Hey Jamie, how did The Oaks go? If you liked it I can help with the application. If not I'll
+  send a few more."
+- Something it does not understand: "Good question. Let me check and I'll text you back." (and Peter is told)
+- STOP (unchanged): "You're unsubscribed from Lifestyle Design Realty apartment texts. No more messages will be
+  sent. Reply START to get them again."
+
+A point for Peter, not a lawyer's view: these read as him, and they are sent by a program. The form's consent line
+says "including automated texts", and the robot says it is automated when asked. Worth showing this list to the
+brokerage's attorney along with the texting-law question below.
 
 ## Things for Peter to decide (the build does not wait on these)
 

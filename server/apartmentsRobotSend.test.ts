@@ -22,7 +22,7 @@ import { approveLive, dropLive, handOutLive, switchRobot, takeBackLive, takeRepo
 /*
  * Made-up renters only, kept in memory. NO TEXT IS SENT HERE: there is no phone, no Mac and no network in these
  * tests. "The Mac" is the test calling the same two functions the Mac's door calls. The mode is forced to "live"
- * in the made-up store; on the real site live cannot be picked yet (the first test holds that).
+ * in the made-up store; on the real site live is off until Peter types the word (the first tests hold that).
  */
 const NOON = new Date("2026-12-28T18:00:00Z"); // noon Central, a Monday
 const SECOND = 1000;
@@ -104,10 +104,11 @@ function world(options: { mode?: RobotMode; send?: SendMode; lead?: (DeskLead & 
   return { desk, mac, deps, state, threads, messages, row, out, notes, lead, macRound, hears };
 }
 
-describe("live cannot be turned on yet", () => {
-  it("a stored 'live' reads as off, the owner's page cannot pick it, and no way of sending is picked by default", () => {
-    expect(ROBOT_LIVE_BUILT).toBe(false);
-    expect(robotMode("live")).toBe("off");
+describe("live is off until Peter turns it on", () => {
+  it("only the exact word 'live' in the setting is live, the plain switch cannot say it, and no way of sending is picked by default", () => {
+    expect(ROBOT_LIVE_BUILT).toBe(true);
+    expect(robotMode("live")).toBe("live");
+    for (const value of [null, undefined, "", "LIVE", "Live", "on", "true", "live ", "auto", "approve"]) expect(robotMode(value)).toBe("off");
     expect(ROBOT_MODES).toEqual(["off", "practice"]);
     expect(sendMode(null)).toBe("off");
     expect(sendMode("yes")).toBe("off");

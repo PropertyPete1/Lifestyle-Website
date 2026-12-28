@@ -15,6 +15,7 @@ import {
   plansCheckedOn,
   presentCommission,
   rentByBeds,
+  forRenter,
   toLocatorApartment,
   toPublicApartment,
 } from "../shared/apartments";
@@ -169,6 +170,24 @@ describe("what a renter receives", () => {
     expect(named.title).toBe(SECRET.name);
     expect(named.named).toEqual({ name: SECRET.name, managementCompany: SECRET.managementCompany, address: SECRET.address, zip: SECRET.zip, websiteUrl: SECRET.websiteUrl, phone: SECRET.phone });
     expect(named.lat).toBe(29.634512);
+  });
+
+  it("never sends a renter the complex's own website or office phone, named or not (Peter, Dec 28 2026: one site for customers, ours)", () => {
+    const sent = forRenter(toPublicApartment(fullRow(), "named"));
+    const json = JSON.stringify(sent);
+    expect(json).not.toContain("zzsite.example");
+    expect(json).not.toContain(SECRET.phone);
+    expect(sent.named).toEqual({ name: SECRET.name, managementCompany: SECRET.managementCompany, address: SECRET.address, zip: SECRET.zip, websiteUrl: null, phone: null });
+    expect(forRenter(toPublicApartment(fullRow(), "hidden")).named).toBeNull();
+    // The team's side still has them: the agent office and the site reader need both.
+    expect(JSON.stringify(toLocatorApartment(fullRow()))).toContain("zzsite.example");
+  });
+
+  it("the two renter routes pass everything they send through forRenter", async () => {
+    const { readFileSync } = await import("node:fs");
+    const router = readFileSync(new URL("./apartmentsRouter.ts", import.meta.url), "utf8");
+    expect(router).toContain(".map((apartment) => forRenter(who.subscriber ? forSubscriberClient(apartment) : apartment))");
+    expect(router).toContain("return forRenter(who?.subscriber ? forSubscriberClient(apartment) : apartment);");
   });
 
   it("cleans the amenities list and carries the second-chance flags", () => {

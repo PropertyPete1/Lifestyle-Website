@@ -229,6 +229,15 @@ export function presentFloorplan(row: ApartmentFloorplan): PublicFloorplan {
 export type PresentExtras = { floorplans?: readonly ApartmentFloorplan[]; photos?: readonly PublicPhoto[]; summaryFloorplans?: readonly ApartmentFloorplan[] };
 
 /** The only way a community becomes something a renter receives. */
+/**
+ * What a RENTER's browser is sent. Peter, Dec 28 2026: there is one apartment site for customers, ours, and a renter is never
+ * sent to the complex's own website. The complex's website and office phone stay on the team's side only (the site reader and
+ * the agent office use them), so they are taken out of everything a renter's page receives, shown or not.
+ */
+export function forRenter<T extends { named: PublicApartment["named"] }>(apartment: T): T {
+  return apartment.named ? { ...apartment, named: { ...apartment.named, websiteUrl: null, phone: null } } : apartment;
+}
+
 export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, extras: PresentExtras = {}): PublicApartment {
   const lat = toNumber(row.lat);
   const lng = toNumber(row.lng);

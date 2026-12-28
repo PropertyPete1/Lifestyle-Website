@@ -33,6 +33,7 @@ import {
   type PublicPhoto,
   type RevealMode,
   renterOrder,
+  forRenter,
 } from "../shared/apartments";
 import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, validateAnswers, STARTER_FIELDS } from "../shared/apartmentsForms";
 import { officeSummary } from "../shared/apartmentsOffice";
@@ -307,7 +308,7 @@ export const apartmentsRouter = router({
       // were checked (the detail query has the plans themselves); a sent list is short, so it carries everything.
       .map((row) => toPublicApartment(row, reveal, picks ? { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) } : { photos: (extras.photos.get(row.id) ?? []).slice(0, 3), summaryFloorplans: extras.floorplans.get(row.id) }))
       // The free movers offer is this brokerage's own: an outside agent's client is never promised it.
-      .map((apartment) => (who.subscriber ? forSubscriberClient(apartment) : apartment))
+      .map((apartment) => forRenter(who.subscriber ? forSubscriberClient(apartment) : apartment))
       .filter((apartment) => picks ? true : matchesFilters(apartment, input?.filters ?? {}));
     if (who.list) {
       await db.update(apartmentClientLists).set({ openedAt: who.list.openedAt ?? new Date(), openCount: sql`${apartmentClientLists.openCount} + 1` }).where(eq(apartmentClientLists.id, who.list.id));
@@ -334,7 +335,7 @@ export const apartmentsRouter = router({
     const reveal: RevealMode = who?.list ? "named" : await revealMode();
     const extras = await extrasFor(db, [row.id]);
     const apartment = toPublicApartment(row, reveal, { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) });
-    return who?.subscriber ? forSubscriberClient(apartment) : apartment;
+    return forRenter(who?.subscriber ? forSubscriberClient(apartment) : apartment);
   }),
 
   /** A locator's lead form, as the renter sees it: the questions and whose form it is. Nothing else about the locator. */

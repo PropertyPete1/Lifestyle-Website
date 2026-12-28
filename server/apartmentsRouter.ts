@@ -64,10 +64,11 @@ import { currentRobotMode, openRobotThreadFor, robotHeartFor } from "./apartment
 import { makeRobotRouter } from "./apartmentsRobotRouter";
 import { ROBOT_OPEN_HOURS_SETTING, TOUR_HOURS, WEEK_DAYS, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { macKeyStatus, makeMacKey, removeMacKey, wipeRealPractice } from "./apartmentsRobotMacLive";
-import { refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
+import { photoGapStatus, refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
 import { SHEET_SYNC_SETTING } from "../shared/apartmentsSheetSync";
 import { sheetLookNow, sheetNoticeFor, sheetSyncStatus } from "./apartmentsSheetSyncLive";
 import { mapPinStatus, placeMapPinsNow } from "./apartmentsMapPins";
+import { HAND_PHOTO_KINDS, HAND_PHOTO_LIMIT, HAND_PHOTO_MESSAGES, addPhotoByHand } from "./apartmentsPhotoUpload";
 import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, marketForCity, newHandle, newToken, parseBulkCommissions, parseHandles, shownToRenters, sortByPay, toggleLoved } from "./apartmentsService";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { agentForLead, agentForTeamId, type DealsAgent } from "./dealsClientLinks";
@@ -673,6 +674,66 @@ export const apartmentsRouter = router({
       return { ...refreshState(row.id), lastReadAt: row.lastSyncAt?.toISOString() ?? null };
     }),
 
+    /**
+     * The photos on one community, for the edit sheet: the ones read from the community's own page and the ones
+     * added by hand, shown and hidden. Team only. The address of each is our own copy, never the community's site.
+     */
+    communityPhotos: publicProcedure.input(z.object({ handle: handleInput })).query(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select({ id: apartmentCommunities.id }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+      const { storageGet } = await import("./storage");
+      const rows = await db.select({ id: apartmentPhotos.id, storageKey: apartmentPhotos.storageKey, sourceUrl: apartmentPhotos.sourceUrl, caption: apartmentPhotos.caption, kind: apartmentPhotos.kind, active: apartmentPhotos.active })
+        .from(apartmentPhotos).where(eq(apartmentPhotos.communityId, row.id)).orderBy(asc(apartmentPhotos.sortOrder), asc(apartmentPhotos.id)).limit(200);
+      const photos = await Promise.all(rows.filter((photo) => photo.storageKey).map(async (photo) => ({ id: photo.id, url: (await storageGet(photo.storageKey as string)).url, caption: photo.caption ?? null, kind: photo.kind, shown: photo.active, byHand: !photo.sourceUrl })));
+      return { photos, shown: photos.filter((photo) => photo.shown).length, limit: HAND_PHOTO_LIMIT };
+    }),
+
+    /**
+     * Adds one photo by hand: for a community whose own page a program may not read (it checks its visitors are
+     * people, or asks programs to stay out; that is never worked around). The picture is checked on the server
+     * by its own bytes, kept whole, and saved as our own copy. Pay, contacts and everything else are untouched.
+     */
+    addPhoto: publicProcedure.input(z.object({ handle: handleInput, data: z.string().min(40).max(17_000_000), caption: z.string().max(300).nullish(), kind: z.enum(HAND_PHOTO_KINDS).default("other") })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select({ id: apartmentCommunities.id }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+      const { storagePut } = await import("./storage");
+      const { preparePhoto } = await import("./apartmentsSiteImport");
+      const result = await addPhotoByHand({
+        existing: async (communityId) => {
+          const have = await db.select({ storageKey: apartmentPhotos.storageKey, active: apartmentPhotos.active, sortOrder: apartmentPhotos.sortOrder }).from(apartmentPhotos).where(eq(apartmentPhotos.communityId, communityId));
+          return { keys: have.map((photo) => photo.storageKey).filter((key): key is string => Boolean(key)), shown: have.filter((photo) => photo.active).length, lastOrder: have.reduce((highest, photo) => Math.max(highest, photo.sortOrder), -1) };
+        },
+        prepare: preparePhoto,
+        store: (key, data) => storagePut(key, data, "image/webp", { unique: false }),
+        insert: async (photo) => (await db.insert(apartmentPhotos).values({ ...photo, sourceUrl: null }).$returningId())[0].id,
+      }, { communityId: row.id, data: input.data, caption: input.caption, kind: input.kind });
+      if (!result.ok) throw new TRPCError({ code: result.problem === "not_saved" ? "INTERNAL_SERVER_ERROR" : "BAD_REQUEST", message: result.message });
+      return { ok: true as const, id: result.id };
+    }),
+
+    /** Hides a photo from renters, or shows it again. Nothing is deleted, and a hidden photo is not read in again from the community's page. */
+    showPhoto: publicProcedure.input(z.object({ handle: handleInput, photoId: z.number().int().positive(), shown: z.boolean() })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      await requireLocator(ctx.req);
+      const db = await requireDb();
+      const [row] = await db.select({ id: apartmentCommunities.id }).from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
+      if (!row) throw new TRPCError({ code: "NOT_FOUND" });
+      const [photo] = await db.select({ id: apartmentPhotos.id }).from(apartmentPhotos).where(and(eq(apartmentPhotos.id, input.photoId), eq(apartmentPhotos.communityId, row.id))).limit(1);
+      if (!photo) throw new TRPCError({ code: "NOT_FOUND" });
+      if (input.shown) {
+        const shownNow = await db.select({ id: apartmentPhotos.id }).from(apartmentPhotos).where(and(eq(apartmentPhotos.communityId, row.id), eq(apartmentPhotos.active, true)));
+        if (shownNow.length >= HAND_PHOTO_LIMIT) throw new TRPCError({ code: "BAD_REQUEST", message: HAND_PHOTO_MESSAGES.full });
+      }
+      await db.update(apartmentPhotos).set({ active: input.shown }).where(eq(apartmentPhotos.id, photo.id));
+      return { ok: true as const, shown: input.shown };
+    }),
+
     /** The client type-ahead in the leasing tools. A locator finds their own Follow Up Boss contacts; a team lead finds anyone's. */
     searchClients: publicProcedure.input(z.object({ query: z.string().trim().max(80) })).query(async ({ input, ctx }) => {
       dealsPublicHeaders(ctx.res);
@@ -1147,6 +1208,8 @@ export const apartmentsRouter = router({
      * Map pins (queue item 10). Paying communities with a street address and no coordinates are looked up through the
      * site's own map connection, 25 a press at most, only when the owner presses. Counts only come back.
      */
+    /** Paying communities with no photo, and why (names and counts only). */
+    photoGaps: adminProcedure.query(async () => photoGapStatus()),
     mapPins: adminProcedure.query(async () => mapPinStatus()),
     placeMapPins: adminProcedure.mutation(async () => placeMapPinsNow()),
     /** The two payment keys: whether each is saved and how it ends. Never a key. */

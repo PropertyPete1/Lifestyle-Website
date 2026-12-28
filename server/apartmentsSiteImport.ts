@@ -4,6 +4,7 @@ import { and, eq, isNotNull, ne, or, lt, isNull, asc } from "drizzle-orm";
 import { apartmentCommunities, apartmentFloorplans, apartmentPhotos, type ApartmentCommunity } from "../drizzle/schema";
 import { SITE_PAGE_BUDGET, SITE_USER_AGENT, findPages, isPrivateAddress, mergeReadings, photoIdentity, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, type SitePhoto, type SiteReading } from "./apartmentsSiteParse";
 import { centralDate } from "@shared/apartments";
+import { PHOTO_READS_SETTING, notePhotoRead, photoGaps, readPhotoReads, type PhotoGaps, type PhotoReadOutcome } from "@shared/apartmentsPhotoGaps";
 import { getDb } from "./db";
 import { storagePut } from "./storage";
 
@@ -34,12 +35,13 @@ const defaultResolve: Resolver = async (host) => (await lookup(host, { all: true
 const defaultWait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 export class SiteVisitError extends Error {
-  constructor(public readonly reason: "unsafe_address" | "blocked_by_robots" | "unavailable" | "not_a_page" | "too_large" | "left_the_site") { super(reason); }
+  constructor(public readonly reason: "unsafe_address" | "blocked_by_robots" | "bot_check" | "unavailable" | "not_a_page" | "too_large" | "left_the_site") { super(reason); }
 }
 
 export const SITE_VISIT_MESSAGES: Record<SiteVisitError["reason"], string> = {
   unsafe_address: "That website address cannot be read. Check it starts with https:// and is the community's own site.",
   blocked_by_robots: "That website asks not to be read by programs, so nothing was taken. Add the details by hand.",
+  bot_check: "That website checks that a visitor is a person, so a program may not read it. Nothing was taken. Add the details by hand.",
   unavailable: "That website did not answer. Try again later.",
   not_a_page: "That address is not a web page.",
   too_large: "That page is too large to read.",
@@ -71,7 +73,19 @@ async function readCapped(response: Response, max: number): Promise<Buffer> {
 }
 
 /** One GET with our user agent: host checked, redirects by hand (three at most), size capped. `stay` keeps redirects on one site. */
-export async function politeGet(raw: string, options: { accept: string; maxBytes: number; timeoutMs: number; stay?: URL }, deps: SiteDeps = {}): Promise<{ url: URL; body: Buffer; contentType: string; status: number }> {
+/**
+ * A refusal that is a check for a person ("Just a moment...", a puzzle to solve) rather than a plain "no".
+ * It is only ever recognised so the community can be listed for a person to add photos by hand.
+ * Nothing here answers, waits out or gets around such a check.
+ */
+const BOT_CHECK_WORDS = /(just a moment|attention required|verify(?:ing)? (?:that )?you are (?:a )?human|are you (?:a )?human|checking your browser|enable javascript and cookies|captcha|pardon our interruption|access to this page has been denied|request unsuccessful\. incapsula)/i;
+export function looksLikeBotCheck(status: number, headers: { get(name: string): string | null }, body: string): boolean {
+  if (![401, 403, 429, 503].includes(status)) return false;
+  if ((headers.get("cf-mitigated") ?? "").toLowerCase().includes("challenge")) return true;
+  return BOT_CHECK_WORDS.test(body.slice(0, 20_000));
+}
+
+export async function politeGet(raw: string, options: { accept: string; maxBytes: number; timeoutMs: number; stay?: URL }, deps: SiteDeps = {}): Promise<{ url: URL; body: Buffer; contentType: string; status: number; botCheck?: boolean }> {
   const fetcher = deps.fetcher ?? fetch;
   const resolve = deps.resolve ?? defaultResolve;
   let url = safeSiteUrl(raw);
@@ -90,7 +104,13 @@ export async function politeGet(raw: string, options: { accept: string; maxBytes
       continue;
     }
     const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-    if (!response.ok) { await response.body?.cancel(); return { url, body: Buffer.alloc(0), contentType, status: response.status }; }
+    if (!response.ok) {
+      // The start of a refusal is read once, only to tell a check for a person from a plain "no". It is never answered.
+      let said = "";
+      if (contentType.includes("html") && [401, 403, 429, 503].includes(response.status)) { try { said = (await readCapped(response, 60_000)).toString("utf8"); } catch { /* too long to matter */ } }
+      else await response.body?.cancel();
+      return { url, body: Buffer.alloc(0), contentType, status: response.status, botCheck: looksLikeBotCheck(response.status, response.headers, said) };
+    }
     return { url, body: await readCapped(response, options.maxBytes), contentType, status: response.status };
   }
   throw new SiteVisitError("unavailable");
@@ -124,7 +144,7 @@ export async function visitSite(rawUrl: string, deps: SiteDeps = {}): Promise<Si
   const readOne = async (address: string, required: boolean) => {
     try {
       const page = await politeGet(address, { accept: "text/html,application/xhtml+xml", maxBytes: PAGE_MAX_BYTES, timeoutMs: PAGE_TIMEOUT_MS, stay: home }, deps);
-      if (page.status !== 200) throw new SiteVisitError("unavailable");
+      if (page.status !== 200) throw new SiteVisitError(page.botCheck ? "bot_check" : "unavailable");
       if (!page.contentType.includes("html")) throw new SiteVisitError("not_a_page");
       const html = page.body.toString("utf8");
       readings.push(readPage(html, page.url.toString()));
@@ -199,6 +219,7 @@ export async function refreshCommunityFromSite(communityId: number, options: { f
   try { visit = await visitSite(community.websiteUrl, deps); } catch (error) {
     const reason = error instanceof SiteVisitError ? error.reason : "unavailable";
     await db.update(apartmentCommunities).set({ lastSyncAt: new Date() }).where(eq(apartmentCommunities.id, community.id));
+    if (!(await hasPhotos(community.id))) await recordPhotoRead(community.id, { ok: false, reason });
     return { ok: false, reason, message: SITE_VISIT_MESSAGES[reason] };
   }
   const { reading } = visit;
@@ -238,7 +259,39 @@ export async function refreshCommunityFromSite(communityId: number, options: { f
     ...(reading.floorplans.length ? { bedsMin: ranges.bedsMin, bedsMax: ranges.bedsMax, sqftMin: ranges.sqftMin, sqftMax: ranges.sqftMax, ...(ranges.rentMin !== null ? { rentMin: ranges.rentMin, rentMax: ranges.rentMax } : {}) } : {}),
     ...(specialChanged ? { specials: reading.special, specialsUpdatedAt: now } : {}),
   }).where(eq(apartmentCommunities.id, community.id));
+  await recordPhotoRead(community.id, { ok: true, found: reading.photos.length, total: existing.length + photosAdded });
   return { ok: true, pages: visit.pages.length, floorplans: reading.floorplans.length, photosAdded, photosKept: existing.length, special: reading.special, specialChanged };
+}
+
+async function hasPhotos(communityId: number): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return true;
+  const rows = await db.select({ id: apartmentPhotos.id }).from(apartmentPhotos).where(and(eq(apartmentPhotos.communityId, communityId), eq(apartmentPhotos.active, true))).limit(1);
+  return rows.length > 0;
+}
+
+/**
+ * Notes why a community came away with no photo (or clears its note once it has one), for the owner's
+ * list. Kept in one site setting, so no new table. A note that cannot be saved never fails the read.
+ */
+async function recordPhotoRead(communityId: number, outcome: PhotoReadOutcome) {
+  try {
+    const { getSiteSettings, setSiteSetting } = await import("./db");
+    const before = (await getSiteSettings([PHOTO_READS_SETTING]))[0]?.value ?? null;
+    const reads = readPhotoReads(before);
+    const after = JSON.stringify(notePhotoRead(reads, communityId, outcome, centralDate(new Date())));
+    if (after !== JSON.stringify(reads)) await setSiteSetting(PHOTO_READS_SETTING, after);
+  } catch { /* the list is a help, not a need */ }
+}
+
+/** The owner's screen: paying communities with no photo, and why. Names and counts only. */
+export async function photoGapStatus(): Promise<PhotoGaps> {
+  const db = await getDb();
+  if (!db) return photoGaps([], {});
+  const { getSiteSettings } = await import("./db");
+  const rows = await db.select({ id: apartmentCommunities.id, name: apartmentCommunities.name, websiteUrl: apartmentCommunities.websiteUrl }).from(apartmentCommunities).where(and(paysUs(), ne(apartmentCommunities.status, "paused"))).limit(5000);
+  const withPhoto = new Set((await db.selectDistinct({ communityId: apartmentPhotos.communityId }).from(apartmentPhotos).where(eq(apartmentPhotos.active, true))).map((row) => row.communityId));
+  return photoGaps(rows.map((row) => ({ ...row, photos: withPhoto.has(row.id) ? 1 : 0 })), readPhotoReads((await getSiteSettings([PHOTO_READS_SETTING]))[0]?.value));
 }
 
 /**

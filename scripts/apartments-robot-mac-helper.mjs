@@ -166,6 +166,38 @@ async function handToMessages(to, body) {
   return (await run(OSASCRIPT, [...args, to, body])).ok;
 }
 
+/**
+ * The words of a text whose `text` column is empty. On current macOS most incoming texts keep their words only in
+ * `attributedBody` (Apple's archived string), so without this nearly every reply, a STOP included, would be missed
+ * (found on Peter's Mac Dec 28 2026: 1,786 of 1,884 incoming iMessages in 14 days had no `text`). The words sit
+ * after the class name NSString: a few bytes ending in "+", then the length (one byte; or 0x81 and two bytes; or 0x82 and four),
+ * then the words as UTF-8. Anything that does not look exactly like that gives "", which the helper reports as a
+ * text it could not read. Nothing is guessed.
+ */
+function wordsFromArchive(hex) {
+  if (typeof hex !== "string" || !hex || hex.length % 2 || /[^0-9a-fA-F]/.test(hex) || hex.length > 400_000) return "";
+  const bytes = Buffer.from(hex, "hex");
+  // Each place the class name stands is tried in turn; the first that is followed by a well-formed string wins.
+  for (let at = bytes.indexOf("NSString", 0, "latin1"); at >= 0; at = bytes.indexOf("NSString", at + 1, "latin1")) {
+    // The "+" that opens the words comes within a few bytes of the name (five on every Mac seen so far).
+    const plus = bytes.indexOf(0x2b, at + 8);
+    if (plus < 0 || plus > at + 8 + 8) continue;
+    let place = plus + 1;
+    if (place >= bytes.length) continue;
+    let length = bytes[place];
+    place += 1;
+    if (length === 0x81) { if (place + 2 > bytes.length) continue; length = bytes.readUInt16LE(place); place += 2; }
+    else if (length === 0x82) { if (place + 4 > bytes.length) continue; length = bytes.readUInt32LE(place); place += 4; }
+    else if (length >= 0x80) continue;
+    if (!length || place + length > bytes.length) continue;
+    const words = bytes.subarray(place, place + length).toString("utf8");
+    // The object-replacement mark stands for a photo or a file; a text that is only that has no words.
+    if (words.includes("\uFFFD")) continue;
+    return words.replace(/\uFFFC/g, "").trim() ? words.replace(/\uFFFC/g, "") : "";
+  }
+  return "";
+}
+
 /** New texts from the named numbers only. The numbers are checked to be plain US numbers before they go near the question. */
 async function readNewTexts(listen, state) {
   const numbers = listen.filter((number) => US_NUMBER.test(number) && !PRACTICE_NUMBER.test(number)).slice(0, 500);
@@ -180,7 +212,7 @@ async function readNewTexts(listen, state) {
     return { ok: true, texts: [] };
   }
   if (!numbers.length) return { ok: true, texts: [] };
-  const question = `SELECT m.ROWID AS row, m.guid AS guid, h.id AS phone, m.text AS body FROM message m JOIN handle h ON h.ROWID = m.handle_id WHERE m.is_from_me = 0 AND m.ROWID > ${Number(state.lastRow)} AND h.id IN (${numbers.map((number) => `'${number}'`).join(",")}) ORDER BY m.ROWID LIMIT 50;`;
+  const question = `SELECT m.ROWID AS row, m.guid AS guid, h.id AS phone, m.text AS body, CASE WHEN m.text IS NULL OR m.text = '' THEN hex(m.attributedBody) END AS archive, m.associated_message_type AS kind FROM message m JOIN handle h ON h.ROWID = m.handle_id WHERE m.is_from_me = 0 AND m.ROWID > ${Number(state.lastRow)} AND h.id IN (${numbers.map((number) => `'${number}'`).join(",")}) ORDER BY m.ROWID LIMIT 50;`;
   const answer = await run(SQLITE3, ["-readonly", "-json", CHAT_DB, question]);
   if (!answer.ok) return { ok: false, texts: [] };
   let rows = [];
@@ -188,7 +220,10 @@ async function readNewTexts(listen, state) {
   const texts = [];
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!row || !Number.isInteger(row.row) || !numbers.includes(row.phone)) continue;
-    const body = typeof row.body === "string" ? row.body.trim().slice(0, 1000) : "";
+    // A tapback ("Liked ...") is not something they wrote: it is passed on as a text with no words.
+    const tapback = Number.isInteger(row.kind) && row.kind !== 0;
+    const plain = typeof row.body === "string" ? row.body.trim() : "";
+    const body = tapback ? "" : (plain || wordsFromArchive(row.archive).trim()).slice(0, 1000);
     const ref = `imsg-${String(row.guid || row.row).replace(/[^A-Za-z0-9_\-:.]/g, "")}`.slice(0, 80);
     texts.push({ row: row.row, phoneE164: row.phone, body, ref });
   }

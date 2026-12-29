@@ -1,7 +1,7 @@
 import type { ApartmentLease } from "../drizzle/schema";
 import {
-  LEASE_PIPELINE_NAME, LEASE_STAGE_FUB_NAMES, findLeasePipeline, fubStageId, isIsoDay, leaseDealDescription, leaseDealMarker, leaseDealName, leaseStage, matchLease, wholeDollars,
-  type FubPipelineRef, type LeaseStage,
+  LEASE_PIPELINE_NAME, LEASE_STAGE_FUB_NAMES, cancelRefusal, fellThroughStageId, findLeasePipeline, fubStageId, isCancelMark, isIsoDay, leaseCancelled, leaseDealDescription, leaseDealMarker, leaseDealName, leaseStage, matchLease, wholeDollars,
+  type CancelMark, type FubPipelineRef, type LeaseStage,
 } from "../shared/apartmentsLeaseFlow";
 import { fubHeaders } from "./fub";
 
@@ -38,14 +38,33 @@ export interface LeaseFubApi {
   dealsForPerson(pipelineId: number, personId: string): Promise<FubDealRow[]>;
   createDeal(body: DealBody): Promise<string>;
   updateDeal(dealId: string, body: DealBody): Promise<void>;
+  /**
+   * Takes one deal out. "deleted": it is gone (or was already). "refused": Follow Up Boss answered that it will
+   * not delete it. Anything else (no answer, a server error) throws, so it is tried again later.
+   */
+  deleteDeal(dealId: string): Promise<"deleted" | "refused">;
 }
 
-async function fub(path: string, init: RequestInit = {}): Promise<unknown> {
+async function fubCall(path: string, init: RequestInit = {}): Promise<Response> {
   const apiKey = process.env.FUB_API_KEY;
   if (!apiKey) throw new Error("Follow Up Boss is not connected on this site.");
-  const res = await fetch(`${FUB_API_URL}${path}`, { ...init, headers: { ...fubHeaders(apiKey), ...(init.headers ?? {}) }, signal: AbortSignal.timeout(FUB_TIMEOUT_MS) });
+  return fetch(`${FUB_API_URL}${path}`, { ...init, headers: { ...fubHeaders(apiKey), ...(init.headers ?? {}) }, signal: AbortSignal.timeout(FUB_TIMEOUT_MS) });
+}
+async function fub(path: string, init: RequestInit = {}): Promise<unknown> {
+  const res = await fubCall(path, init);
   if (!res.ok) throw new Error(`Follow Up Boss answered ${res.status}`);
   return res.json().catch(() => ({}));
+}
+
+/**
+ * What an answer to "delete this deal" means. Gone already (404, 410) is as good as deleted. A plain "no"
+ * (400, 403, 405, 409, 422) is a refusal: the deal is then moved to the pipeline's lost stage instead. A
+ * sign-in problem, a busy server or anything else is not a refusal and is tried again. Exported for tests.
+ */
+export function deleteAnswer(status: number): "deleted" | "refused" | "retry" {
+  if ((status >= 200 && status < 300) || status === 404 || status === 410) return "deleted";
+  if ([400, 403, 405, 409, 422].includes(status)) return "refused";
+  return "retry";
 }
 
 const asRecord = (value: unknown): Record<string, unknown> => (value && typeof value === "object" ? value as Record<string, unknown> : {});
@@ -117,6 +136,14 @@ export const liveLeaseFubApi: LeaseFubApi = {
   async updateDeal(dealId, body) {
     await fub(`/deals/${encodeURIComponent(dealId)}`, { method: "PUT", body: JSON.stringify(body) });
   },
+  async deleteDeal(dealId) {
+    // Only ever a deal this site made for a lease: the id comes from the lease row, never from a browser.
+    if (!/^\d{1,20}$/.test(dealId)) throw new Error("That is not a Follow Up Boss deal.");
+    const res = await fubCall(`/deals/${dealId}`, { method: "DELETE" });
+    const answer = deleteAnswer(res.status);
+    if (answer === "retry") throw new Error(`Follow Up Boss answered ${res.status}`);
+    return answer;
+  },
 };
 
 /* ── putting one lease's deal where the lease is ───────────────────── */
@@ -142,6 +169,7 @@ function dealBody(lease: ApartmentLease, agent: LeaseSyncAgent): DealBody {
  * already known (the person, the deal) so the next try picks up from there.
  */
 export async function syncLeaseDeal(lease: ApartmentLease, agent: LeaseSyncAgent, api: LeaseFubApi, now: Date = new Date()): Promise<LeaseSyncPatch> {
+  if (leaseCancelled(lease)) return removeLeaseDeal(lease, agent, api, now);
   const stage: LeaseStage = leaseStage(lease);
   let personId = lease.fubPersonId?.trim() || null;
   let dealId = lease.fubDealId?.trim() || null;
@@ -156,7 +184,8 @@ export async function syncLeaseDeal(lease: ApartmentLease, agent: LeaseSyncAgent
       personId = await api.findOrCreatePerson({ name: lease.clientName, email: lease.clientEmail?.trim() || null, phone: lease.clientPhone?.trim() || null, assignedUserId: agent.fubUserId });
     }
     const body = dealBody(lease, agent);
-    if (!dealId && lease.fubAttempts > 0) {
+    // After "fell through" deleted the deal, a lease that is put back gets a new deal; the deleted one is never looked for.
+    if (!dealId && lease.fubAttempts > 0 && lease.fubStage !== "cancelled_deleted") {
       // An earlier try may have made the deal and then lost the answer: adopt it instead of making a second one.
       const marker = leaseDealMarker(lease.id);
       const existing = (await api.dealsForPerson(pipeline.id, personId)).find((deal) => deal.description.includes(marker));
@@ -170,6 +199,42 @@ export async function syncLeaseDeal(lease: ApartmentLease, agent: LeaseSyncAgent
       await api.updateDeal(dealId, lease.fubStage === stage ? body : { ...body, stageId });
     }
     return { fubStatus: "synced", fubError: null, fubDealId: dealId, fubPersonId: personId, fubStage: stage, fubSyncedAt: now };
+  } catch (error) {
+    return failed(error instanceof Error ? error.message : "Follow Up Boss could not be reached.");
+  }
+}
+
+/**
+ * A lease that fell through: its deal is taken out of Follow Up Boss. Delete first. When Follow Up Boss says
+ * no to the delete, the deal is moved to the one stage of the same pipeline that is named for lost deals, if
+ * there is one; no stage and no pipeline is ever created. Only a deal this site made is touched (the id on the
+ * lease row, or the one carrying this lease's marker line); the client's record is left exactly as it is.
+ * Never throws; a failure is written on the lease and tried again.
+ */
+async function removeLeaseDeal(lease: ApartmentLease, agent: LeaseSyncAgent, api: LeaseFubApi, now: Date): Promise<LeaseSyncPatch> {
+  const personId = lease.fubPersonId?.trim() || null;
+  let dealId = lease.fubDealId?.trim() || null;
+  const done = (mark: CancelMark, keptDealId: string | null): LeaseSyncPatch => ({ fubStatus: "synced", fubError: null, fubDealId: keptDealId, fubPersonId: personId, fubStage: mark, fubSyncedAt: now });
+  const failed = (message: string): LeaseSyncPatch => ({ fubStatus: "failed", fubError: message.slice(0, 500), fubDealId: dealId, fubPersonId: personId, fubStage: lease.fubStage, fubSyncedAt: lease.fubSyncedAt });
+  // Already out: asking again would do nothing, or worse, touch a deal someone made since.
+  if (lease.fubStatus === "synced" && isCancelMark(lease.fubStage)) return done(lease.fubStage, lease.fubStage === "cancelled_moved" ? dealId : null);
+  try {
+    let pipeline: FubPipelineRef | null | undefined;
+    const leasePipeline = async () => (pipeline === undefined ? (pipeline = findLeasePipeline(await api.pipelines())) : pipeline);
+    if (!dealId && personId && lease.fubAttempts > 0) {
+      // An earlier try may have made the deal and lost the answer: find it by this lease's own marker line.
+      const found = await leasePipeline();
+      const marker = leaseDealMarker(lease.id);
+      const existing = found ? (await api.dealsForPerson(found.id, personId)).find((deal) => deal.description.includes(marker)) : undefined;
+      if (existing) dealId = String(existing.id);
+    }
+    if (!dealId) return done("cancelled_none", null);
+    if (await api.deleteDeal(dealId) === "deleted") { dealId = null; return done("cancelled_deleted", null); }
+    const found = await leasePipeline();
+    const lostStageId = found ? fellThroughStageId(found) : null;
+    if (lostStageId === null) return failed("Follow Up Boss would not delete this lease's deal, and the pipeline has no stage for lost deals. Nothing was created there. It will be tried again.");
+    await api.updateDeal(dealId, { ...dealBody(lease, agent), stageId: lostStageId });
+    return done("cancelled_moved", dealId);
   } catch (error) {
     return failed(error instanceof Error ? error.message : "Follow Up Boss could not be reached.");
   }
@@ -213,6 +278,26 @@ export async function openLease(deps: LeaseDeps, values: LeaseInsert): Promise<A
 export async function changeLease(deps: LeaseDeps, id: number, change: LeaseChange): Promise<ApartmentLease | null> {
   if (Object.keys(change).length) await deps.store.update(id, change);
   return syncLease(deps, id);
+}
+
+/**
+ * "This lease fell through": marked here, then its deal is taken out of Follow Up Boss. Refused, with the
+ * reason in plain words, on a lease that is paid or already marked. The lease itself is never deleted.
+ */
+export async function cancelLease(deps: LeaseDeps, id: number, byName: string | null): Promise<{ lease: ApartmentLease | null; refused: string | null }> {
+  const row = await deps.store.get(id);
+  if (!row) return { lease: null, refused: "That lease was not found." };
+  const refused = cancelRefusal(row);
+  if (refused) return { lease: row, refused };
+  return { lease: await changeLease(deps, id, { cancelledAt: deps.now?.() ?? new Date(), cancelledByName: byName?.slice(0, 190) ?? null }), refused: null };
+}
+
+/** Takes "fell through" back. The lease is where it was; a deleted deal is made again, a moved one goes back to its stage. */
+export async function restoreLease(deps: LeaseDeps, id: number): Promise<ApartmentLease | null> {
+  const row = await deps.store.get(id);
+  if (!row) return null;
+  if (!leaseCancelled(row)) return row;
+  return changeLease(deps, id, { cancelledAt: null, cancelledByName: null });
 }
 
 export type LeaseDocEvent = {

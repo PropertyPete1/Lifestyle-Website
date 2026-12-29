@@ -28,7 +28,7 @@ export function centralMonth(value: Date): string {
 /** Days an invoice has been out, or null when it is not out (never sent, or paid). */
 export function invoiceDaysOut(lease: MoneyLease, now: Date = new Date()): number | null {
   const sent = at(lease.invoiceSentAt);
-  if (leaseStage(lease) !== "invoice_out" || sent === null) return null;
+  if (lease.cancelledAt || leaseStage(lease) !== "invoice_out" || sent === null) return null;
   return Math.max(0, Math.floor((now.getTime() - sent) / DAY));
 }
 export const invoiceOverdue = (lease: MoneyLease, now: Date = new Date()): boolean => (invoiceDaysOut(lease, now) ?? 0) >= INVOICE_OVERDUE_DAYS;
@@ -37,6 +37,8 @@ export function moneyBoard(leases: readonly MoneyLease[], now: Date = new Date()
   const board: MoneyBoard = { ready: 0, readyCents: 0, owed: 0, owedCents: 0, overdue: 0, overdueCents: 0, paidThisMonth: 0, paidThisMonthCents: 0 };
   const month = centralMonth(now);
   for (const lease of leases) {
+    // A lease that fell through is nobody's money.
+    if (lease.cancelledAt) continue;
     const stage = leaseStage(lease);
     const commission = lease.commissionCents ?? 0;
     if (stage === "ready_to_invoice") { board.ready += 1; board.readyCents += commission; }

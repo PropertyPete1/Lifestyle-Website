@@ -12,7 +12,7 @@ import { publicProcedure, router } from "./_core/trpc";
 import { searchSubscriberClients } from "./apartmentsSubscriberCrm";
 import {
   OfficeError, SUBSCRIBER_TEAM_PAY_SETTING, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, officeOpen, ownPayHistory, revokeOfficeList,
-  saveOfficeDoc, officeNextInvoiceNumber, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, teamPayOn, type OfficeDeps, type OfficeStore,
+  saveOfficeDoc, officeNextInvoiceNumber, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, fellThroughOfficeLease, updateOfficeLease, teamPayOn, type OfficeDeps, type OfficeStore,
 } from "./apartmentsSubscriberOffice";
 import { licenseLookedAt, subscriberFromRequest } from "./apartmentsSubscriberRouter";
 import type { SubscriberRow } from "./apartmentsSubscribers";
@@ -175,4 +175,7 @@ export const apartmentsOfficeRouter = router({
     .mutation(async ({ input, ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => updateOfficeLease(deps, sub, input)); }),
   leaseStep: publicProcedure.input(z.object({ id: z.number().int().positive(), step: z.enum(["confirmation_sent", "invoice_sent", "paid"]), done: z.boolean().default(true), paid: moneyInput }))
     .mutation(async ({ input, ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => stepOfficeLease(deps, sub, input)); }),
+  /** "This lease fell through", and putting it back. Their own lease only; nothing leaves the site. */
+  leaseFellThrough: publicProcedure.input(z.object({ id: z.number().int().positive(), back: z.boolean().default(false) }))
+    .mutation(async ({ input, ctx }) => { const { sub, deps } = await office(ctx.req, ctx.res); return run(() => fellThroughOfficeLease(deps, sub, input)); }),
 });

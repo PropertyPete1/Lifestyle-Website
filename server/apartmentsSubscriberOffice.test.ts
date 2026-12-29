@@ -5,7 +5,7 @@ import { sealCrmKey } from "./apartmentsSecrets";
 import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLeads";
 import {
   OFFICE_MAX_FORMS, OfficeError, SUBSCRIBER_TEAM_ID, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, ownPayHistory, revokeOfficeList,
-  saveOfficeDoc, officeDocKinds, officeNextInvoiceNumber, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, subscriberConsentText, subscriberListMessage, subscriberOwner, seesTeamPay, teamPayOn, type OfficeDeps, type OfficeStore, type OwnPay,
+  saveOfficeDoc, officeDocKinds, officeNextInvoiceNumber, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, fellThroughOfficeLease, subscriberConsentText, subscriberListMessage, subscriberOwner, seesTeamPay, teamPayOn, type OfficeDeps, type OfficeStore, type OwnPay,
 } from "./apartmentsSubscriberOffice";
 
 /* Made-up agents, clients, communities and keys only. Nothing leaves the test. */
@@ -73,7 +73,7 @@ function world(options: { teamPay?: boolean } = {}) {
     lease: async (id) => leases.find((row) => row.id === id) ?? null,
     insertLease: async (values) => {
       const id = nextId++;
-      leases.push({ ...values, id, signedAt: NOW, confirmationSentAt: null, invoiceSentAt: null, invoiceNumber: null, paidAt: null, paidCents: null, enteredInQbAt: null, enteredInQbByName: null, fubDealId: null, fubStage: null, fubStatus: "pending", fubError: null, fubAttempts: 0, fubSyncedAt: null, createdAt: NOW, updatedAt: NOW });
+      leases.push({ ...values, id, signedAt: NOW, confirmationSentAt: null, invoiceSentAt: null, invoiceNumber: null, paidAt: null, paidCents: null, enteredInQbAt: null, enteredInQbByName: null, cancelledAt: null, cancelledByName: null, fubDealId: null, fubStage: null, fubStatus: "pending", fubError: null, fubAttempts: 0, fubSyncedAt: null, createdAt: NOW, updatedAt: NOW });
       return id;
     },
     updateLease: async (id, change) => { Object.assign(leases.find((row) => row.id === id)!, change); },
@@ -392,6 +392,27 @@ describe("leases", () => {
     await updateOfficeLease(w.deps, jo, { id: mine.id, moveInDate: "2026-12-30" });
     expect((await officeDashboard(w.deps, jo)).moves).toBe(1);
     expect((await officeDashboard(w.deps, sam)).moves).toBe(0);
+  });
+
+  it("\"this lease fell through\": kept and marked in their office only, locked until put back, never another agent's", async () => {
+    const w = world();
+    const mine = await signOfficeLease(w.deps, jo, { clientName: "Ana Client", clientPhone: "512-555-0199", communityName: "Community A", moveInDate: "2026-12-30" });
+    expect((await officeDashboard(w.deps, jo)).moves).toBe(1);
+    expect(await refusal(() => fellThroughOfficeLease(w.deps, sam, { id: mine.id, back: false }))).toBe("not_found");
+    const fell = await fellThroughOfficeLease(w.deps, jo, { id: mine.id, back: false });
+    expect(fell).toMatchObject({ stage: "approved", nextStep: null, cancelledByName: jo.name, followUpBoss: { inStep: true } });
+    expect(fell.cancelledAt).not.toBeNull();
+    // Out of the reminders; no deal, no Follow Up Boss call, nothing counted as an attempt.
+    expect((await officeDashboard(w.deps, jo)).moves).toBe(0);
+    expect(w.leases[0]).toMatchObject({ fubDealId: null, fubStage: null, fubAttempts: 0 });
+    expect(await refusal(() => stepOfficeLease(w.deps, jo, { id: mine.id, step: "paid", done: true }))).toBe("bad_request");
+    expect(await refusal(() => updateOfficeLease(w.deps, jo, { id: mine.id, rent: "1" }))).toBe("bad_request");
+    expect(await refusal(() => fellThroughOfficeLease(w.deps, jo, { id: mine.id, back: false }))).toBe("bad_request");
+    expect(await fellThroughOfficeLease(w.deps, jo, { id: mine.id, back: true })).toMatchObject({ cancelledAt: null, cancelledByName: null, stage: "approved" });
+    expect((await officeDashboard(w.deps, jo)).moves).toBe(1);
+    // A paid lease did not fall through.
+    await stepOfficeLease(w.deps, jo, { id: mine.id, step: "paid", done: true });
+    expect(await refusal(() => fellThroughOfficeLease(w.deps, jo, { id: mine.id, back: false }))).toBe("bad_request");
   });
 });
 

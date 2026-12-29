@@ -7,7 +7,7 @@ import { useOffice } from "@/components/apartments/officeApi";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
 import { BROKER_FILTERS, BROKER_FILTER_LABELS, brokerCsv, brokerMatches, brokerRows, brokerSummary, type BrokerFilter } from "@shared/apartmentsBroker";
-import { LEASE_STAGE_LABELS, centsLabel } from "@shared/apartmentsLeaseFlow";
+import { LEASE_CANCELLED_LABEL, LEASE_STAGE_LABELS, centsLabel } from "@shared/apartmentsLeaseFlow";
 import { invoiceDaysOut, invoiceOverdue } from "@shared/apartmentsMoney";
 import { centralToday, dayLabel } from "@shared/apartmentsPayReport";
 
@@ -70,7 +70,8 @@ export function Books() {
   const td = "px-3 py-2 align-top text-sm text-foreground";
   const num = "whitespace-nowrap px-3 py-2 text-right align-top text-sm tabular-nums text-foreground";
 
-  const qbCell = (lease: BookLease) => lease.stage === "entered_qb" ? <span className="whitespace-nowrap text-muted-foreground" data-books-qb="yes">Yes{lease.enteredInQbAt ? ` · ${day(lease.enteredInQbAt)}` : ""}</span>
+  const stageWords = (lease: BookLease) => (lease.cancelledAt ? LEASE_CANCELLED_LABEL : LEASE_STAGE_LABELS[lease.stage]);
+  const qbCell = (lease: BookLease) => lease.cancelledAt ? <span className="text-muted-foreground">—</span> : lease.stage === "entered_qb" ? <span className="whitespace-nowrap text-muted-foreground" data-books-qb="yes">Yes{lease.enteredInQbAt ? ` · ${day(lease.enteredInQbAt)}` : ""}</span>
     : lease.stage !== "paid" ? <span className="text-muted-foreground">—</span>
     : canEnterQb ? <Button type="button" className="min-h-9 whitespace-nowrap bg-gold px-3 text-sm text-primary-foreground hover:bg-gold/90" disabled={qb.isPending} onClick={() => qb.mutate({ id: lease.id, done: true })} data-books-qb="button">Entered in QB</Button>
     : <span className="whitespace-nowrap text-foreground" data-books-qb="no">Not yet</span>;
@@ -136,7 +137,7 @@ export function Books() {
             <td className={td}>{lease.locatorName ?? "Unknown agent"}</td>
             <td className={`${td} font-medium`}>{lease.clientName}</td>
             <td className={td}>{lease.communityName}{lease.unit ? <span className="text-muted-foreground"> #{lease.unit}</span> : null}</td>
-            <td className={td}><span className="whitespace-nowrap">{LEASE_STAGE_LABELS[lease.stage]}</span>{!lease.followUpBoss.inStep && <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground" data-books-fub="behind"><TriangleAlert className="h-3 w-3 shrink-0 text-gold" />Not in Follow Up Boss yet</span>}</td>
+            <td className={td}><span className="whitespace-nowrap">{stageWords(lease)}</span>{!lease.followUpBoss.inStep && <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground" data-books-fub="behind"><TriangleAlert className="h-3 w-3 shrink-0 text-gold" />{lease.cancelledAt ? "Still in Follow Up Boss" : "Not in Follow Up Boss yet"}</span>}</td>
             <td className={`${td} whitespace-nowrap`}>{dayLabel(lease.moveInDate) || "—"}</td>
             <td className={num}>{centsLabel(lease.rentCents)}</td>
             <td className={num}>{centsLabel(lease.commissionCents)}</td>
@@ -151,7 +152,7 @@ export function Books() {
       <ul className="mt-3 grid gap-3 md:hidden" data-books-cards="true">{rows.map((lease) => <li key={lease.id} className="rounded-2xl border border-border bg-card p-4" data-books-card={lease.id}>
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0"><h3 className="break-words font-serif text-lg font-semibold leading-tight text-foreground">{lease.clientName}</h3><p className="break-words text-sm text-foreground">{lease.communityName}{lease.unit ? ` #${lease.unit}` : ""}</p></div>
-          <span className="shrink-0 rounded-full border border-gold/70 px-3 py-1 text-xs font-semibold text-foreground">{LEASE_STAGE_LABELS[lease.stage]}</span>
+          <span className="shrink-0 rounded-full border border-gold/70 px-3 py-1 text-xs font-semibold text-foreground">{stageWords(lease)}</span>
         </div>
         <p className="mt-1 text-sm text-muted-foreground">{lease.locatorName ?? "Unknown agent"} · Commission {centsLabel(lease.commissionCents)}{lease.moveInDate ? ` · Move-in ${dayLabel(lease.moveInDate, false)}` : ""}</p>
         {lease.invoiceSentAt && <p className="mt-1 text-sm text-foreground">Invoice {lease.invoiceNumber ?? ""} sent {day(lease.invoiceSentAt)}{invoiceDaysOut(lease) !== null ? <> · {invoiceLine(lease)}</> : null}</p>}

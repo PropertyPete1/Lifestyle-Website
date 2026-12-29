@@ -62,6 +62,8 @@ export type LeaseFacts = {
   invoiceSentAt: Date | string | null;
   paidAt: Date | string | null;
   enteredInQbAt: Date | string | null;
+  /** Set when the lease fell through. Left out by callers that never carry cancelled leases. */
+  cancelledAt?: Date | string | null;
 };
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -90,6 +92,47 @@ export function leaseStage(lease: LeaseFacts): LeaseStage {
   if (lease.invoiceSentAt) return "invoice_out";
   if (lease.confirmationSentAt) return leaseInfoComplete(lease) ? "ready_to_invoice" : "moved_in";
   return "approved";
+}
+
+/* ── a lease that fell through ─────────────────────────────────────── */
+
+/**
+ * "This lease fell through" (Dec 28, 2026). The lease is kept here under its own heading, out of the money
+ * board and the move reminders, and its Follow Up Boss deal is taken out: deleted, or, when Follow Up Boss
+ * will not delete it, moved to a stage of the same pipeline that is plainly for lost deals, found by name.
+ * Nothing is created there and nothing else on the person is touched.
+ */
+export const leaseCancelled = (lease: { cancelledAt?: Date | string | null }): boolean => Boolean(lease.cancelledAt);
+export const LEASE_CANCELLED_LABEL = "Fell through";
+
+/** A lease that was paid did not fall through: the payment has to be taken back first. */
+export function cancelRefusal(lease: LeaseFacts): string | null {
+  if (leaseCancelled(lease)) return "This lease is already marked as fell through.";
+  if (lease.paidAt) return "This lease is paid, so it did not fall through. Undo the payment first if that was a mistake.";
+  return null;
+}
+/** Nothing on a cancelled lease changes until it is put back. */
+export const CANCELLED_LOCKED = "This lease fell through. Put it back first to change it.";
+
+/** How the deal left Follow Up Boss, kept where the stage was. */
+export const CANCEL_MARKS = ["cancelled_deleted", "cancelled_moved", "cancelled_none"] as const;
+export type CancelMark = (typeof CANCEL_MARKS)[number];
+export const isCancelMark = (value: string | null | undefined): value is CancelMark => (CANCEL_MARKS as readonly string[]).includes(value ?? "");
+export const CANCEL_MARK_LINES: Record<CancelMark, string> = {
+  cancelled_deleted: "Taken out of Follow Up Boss",
+  cancelled_moved: "Moved to the lost stage in Follow Up Boss",
+  cancelled_none: "Nothing was in Follow Up Boss",
+};
+
+/**
+ * The stage of the lease pipeline that is for deals that fell through, by name, or null. Only a stage whose
+ * name says so in plain words, and never one of our own six. With two such stages nothing is picked.
+ */
+const LOST_WORDS = /\b(lost|fell through|fallen through|cancell?ed|dead|did not lease|didn'?t lease|not leasing|closed lost|withdrawn|denied)\b/i;
+export function fellThroughStageId(pipeline: FubPipelineRef): number | null {
+  const ours = new Set(LEASE_STAGES.map((stage) => nameKey(LEASE_STAGE_FUB_NAMES[stage])));
+  const found = pipeline.stages.filter((stage) => !ours.has(nameKey(stage.name)) && LOST_WORDS.test(stage.name));
+  return found.length === 1 ? found[0].id : null;
 }
 
 /* ── finding the pipeline and its stages by name ───────────────────── */
@@ -167,13 +210,13 @@ export function leaseDealDescription(lease: LeaseDealInput): string {
 
 /* ── matching a leasing document to its lease ──────────────────────── */
 
-export type LeaseMatchRow = { id: number; fubPersonId: string | null; clientName: string; communityId: number | null; communityName: string; paidAt: Date | string | null };
+export type LeaseMatchRow = { id: number; fubPersonId: string | null; clientName: string; communityId: number | null; communityName: string; paidAt: Date | string | null; cancelledAt?: Date | string | null };
 export type LeaseMatchDoc = { fubPersonId: string | null; clientName: string; communityId: number | null; communityName: string };
 
 /**
  * The lease a lease confirmation or invoice belongs to: the same client (the
  * same Follow Up Boss person when both have one, the same name otherwise) at
- * the same community, newest first, and never one that is already paid.
+ * the same community, newest first, and never one that is already paid or that fell through.
  */
 export function matchLease<T extends LeaseMatchRow>(leases: readonly T[], doc: LeaseMatchDoc): T | null {
   const name = nameKey(doc.clientName);
@@ -181,6 +224,7 @@ export function matchLease<T extends LeaseMatchRow>(leases: readonly T[], doc: L
   if (!name || !community) return null;
   const sameClient = (lease: T) => (lease.fubPersonId && doc.fubPersonId ? lease.fubPersonId === doc.fubPersonId : nameKey(lease.clientName) === name);
   const sameCommunity = (lease: T) => (lease.communityId !== null && doc.communityId !== null ? lease.communityId === doc.communityId : nameKey(lease.communityName) === community);
-  const open = leases.filter((lease) => !lease.paidAt && sameClient(lease) && sameCommunity(lease));
+  // A lease that fell through is never picked up again by a later document: that client signing there again is a new lease.
+  const open = leases.filter((lease) => !lease.paidAt && !lease.cancelledAt && sameClient(lease) && sameCommunity(lease));
   return [...open].sort((a, b) => b.id - a.id)[0] ?? null;
 }

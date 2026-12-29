@@ -1057,8 +1057,11 @@ export const apartmentLeases = mysqlTable(
     paidCents: int("paid_cents"),
     enteredInQbAt: timestamp("entered_in_qb_at"),
     enteredInQbByName: varchar("entered_in_qb_by_name", { length: 190 }),
+    /** "This lease fell through" (Dec 28, 2026). A cancelled lease is kept, out of the money and the reminders; its Follow Up Boss deal is taken out. */
+    cancelledAt: timestamp("cancelled_at"),
+    cancelledByName: varchar("cancelled_by_name", { length: 190 }),
     fubDealId: varchar("fub_deal_id", { length: 80 }),
-    /** The stage the Follow Up Boss deal was last put in by us. */
+    /** The stage the Follow Up Boss deal was last put in by us; on a cancelled lease, how the deal was taken out ("cancelled_deleted", "cancelled_moved", "cancelled_none"). */
     fubStage: varchar("fub_stage", { length: 40 }),
     fubStatus: mysqlEnum("fub_status", ["pending", "synced", "failed"]).default("pending").notNull(),
     fubError: varchar("fub_error", { length: 500 }),

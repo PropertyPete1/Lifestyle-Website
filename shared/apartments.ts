@@ -15,7 +15,7 @@ export type ApartmentMarket = (typeof APARTMENT_MARKETS)[number];
 
 /** Shown beside the inquiry button and stored with every inquiry. */
 export const APARTMENTS_CONSENT_TEXT =
-  "By tapping Send, you agree that Lifestyle Design Realty may call and text you about apartments at the number you entered, including automated texts. Consent is not a condition of leasing. Message and data rates may apply. Reply STOP to stop texts.";
+  "I agree that Lifestyle Design Realty may call and text me about apartments at the number I entered, including automated texts. Message frequency varies. Message and data rates may apply. Reply STOP to stop texts or HELP for help. Consent is not a condition of leasing.";
 
 /** Site setting that decides whether renters see community names before they inquire. Default: hidden. */
 export const APARTMENTS_REVEAL_SETTING = "apartments.reveal";
@@ -376,6 +376,20 @@ export function qualifiesForMoveInPerk(row: Pick<ApartmentCommunity, "commission
 }
 
 /**
+ * Whether a community is a confirmed match for what the renter picked, or only one "we can check": with a max rent
+ * picked it needs a rent on file (for the bedrooms picked, when bedrooms are picked too); with nothing picked it
+ * needs a photo or a rent. The page lists confirmed ones first and the rest under their own heading.
+ */
+export function confirmedFor(apartment: Pick<PublicApartment, "rentMin" | "rentByBeds" | "photos">, filters: Pick<ApartmentFilters, "maxRent" | "beds">): boolean {
+  const beds = filters.beds;
+  if (filters.maxRent) {
+    if (beds !== null && beds !== undefined) return apartment.rentByBeds.some((entry) => entry.beds >= beds && entry.from <= filters.maxRent!);
+    return apartment.rentMin !== null || apartment.rentByBeds.length > 0;
+  }
+  return apartment.photos.length > 0 || apartment.rentMin !== null || apartment.rentByBeds.length > 0;
+}
+
+/**
  * The order renters see with no search of their own: communities with the free movers or cleaning
  * offer first (Peter, Dec 23 2026: "the incentives are gonna motivate people to use us"), then the ones
  * with photos, then the ones with a rent, then by name. It reads only what a renter already receives
@@ -466,7 +480,7 @@ export type ApartmentFilters = {
 };
 
 /** Filters work on the public shape, so the renter's page and the locator's page filter the same way. */
-export function matchesFilters(apartment: Pick<PublicApartment, "market" | "city" | "bedsMin" | "bedsMax" | "rentMin" | "secondChance"> & Partial<Pick<PublicApartment, "moveInPerk" | "specials">>, filters: ApartmentFilters): boolean {
+export function matchesFilters(apartment: Pick<PublicApartment, "market" | "city" | "bedsMin" | "bedsMax" | "rentMin" | "secondChance"> & Partial<Pick<PublicApartment, "moveInPerk" | "specials" | "rentByBeds">>, filters: ApartmentFilters): boolean {
   if (filters.perk && !apartment.moveInPerk) return false;
   if (filters.special && !apartment.specials) return false;
   if (filters.market && apartment.market !== filters.market) return false;
@@ -476,6 +490,13 @@ export function matchesFilters(apartment: Pick<PublicApartment, "market" | "city
     if (apartment.bedsMin !== null && apartment.bedsMax === null && apartment.bedsMin < filters.beds) return false;
   }
   if (filters.maxRent && apartment.rentMin !== null && apartment.rentMin > filters.maxRent) return false;
+  // Bedrooms AND a max rent: the SAME size has to be in budget. A place whose one-bedroom fits is not a match for
+  // someone who asked for three bedrooms under that rent (found by the outside review, Dec 28 2026). When no rent is
+  // on file for that size the place is kept: it is shown under "more we can check", never as a confirmed match.
+  if (filters.maxRent && filters.beds !== null && filters.beds !== undefined && apartment.rentByBeds?.length) {
+    const sized = apartment.rentByBeds.filter((entry) => entry.beds >= filters.beds!);
+    if (sized.length && !sized.some((entry) => entry.from <= filters.maxRent!)) return false;
+  }
   if (filters.brokenLease && !apartment.secondChance.brokenLease) return false;
   if (filters.eviction && !apartment.secondChance.eviction) return false;
   if (filters.felony && !apartment.secondChance.felony) return false;

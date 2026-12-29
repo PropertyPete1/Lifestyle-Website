@@ -75,7 +75,7 @@ export function subscriberNotices(sub: SubscriberRow): RenterNotices {
 /** The consent a renter gives on a subscriber's list or form: to that agent and their brokerage, not to Lifestyle Design Realty. */
 export function subscriberConsentText(sub: SubscriberRow): string {
   const who = sub.brokerageName?.trim() ? `${sub.name} of ${sub.brokerageName.trim()}` : sub.name;
-  return `By tapping Send, you agree that ${who} may call and text you about apartments at the number you entered, including automated texts. Consent is not a condition of leasing. Message and data rates may apply. Reply STOP to stop texts.`;
+  return `I agree that ${who} may call and text me about apartments at the number I entered, including automated texts. Message frequency varies. Message and data rates may apply. Reply STOP to stop texts or HELP for help. Consent is not a condition of leasing.`;
 }
 
 /** The text a subscriber sends with a list. Their own name and brokerage; never what anything pays. */

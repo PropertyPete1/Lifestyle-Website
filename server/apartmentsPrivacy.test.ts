@@ -13,6 +13,7 @@ import {
   commissionLabel,
   estimateCommission,
   hiddenTitle,
+  confirmedFor,
   matchesFilters,
   openPlanCount,
   planOpening,
@@ -335,6 +336,21 @@ describe("filters", () => {
     expect(matchesFilters(apartment, { market: "san-antonio", city: "san antonio", beds: 3, maxRent: 1300 })).toBe(true);
     expect(matchesFilters(apartment, { market: "austin" })).toBe(false);
     expect(matchesFilters(apartment, { beds: 4 })).toBe(false);
+    // Bedrooms and a max rent together: the SAME size has to be in budget (the outside review found three-bedrooms over budget in the results).
+    const sized = { ...apartment, bedsMin: 1, bedsMax: 3, rentMin: 950, rentByBeds: [{ beds: 1, from: 950 }, { beds: 2, from: 1215 }, { beds: 3, from: 1390 }] };
+    expect(matchesFilters(sized, { maxRent: 1000 })).toBe(true);
+    expect(matchesFilters(sized, { beds: 3, maxRent: 1000 })).toBe(false);
+    expect(matchesFilters(sized, { beds: 2, maxRent: 1250 })).toBe(true);
+    expect(matchesFilters(sized, { beds: 2, maxRent: 1200 })).toBe(false);
+    expect(matchesFilters(sized, { beds: 3, maxRent: 1400 })).toBe(true);
+    // No rent on file for that size: kept (it is listed under "more we can check"), never called a confirmed match.
+    expect(matchesFilters({ ...sized, rentByBeds: [{ beds: 1, from: 950 }] }, { beds: 3, maxRent: 1000 })).toBe(true);
+    expect(confirmedFor({ ...sized, photos: [] }, { beds: 3, maxRent: 1400 })).toBe(true);
+    expect(confirmedFor({ ...sized, rentByBeds: [{ beds: 1, from: 950 }], photos: [] }, { beds: 3, maxRent: 1000 })).toBe(false);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], photos: [] }, { maxRent: 1500 })).toBe(false);
+    expect(confirmedFor({ rentMin: 1100, rentByBeds: [], photos: [] }, { maxRent: 1500 })).toBe(true);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], photos: [] }, {})).toBe(false);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], photos: [{ url: "https://example.com/a.jpg" } as never] }, {})).toBe(true);
     expect(matchesFilters(apartment, { maxRent: 1100 })).toBe(false);
   });
 

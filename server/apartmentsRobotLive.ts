@@ -8,6 +8,7 @@ import { marketForCity } from "./apartmentsService";
 import { liveExtras } from "./apartmentsRobotSendLive";
 import { openRobotThread, robotHeart, runRobotRound, type RobotStore } from "./apartmentsRobotDesk";
 import { getDb, getSiteSettings } from "./db";
+import { sendFubNote } from "./fub";
 
 /**
  * The robot's desk on the site's own database (Dec 24, 2026). Like everything about the robot so far, this cannot
@@ -64,19 +65,27 @@ export function robotDbStore(db: Db): RobotStore {
     due: (now, limit) => db.select().from(apartmentRobotThreads).where(and(eq(apartmentRobotThreads.paused, false), lte(apartmentRobotThreads.nextCheckAt, now))).orderBy(asc(apartmentRobotThreads.nextCheckAt)).limit(limit),
     lead: async (row) => {
       if (row.inquiryId === null) return null;
-      const [inquiry] = await db.select({ consentText: apartmentInquiries.consentText, subscriberId: apartmentInquiries.subscriberId, locatorTeamId: apartmentInquiries.locatorTeamId, answers: apartmentInquiries.answers, moveInDate: apartmentInquiries.moveInDate, budget: apartmentInquiries.budget, beds: apartmentInquiries.beds, areas: apartmentInquiries.areas }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
+      const [inquiry] = await db.select({ consentText: apartmentInquiries.consentText, subscriberId: apartmentInquiries.subscriberId, locatorTeamId: apartmentInquiries.locatorTeamId, answers: apartmentInquiries.answers, moveInDate: apartmentInquiries.moveInDate, budget: apartmentInquiries.budget, beds: apartmentInquiries.beds, areas: apartmentInquiries.areas, communityId: apartmentInquiries.communityId }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
       if (!inquiry) return null;
       // Whose lead it is, read fresh: the robot keeps only a lead with no locator, or Peter's own.
       const [locator] = inquiry.locatorTeamId ? await db.select({ email: dealTeamAllowlist.email }).from(dealTeamAllowlist).where(eq(dealTeamAllowlist.id, inquiry.locatorTeamId)).limit(1) : [];
+      const [about] = inquiry.communityId ? await db.select({ name: apartmentCommunities.name }).from(apartmentCommunities).where(eq(apartmentCommunities.id, inquiry.communityId)).limit(1) : [];
       const robots = robotTakesLead({ subscriberId: inquiry.subscriberId, hasLocator: Boolean(inquiry.locatorTeamId), locatorEmail: locator?.email ?? null });
       // Every row in apartment_inquiries was typed in by the renter on one of our forms; nothing else writes that table.
-      return { consentText: inquiry.consentText, source: "form", subscriberId: inquiry.subscriberId, robots, needs: needsFromAnswers(inquiry.answers), form: { moveInDate: inquiry.moveInDate ? String(inquiry.moveInDate) : null, budget: inquiry.budget ?? null, beds: inquiry.beds ?? null, areas: inquiry.areas ?? null } };
+      return { consentText: inquiry.consentText, source: "form", subscriberId: inquiry.subscriberId, robots, needs: needsFromAnswers(inquiry.answers), askedAbout: about?.name ?? null, form: { moveInDate: inquiry.moveInDate ? String(inquiry.moveInDate) : null, budget: inquiry.budget ?? null, beds: inquiry.beds ?? null, areas: inquiry.areas ?? null } };
     },
     lines: (threadId) => db.select().from(apartmentRobotMessages).where(eq(apartmentRobotMessages.threadId, threadId)).orderBy(asc(apartmentRobotMessages.createdAt), asc(apartmentRobotMessages.id)).limit(500),
     addLines: async (threadId, lines, now) => { if (lines.length) await db.insert(apartmentRobotMessages).values(lines.map((line) => ({ ...line, threadId, createdAt: now, settledAt: line.settledAt ?? (line.status === "practice" || line.status === "received" ? now : null) }))); },
     closeNotes: async (threadId, which, now) => {
       const one = "id" in which ? eq(apartmentRobotMessages.id, which.id) : eq(apartmentRobotMessages.kind, which.kind);
       await db.update(apartmentRobotMessages).set({ status: "done", settledAt: now }).where(and(eq(apartmentRobotMessages.threadId, threadId), eq(apartmentRobotMessages.direction, "note"), eq(apartmentRobotMessages.status, "open"), one));
+    },
+    toldToStop: async (row, now) => {
+      if (row.inquiryId === null) return;
+      const [inquiry] = await db.select({ fubPersonId: apartmentInquiries.fubPersonId, subscriberId: apartmentInquiries.subscriberId }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
+      if (!inquiry?.fubPersonId || inquiry.subscriberId !== null) return;
+      const when = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", dateStyle: "medium", timeStyle: "short" }).format(now);
+      await sendFubNote(String(inquiry.fubPersonId), "Asked to stop texts", `${row.name} replied STOP to the apartment texts on ${when} Central. Do not text this number again from anywhere.`);
     },
     pickList: async (row) => {
       const [inquiry] = row.inquiryId === null ? [] : await db.select({ communityId: apartmentInquiries.communityId, budget: apartmentInquiries.budget, beds: apartmentInquiries.beds, areas: apartmentInquiries.areas, moveInDate: apartmentInquiries.moveInDate }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);

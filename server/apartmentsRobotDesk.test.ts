@@ -191,7 +191,7 @@ describe("when the renter writes", () => {
     expect(note.body).toMatch(/Guest cards: all 2 need one/);
     // Two texts: the list with its link on a line of its own, then how it works (which asks them to say who sent them).
     const [line, how] = w.messages.filter((message) => message.direction === "out").slice(-2);
-    expect(line.body).toBe(`Jamie, here are 2 I'd look at:\n\n${ROBOT_PRACTICE_LINK}\n\nTell me which ones you like and I'll set up the tours.`);
+    expect(line.body).toBe(`Jamie, here are 2 I'd look at:\n\n${ROBOT_PRACTICE_LINK}\n\nTell me which ones you like and I'll confirm pricing and set up the tours.`);
     expect(how.body).toContain("tell them Peter Allen with Lifestyle Design Realty sent you");
     expect(line.body).not.toMatch(/https?:/);
     expect(line.why).toContain("The Oaks, Escort Ridge");

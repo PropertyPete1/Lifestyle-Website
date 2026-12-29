@@ -24,7 +24,7 @@ export const APARTMENTS_COPY = {
   locating: "Finding you…",
   noLocation: "We couldn't get your location. Pick an area instead.",
   secondChanceTitle: "Need a second chance?",
-  secondChanceSub: "A broken lease, an eviction, something on your record, low credit or a tight budget: there are places for you. Tap what applies and we match you.",
+  secondChanceSub: "A broken lease, an eviction, something on your record, low credit or a tight budget: there are places for you. Tap what applies and we'll help you find them.",
   needs: {
     brokenLease: "Broken lease",
     eviction: "Past eviction",
@@ -36,6 +36,7 @@ export const APARTMENTS_COPY = {
     incomeRestricted: "Income-restricted",
   } satisfies Record<SecondChanceKey, string>,
   needsTitle: "Anything we should work around?",
+  needsOptional: "Optional. Share only what you're comfortable with. Approval is up to each community.",
   view: "View",
   list: "List",
   map: "Map",
@@ -54,21 +55,27 @@ export const APARTMENTS_COPY = {
   emptySub: "Tell us your move date, budget and area. A locator will send you places that fit, at no cost to you.",
   noMatchTitle: "Nothing matches those filters yet",
   noMatchSub: "Loosen a filter, or tell us what you need and a locator will find it for you.",
-  // A second-chance need is picked and no community on the page has that answer on file. Never a dead end: a
-  // locator looks for them. Nothing is promised that the page cannot show.
+  // A second-chance need is picked that no listing is marked for yet. The listings stay (the outside review called
+  // wiping them a bait and switch); a card above them offers a personal search. Nothing is promised the page cannot show.
   needMatchTitle: "We'll find these for you",
-  needMatchSub: (labels: string[]) => `Places that work with ${labels.length === 1 ? `a ${labels[0].toLowerCase()}` : labels.map((label) => label.toLowerCase()).join(", ")} aren't listed here yet. Tell us where and when you're moving. A locator looks for the ones that fit and texts them to you, free.`,
-  needMatchCta: "Find my options",
+  needMatchSub: (labels: string[]) => `Places that work with ${labels.length === 1 ? `a ${labels[0].toLowerCase()}` : labels.map((label) => label.toLowerCase()).join(", ")} aren't marked on the listings yet. Request a free personal search and a locator texts you the ones that fit.`,
+  needMatchCta: "Request my search",
+  // Places with no rent or photo on file yet sit under their own heading, below the ones with details.
+  moreTitle: "More communities we can check for you",
+  moreSub: "We don't have current rent or photos for these yet. Ask about one and a locator gets you the details.",
+  mapSome: (onMap: number, total: number) => `${onMap.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} are on the map so far. The list has them all.`,
+  policies: { privacy: "Privacy Policy", terms: "Terms" },
   anyTitle: "Don't see the one you want?",
   anySub: "We can help with any apartment community in the area, not only the ones on this page. Tell us what you're after.",
   photosSoon: "Photos coming soon",
   perk: "Free movers or cleaning",
   /** Peter, Dec 23 2026: say the size of it in small words under the badge, so nobody expects a whole move paid for. */
-  perkSmall: "2 hours of movers or a 2-hour cleaning, covered when you lease here through us. Ask to learn more.",
+  // The conditions sit beside the offer (Texas advertising rules; the broker has the last word on this wording).
+  perkSmall: "Lease here through us and list Lifestyle Design Realty as your locator on the application, and we cover 2 hours of movers or a 2-hour cleaning. Limits apply, and it isn't offered where the community doesn't allow it. Ask for details.",
   perkOnly: "Free movers or cleaning",
   specialOnly: "Has a special",
   from: "from",
-  plansOpen: (n: number) => (n === 0 ? "Ask about openings" : n === 1 ? "1 floor plan open" : `${n} floor plans open`),
+  plansOpen: (n: number) => (n === 0 ? "Ask about openings" : n === 1 ? "1 floor plan with openings" : `${n} floor plans with openings`),
   allPlans: "All",
   summaryRent: "Monthly rent",
   summaryBeds: "Bedrooms",

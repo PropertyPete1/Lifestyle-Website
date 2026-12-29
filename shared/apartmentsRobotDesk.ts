@@ -66,7 +66,7 @@ export type DeskChange = Partial<Pick<ApartmentRobotThread,
   "inquiryId" | "locatorTeamId" | "name" | "stage" | "paused" | "optedOutAt" | "lastInAt" | "lastOutAt" | "nudges" | "listPicks" | "listToken" | "tourCommunityId" | "tourCommunity" | "tourEscortOnly" | "tourGuestCardSent" | "tourWhen" | "tourAt" | "waitingOn" | "nextCheckAt">>;
 
 /** What the rules need to know about the person behind a conversation. Read fresh from the lead each time. */
-export type DeskLead = Pick<RobotLead, "consentText" | "source" | "subscriberId" | "needs"> & {
+export type DeskLead = Pick<RobotLead, "consentText" | "source" | "subscriberId" | "needs" | "askedAbout"> & {
   /** What the form itself asked: the robot does not ask again for what they already gave. */
   form?: { moveInDate: string | null; budget: number | null; beds: string | null; areas: string | null } | null;
 };
@@ -105,7 +105,7 @@ export function knownOf(lead: DeskLead, lines: readonly Pick<DeskSavedLine, "dir
 export function toRobotThread(row: DeskRow, lead: DeskLead, lines: readonly DeskSavedLine[], now: Date): RobotThread {
   const picks = parsePicks(row.listPicks);
   return {
-    lead: { name: row.name, phoneE164: row.phoneE164, consentText: lead.consentText, source: lead.source, subscriberId: lead.subscriberId, optedOutAt: row.optedOutAt, needs: lead.needs ?? [] },
+    lead: { name: row.name, phoneE164: row.phoneE164, consentText: lead.consentText, source: lead.source, subscriberId: lead.subscriberId, optedOutAt: row.optedOutAt, needs: lead.needs ?? [], askedAbout: lead.askedAbout ?? null },
     stage: row.stage, lastOutAt: row.lastOutAt, lastInAt: row.lastInAt, nudges: row.nudges, startsToday: startsToday(lines, now),
     listUrl: picks.length ? ROBOT_PRACTICE_LINK : null, listCount: picks.length,
     known: knownOf(lead, lines, now),

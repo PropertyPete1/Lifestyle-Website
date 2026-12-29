@@ -214,7 +214,7 @@ describe("who they are", () => {
     expect(subscriberOwner(jo)).toEqual({ name: "Jo Rivers", firstName: "Jo", brokerage: "Hill Country Homes" });
     const texts = [subscriberConsentText(jo), subscriberListMessage({ clientName: "Ana Client", sub: jo, url: "{link}", count: 3 }), subscriberConsentText(subscriber(1, { brokerageName: null })), subscriberListMessage({ clientName: "", sub: subscriber(1, { brokerageName: null }), url: "{link}", count: 1 })];
     for (const text of texts) expect(text).not.toMatch(/Lifestyle Design|LDR/);
-    expect(texts[0]).toContain("Jo Rivers of Hill Country Homes may call and text you");
+    expect(texts[0]).toContain("Jo Rivers of Hill Country Homes may call and text me");
     expect(texts[1]).toBe("Hi Ana, it's Jo with Hill Country Homes. I picked 3 apartments for you. Tap the heart on the ones you like and I'll set up tours: {link}");
     expect(texts[3]).toBe("Hi there, it's Jo. I picked an apartment for you. Tap the heart on the ones you like and I'll set up tours: {link}");
   });

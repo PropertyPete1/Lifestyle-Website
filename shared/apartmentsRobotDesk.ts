@@ -2,8 +2,8 @@ import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/sch
 import { APARTMENTS_CONSENT_TEXT } from "./apartments";
 import { centralToday } from "./apartmentsPayReport";
 import {
-  ASKED_WANTS_WHY, NOTHING_KNOWN, ROBOT_LIST_SIZE, ROBOT_MAX_STARTS_PER_DAY, escortOnly, mergeKnown, readWants, robotPickList, robotTexts, withinRobotHours,
-  type RobotCandidate, type RobotKnown, type RobotLead, type RobotStage, type RobotStep, type RobotThread,
+  NOTHING_KNOWN, ROBOT_LIST_SIZE, ROBOT_MAX_STARTS_PER_DAY, conversationSoFar, escortOnly, mergeKnown, readWants, robotPickList, robotTexts, withinRobotHours,
+  type RobotCandidate, type RobotKnown, type RobotLead, type RobotStage, type RobotStep, type RobotThread, type TalkLine,
 } from "./apartmentsRobot";
 
 /**
@@ -79,6 +79,7 @@ export function knownFromForm(form: DeskLead["form"], now: Date): RobotKnown {
   return {
     move, farOut: Boolean(move && date && date.getTime() - now.getTime() > 210 * 24 * HOUR),
     beds: form.beds?.trim() || null, baths: null, area: form.areas?.trim() || null, budget: form.budget && form.budget > 0 ? form.budget : null,
+    credit: null, creditRough: false, lease: null, leaseIssue: false,
   };
 }
 /** A made-up practice renter stands in for someone who filled in our form. */
@@ -96,9 +97,8 @@ export function startsToday(lines: readonly Pick<ApartmentRobotMessage, "directi
 export const hasOpenGuestCard = (lines: readonly Pick<ApartmentRobotMessage, "kind" | "status">[]) => lines.some((line) => line.kind === "guest_card" && line.status === "open");
 
 /** What they have told us: the form's answers, with what they said in their own texts (newest first) on top. */
-export function knownOf(lead: DeskLead, lines: readonly Pick<DeskSavedLine, "direction" | "kind" | "body">[], now: Date): RobotKnown {
-  const theirs = lines.filter((line) => line.direction === "in" && line.kind === "text").map((line) => line.body).reverse();
-  return mergeKnown(knownFromForm(lead.form, now), readWants(theirs));
+export function knownOf(lead: DeskLead, lines: readonly TalkLine[], now: Date): RobotKnown {
+  return mergeKnown(knownFromForm(lead.form, now), conversationSoFar(lines).known);
 }
 
 /** The conversation as the rules see it. */
@@ -109,7 +109,7 @@ export function toRobotThread(row: DeskRow, lead: DeskLead, lines: readonly Desk
     stage: row.stage, lastOutAt: row.lastOutAt, lastInAt: row.lastInAt, nudges: row.nudges, startsToday: startsToday(lines, now),
     listUrl: picks.length ? ROBOT_PRACTICE_LINK : null, listCount: picks.length,
     known: knownOf(lead, lines, now),
-    askedWants: lines.some((line) => line.direction === "out" && line.kind === "text" && line.status !== "dropped" && (line.why ?? "").startsWith(ASKED_WANTS_WHY)),
+    asked: conversationSoFar(lines).asked,
     tour: row.tourCommunity ? { community: row.tourCommunity, escortOnly: row.tourEscortOnly, guestCardSent: row.tourGuestCardSent, when: row.tourWhen, at: row.tourAt } : null,
   };
 }

@@ -188,7 +188,7 @@ for (const width of [1440, 1024, 390]) {
     const thread = (await openRobotThread(w.store, { inquiryId: 5, locatorTeamId: null, name, phoneE164 }, w.now()))!;
     await runRobotRound(w.store, w.now());
     await sendWaiting(thread);
-    for (const said of ["Next month", "2 bed 2 bath near Stone Oak, under 1500"]) { w.clock.at += 60_000; await robotReceive(w.store, thread, said, w.now()); await sendWaiting(thread); }
+    for (const said of ["Next month", "2 bed 2 bath near Stone Oak, under 1500. Good credit, no evictions"]) { w.clock.at += 60_000; await robotReceive(w.store, thread, said, w.now()); await sendWaiting(thread); }
     expectThat(Boolean((await w.store.thread(thread))!.listToken), `${name} should have been sent a list by now`);
     return thread;
   };

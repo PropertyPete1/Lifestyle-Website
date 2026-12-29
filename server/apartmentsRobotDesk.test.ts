@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/schema";
 import { APARTMENTS_CONSENT_TEXT } from "../shared/apartments";
-import { ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY } from "../shared/apartmentsRobot";
+import { ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY, NOTHING_KNOWN } from "../shared/apartmentsRobot";
 import {
   ROBOT_MODES, ROBOT_PRACTICE_LINK, SANDBOX_PHONES, deskView, handBack, inTheirArea, knownFromForm, knownOf, isSandboxPhone, listNoteForPeter, nextOpening, robotListFor, robotMode, robotTakesLead, seesRobotDesk, startsToday, tourTimeText, wantsFromWords,
   type DeskCommunity, type DeskLead, type ListPick, type RobotMode,
@@ -183,7 +183,7 @@ describe("when the renter writes", () => {
 
   it("yes gets a list of names with no real link, and the list's reason never holds a number", async () => {
     const { w, id } = await started();
-    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(1));
+    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500. good credit, no evictions", hours(1));
     expect(w.row(id)).toMatchObject({ stage: "list_sent", listPicks: JSON.stringify([OAKS, ESCORT]), listToken: null });
     // Peter, Dec 28 2026: he is told at once who needs him along and that every complex needs a guest card.
     const note = w.notes(id).at(-1)!;
@@ -202,7 +202,7 @@ describe("when the renter writes", () => {
 
   it("a yes with nothing to put on a list goes to Peter instead of an empty text", async () => {
     const { w, id } = await started({ list: { handles: [], names: [] } });
-    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(1));
+    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500. good credit, no evictions", hours(1));
     expect(w.row(id).stage).toBe("with_peter");
     expect(w.out(id)).toHaveLength(1);
     expect(w.notes(id).at(-1)!.body).toContain("found no live community");
@@ -211,29 +211,55 @@ describe("when the renter writes", () => {
   it("a paused conversation keeps their text and writes no answer", async () => {
     const { w, id } = await started();
     await deskAct(w.store, id, { do: "pause" }, hours(1));
-    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(2));
+    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500. good credit, no evictions", hours(2));
     expect(w.out(id)).toHaveLength(1);
-    expect(w.messages.at(-1)).toMatchObject({ direction: "in", status: "received", body: "next month. 2 bed downtown, under 1500" });
+    expect(w.messages.at(-1)).toMatchObject({ direction: "in", status: "received", body: "next month. 2 bed downtown, under 1500. good credit, no evictions" });
     expect(w.row(id)).toMatchObject({ stage: "hello_sent", paused: true });
   });
 
-  it("the whole conversation: when, then what, then the list and how it works; the question is asked once", async () => {
+  it("the whole conversation, one question to a text: when, beds, where, budget, credit, leases, then the list and how it works", async () => {
     const { w, id } = await started();
     expect(w.out(id)).toEqual(["Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. How soon are you looking to move?"]);
-    await robotReceive(w.store, id, "end of January", hours(1));
-    expect(w.row(id).stage).toBe("hello_sent");
-    expect(w.out(id).at(-1)).toBe("Perfect. How many beds and baths, what part of town, and what's your max rent?");
-    expect(w.row(id).listPicks ?? null).toBeNull();
-    await robotReceive(w.store, id, "2 bed 2 bath on the north side, under 1600", hours(1.1));
+    const talk: [string, string][] = [
+      ["end of January", "Perfect. How many beds and baths do you need?"],
+      ["2/2", "Got it. What part of town do you want to be in?"],
+      ["north side", "Okay. What's the most you want to spend on rent a month?"],
+      ["1600", "Sounds good. Last couple so I only send places that'll approve you. How's your credit, roughly?"],
+      ["its good", "Thanks. Any broken leases or evictions I should know about?"],
+    ];
+    let at = 1;
+    for (const [theirs, robot] of talk) {
+      await robotReceive(w.store, id, theirs, hours(at += 0.05));
+      expect(w.row(id).stage).toBe("hello_sent");
+      expect(w.out(id).at(-1)).toBe(robot);
+      expect(w.row(id).listPicks ?? null).toBeNull();
+    }
+    // Six texts so far, each with exactly one question in it.
+    expect(w.out(id)).toHaveLength(6);
+    for (const body of w.out(id)) expect(body.split("?").length - 1).toBe(1);
+    await robotReceive(w.store, id, "no", hours(at += 0.05));
     expect(w.row(id).stage).toBe("list_sent");
     expect(w.out(id).slice(-2).map((body) => body.split("\n")[0])).toEqual(["Jamie, here are 2 I'd look at:", "Quick heads up on how this works. My help is free to you. The apartment pays me when you lease, so tell them Peter Allen with Lifestyle Design Realty sent you and put my name as your referral on the application."]);
-    expect(w.out(id)).toHaveLength(4);
-    // What the rules know at that point comes from their own texts.
-    expect(knownOf({ consentText: "x", source: "form", subscriberId: null }, w.messages, hours(2))).toMatchObject({ move: "end of january", beds: "2", baths: "2", budget: 1600 });
+    expect(w.out(id)).toHaveLength(8);
+    // What the rules know at that point comes from their own texts, each read as the answer to the question before it.
+    expect(knownOf({ consentText: "x", source: "form", subscriberId: null }, w.messages, hours(2))).toMatchObject({ move: "end of january", beds: "2", baths: "2", area: "north side", budget: 1600, credit: "its good", creditRough: false, lease: "no", leaseIssue: false });
     // The form's own answers count too, so they are not asked again; a move date far ahead is marked.
-    expect(knownFromForm({ moveInDate: "2027-02-01", budget: 1500, beds: null, areas: "Stone Oak" }, NOON)).toEqual({ move: "2027-02-01", farOut: false, beds: null, baths: null, area: "Stone Oak", budget: 1500 });
+    expect(knownFromForm({ moveInDate: "2027-02-01", budget: 1500, beds: null, areas: "Stone Oak" }, NOON)).toEqual({ ...NOTHING_KNOWN, move: "2027-02-01", area: "Stone Oak", budget: 1500 });
     expect(knownFromForm({ moveInDate: "2028-01-15", budget: null, beds: null, areas: null }, NOON)).toMatchObject({ move: "2028-01-15", farOut: true });
-    expect(knownFromForm({ moveInDate: "soon", budget: 0, beds: " ", areas: "" }, NOON)).toEqual({ move: null, farOut: false, beds: null, baths: null, area: null, budget: null });
+    expect(knownFromForm({ moveInDate: "soon", budget: 0, beds: " ", areas: "" }, NOON)).toEqual(NOTHING_KNOWN);
+  });
+
+  it("a broken lease or rough credit said in the conversation: no list goes, and Peter is told what they said", async () => {
+    const { w, id } = await started();
+    let at = 1;
+    for (const theirs of ["asap", "1 bed", "downtown", "1300", "not great honestly"]) await robotReceive(w.store, id, theirs, hours(at += 0.05));
+    expect(w.out(id).at(-1)).toBe("Thanks. Any broken leases or evictions I should know about?");
+    await robotReceive(w.store, id, "yeah one broken lease", hours(at += 0.05));
+    expect(w.row(id).stage).toBe("with_peter");
+    expect(w.row(id).listPicks ?? null).toBeNull();
+    expect(w.out(id).at(-1)).toBe("Got it, appreciate you being upfront. Give me a little bit to pull the places that'll work with that and I'll text you.");
+    expect(w.notes(id).at(-1)).toMatchObject({ kind: "tell_peter", status: "open" });
+    expect(w.notes(id).at(-1)!.body).toContain('said about credit: "not great honestly". Broken leases or evictions: "yeah one broken lease". Wants: 1 bed; where: downtown; up to $1,300; moving: asap. The robot sent no list.');
   });
 
   it("something it does not understand goes to Peter with one holding line; he can hand it back", async () => {
@@ -252,7 +278,7 @@ describe("when the renter writes", () => {
 });
 
 describe("a tour", () => {
-  const withList = async () => { const w = world(); const id = (await openRobotThread(w.store, jamie, NOON))!; await runRobotRound(w.store, NOON); await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(1)); return { w, id }; };
+  const withList = async () => { const w = world(); const id = (await openRobotThread(w.store, jamie, NOON))!; await runRobotRound(w.store, NOON); await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500. good credit, no evictions", hours(1)); return { w, id }; };
 
   it("is never confirmed before the guest card is out, and the reminder to send it is written once", async () => {
     const { w, id } = await withList();
@@ -405,7 +431,7 @@ describe("what the Robot tab is given", () => {
     const w = world();
     const id = (await openRobotThread(w.store, jamie, NOON))!;
     await runRobotRound(w.store, NOON);
-    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(1));
+    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500. good credit, no evictions", hours(1));
     await robotHeart(w.store, id, ESCORT, hours(2));
     const view = deskView(w.row(id), await w.store.lines(id), new Map([[OAKS, "The Oaks"]]));
     expect(view).toMatchObject({ name: "Jamie Rivera", phone: "(210) 555-0123", stage: "tour_wanted", stageLabel: "Wants a tour", sandbox: false, needsYou: 2 });
@@ -452,14 +478,14 @@ describe("Peter's usual open hours for a tour he takes himself", () => {
     w.store.openTimes = async (now) => openTimesFrom(week, now);
     const id = (await openRobotThread(w.store, jamie, NOON))!;
     await runRobotRound(w.store, NOON);
-    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(1));
+    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500. good credit, no evictions", hours(1));
     await robotHeart(w.store, id, ESCORT, hours(2));
     expect(w.out(id).at(-1)).toBe("Jamie, I'll take you through Escort Ridge myself. Which works: Wednesday at 9 AM or Saturday at 11 AM?");
     expect(w.notes(id).at(-1)!.body).toContain("Times offered: Wednesday at 9 AM; Saturday at 11 AM.");
     const none = world();
     const other = (await openRobotThread(none.store, jamie, NOON))!;
     await runRobotRound(none.store, NOON);
-    await robotReceive(none.store, other, "next month. 2 bed downtown, under 1500", hours(1));
+    await robotReceive(none.store, other, "next month. 2 bed downtown, under 1500. good credit, no evictions", hours(1));
     await robotHeart(none.store, other, ESCORT, hours(2));
     expect(none.out(other).at(-1)).toContain("I'll text you a couple of times that work.");
   });

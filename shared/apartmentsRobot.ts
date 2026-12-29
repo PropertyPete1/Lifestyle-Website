@@ -67,8 +67,14 @@ export const withinRobotHours = (now: Date) => { const hour = centralHour(now); 
  * real conversation first. It asks how soon they are moving, then beds, baths, where they want to be and their
  * budget, and only then sends a list built from the answers. `area` is their own words, kept for the list.
  */
-export type RobotKnown = { move: string | null; farOut: boolean; beds: string | null; baths: string | null; area: string | null; budget: number | null };
-export const NOTHING_KNOWN: RobotKnown = { move: null, farOut: false, beds: null, baths: null, area: null, budget: null };
+export type RobotKnown = {
+  move: string | null; farOut: boolean; beds: string | null; baths: string | null; area: string | null; budget: number | null;
+  /** Their own words about their credit, and whether those words mean a person should pick their places. */
+  credit: string | null; creditRough: boolean;
+  /** Their own words about broken leases or evictions, and whether there is one (or the answer was not a clear no). */
+  lease: string | null; leaseIssue: boolean;
+};
+export const NOTHING_KNOWN: RobotKnown = { move: null, farOut: false, beds: null, baths: null, area: null, budget: null, credit: null, creditRough: false, lease: null, leaseIssue: false };
 
 const BED_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4 };
 const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
@@ -128,23 +134,153 @@ export function readWants(texts: readonly (string | null | undefined)[]): RobotK
 /** What is known, with anything already on file kept and what `newer` says put on top. */
 export function mergeKnown(older: RobotKnown | null | undefined, newer: RobotKnown): RobotKnown {
   const base = older ?? NOTHING_KNOWN;
-  return { move: newer.move ?? base.move, farOut: newer.move !== null ? newer.farOut : base.farOut, beds: newer.beds ?? base.beds, baths: newer.baths ?? base.baths, area: newer.area ?? base.area, budget: newer.budget ?? base.budget };
+  return {
+    move: newer.move ?? base.move, farOut: newer.move !== null ? newer.farOut : base.farOut, beds: newer.beds ?? base.beds, baths: newer.baths ?? base.baths, area: newer.area ?? base.area, budget: newer.budget ?? base.budget,
+    credit: newer.credit ?? base.credit, creditRough: newer.credit !== null ? newer.creditRough : base.creditRough,
+    lease: newer.lease ?? base.lease, leaseIssue: newer.lease !== null ? newer.leaseIssue : base.leaseIssue,
+  };
 }
 
-export type WantPart = "move" | "beds" | "area" | "budget";
-/** What still has to be asked before a list can be built for them. Baths are asked with beds. */
-export function missingWants(known: RobotKnown): WantPart[] {
-  return [...(known.move ? [] : ["move" as const]), ...(known.beds ? [] : ["beds" as const]), ...(known.area ? [] : ["area" as const]), ...(known.budget ? [] : ["budget" as const])];
+/**
+ * The questions, in the order Peter asks them, ONE TO A TEXT. Peter, Dec 29 2026: "how their credit is and if they
+ * have any broken leases... Just one question at a time. Don't send a paragraph with a bunch of questions to
+ * somebody. Make it look normal." Beds and baths are one question, the way a person asks it.
+ */
+export type AskPart = "move" | "beds" | "area" | "budget" | "credit" | "lease";
+export const ASK_ORDER: readonly AskPart[] = ["move", "beds", "area", "budget", "credit", "lease"];
+export const ASK_TEXT: Record<AskPart, string> = {
+  move: "How soon are you looking to move?",
+  beds: "How many beds and baths do you need?",
+  area: "What part of town do you want to be in?",
+  budget: "What's the most you want to spend on rent a month?",
+  credit: "How's your credit, roughly?",
+  lease: "Any broken leases or evictions I should know about?",
+};
+const hasAnswer = (known: RobotKnown, part: AskPart): boolean =>
+  part === "move" ? known.move !== null : part === "beds" ? known.beds !== null : part === "area" ? known.area !== null : part === "budget" ? known.budget !== null : part === "credit" ? known.credit !== null : known.lease !== null;
+/** Everything not known yet, in asking order. */
+export function missingWants(known: RobotKnown): AskPart[] {
+  return ASK_ORDER.filter((part) => !hasAnswer(known, part));
 }
-const PART_QUESTION: Record<WantPart, string> = { move: "how soon are you moving", beds: "how many beds and baths", area: "what part of town", budget: "what's your max rent" };
-/** One short question for the missing pieces: "How many beds and baths, what part of town, and what's your max rent?" */
-export function wantsQuestion(missing: readonly WantPart[]): string {
-  const parts = missing.map((part) => PART_QUESTION[part]);
-  const joined = parts.length <= 1 ? parts.join("") : parts.length === 2 ? `${parts[0]} and ${parts[1]}` : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
-  return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}?`;
+/** The next question: the first piece not known and not asked yet. Each is asked once, so an answer the robot cannot read never loops. */
+export function nextAsk(known: RobotKnown, asked: readonly AskPart[]): AskPart | null {
+  return ASK_ORDER.find((part) => !hasAnswer(known, part) && !asked.includes(part)) ?? null;
 }
-/** The start of the "why" on the text that asks what they want. The desk looks for it so the question is asked once. */
+/** True when what they said about credit or past leases means a person picks their places, not the robot. */
+export const needsPerson = (known: RobotKnown): boolean => known.creditRough || known.leaseIssue;
+
+/** The start of the "why" on every text that asks one of the questions. The desk reads it back so each is asked once. */
 export const ASKED_WANTS_WHY = "Asked what they want";
+export const askedWhy = (part: AskPart, more = ""): string => `${ASKED_WANTS_WHY}: ${part}.${more ? ` ${more}` : ""}`;
+/** Which question(s) a saved text asked, from its "why". Older texts asked several at once, or asked "move" in the hello. */
+export function askedPartsOf(why: string | null | undefined): AskPart[] {
+  const text = String(why ?? "");
+  if (text.startsWith("First hello after the form. It asks how soon")) return ["move"];
+  if (text.startsWith(`${ASKED_WANTS_WHY} in the first hello`)) return ["beds", "area", "budget"];
+  if (!text.startsWith(`${ASKED_WANTS_WHY}:`)) return [];
+  const listed = text.slice(ASKED_WANTS_WHY.length + 1).split(".")[0].split(",").map((part) => part.trim());
+  return ASK_ORDER.filter((part) => listed.includes(part));
+}
+
+const ASKS_BACK = /^\s*(do|does|did|is|are|can|could|will|would|what|what's|whats|where|why|which|who|how)\b/i;
+const CREDIT_ROUGH = /\b(bad|poor|low|rough|terrible|awful|horrible|trash|shot|not (?:so |very |that |too |really )?(?:good|great|the best)|no credit|none|don'?t have (?:any |much )?credit|working on it|rebuilding|needs? work|could be better|below average)\b/i;
+const LEASE_CLEAN = /^(no|nope|nah|none|never|n|nothing|zero|0|not (?:that i know(?: of)?|any|one)|no i (?:don'?t|do not|haven'?t)|i (?:don'?t|do not|haven'?t)|clean)\b/i;
+const NO_LEASE_ISSUE = /\b(?:no|never|zero|without|not any|don'?t have (?:any )?|haven'?t had (?:any )?)\s*(?:prior |past |previous )?(?:evictions?|broken leases?)(?:\s*(?:or|and|,)\s*(?:evictions?|broken leases?))?|\bnever (?:been )?evicted\b|\bnever broken? a lease\b|\bclean rental history\b/gi;
+const GOOD_CREDIT = /\b(?:good|great|excellent|decent|fair|ok|okay|fine|solid|average) credit\b|\bcredit(?: score)?(?: is|'s)? (?:pretty |really |very )?(?:good|great|excellent|decent|fair|ok|okay|fine|solid)\b/i;
+const LEASE_SAID = /\b(evict\w*|broken lease|broke (?:a|my|the) lease|owe (?:an? |my )?(?:apartment|complex|landlord))\b/i;
+
+/**
+ * Reads one of their texts as the answer to the question that was just asked. On top of the plain phrases
+ * `readWants` knows, a short answer counts in context: "2" or "2/2" after the beds question, "1500" after the
+ * budget question, "the Rim" after the area question, "decent" after the credit question, "no" after the lease
+ * question. A question back from them is never taken as an answer.
+ */
+export function readAnswer(asked: AskPart | null, raw: string | null | undefined): RobotKnown {
+  const text = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+  const said = readWants([text]);
+  if (!text) return said;
+  const lower = text.toLowerCase();
+  // Said without being asked: "good credit, no evictions" settles both; "I have an eviction" settles one.
+  const afterNo = lower.replace(NO_LEASE_ISSUE, " ");
+  if (LEASE_SAID.test(afterNo)) { said.lease = text; said.leaseIssue = true; }
+  else if (afterNo !== lower) { said.lease = text; said.leaseIssue = false; }
+  if (/\b(bad|poor|low|no|terrible) credit\b/i.test(lower)) { said.credit = text; said.creditRough = true; }
+  else if (GOOD_CREDIT.test(lower)) { said.credit = text; said.creditRough = false; }
+  if (!asked || text.includes("?")) return said;
+  const nothingRead = said.move === null && said.beds === null && said.baths === null && said.area === null && said.budget === null && said.credit === null && said.lease === null;
+  const plainYesNo = /^(yes|yeah|yep|yup|sure|ok|okay|y|no|nope|nah|n|yes please|no thanks)[.! ]*$/i.test(lower);
+  const freeWords = nothingRead && !plainYesNo && !ASKS_BACK.test(lower);
+  switch (asked) {
+    case "move":
+      if (freeWords) { said.move = lower.slice(0, 80); said.farOut = false; }
+      break;
+    case "beds":
+      // "2/2" after the beds question is two beds and two baths, not the second of February.
+      if (said.move !== null && /^\d\s*\/\s*\d(?:\.5)?$/.test(said.move)) { said.move = null; said.farOut = false; }
+      if (said.beds === null) {
+        const found = (lower.match(/\bstudio\b|\b(?:one|two|three|four)\b|\d+(?:\.5)?/g) ?? []).map((item) => (item in BED_WORDS ? String(BED_WORDS[item]) : item));
+        const beds = found[0];
+        if (beds === "studio" || (beds && /^[1-4]$/.test(beds))) {
+          said.beds = beds;
+          if (said.baths === null && found[1] && /^[1-4](?:\.5)?$/.test(found[1])) said.baths = found[1];
+        }
+      }
+      break;
+    case "area":
+      if (freeWords) said.area = text.slice(0, 200);
+      break;
+    case "budget":
+      if (said.budget === null) {
+        const found = lower.match(/(\d{1,2},\d{3}|\d{3,5}|\d(?:\.\d)?\s*k)\b/);
+        if (found) {
+          const digits = found[1].replace(/,/g, "").replace(/\s/g, "");
+          const dollars = digits.endsWith("k") ? Math.round(Number(digits.slice(0, -1)) * 1000) : Number(digits);
+          if (Number.isFinite(dollars) && dollars >= 400 && dollars <= 15000) said.budget = dollars;
+        }
+      }
+      break;
+    case "credit":
+      // A number in a credit answer is a score, never a rent budget ("around 700").
+      said.budget = null;
+      if (said.credit === null && !ASKS_BACK.test(lower)) {
+        const score = lower.match(/\b([3-8]\d{2})\b/);
+        said.credit = text;
+        said.creditRough = CREDIT_ROUGH.test(lower) || Boolean(score && Number(score[1]) < 620);
+      }
+      break;
+    case "lease":
+      if (said.lease === null && !ASKS_BACK.test(lower)) {
+        said.lease = text;
+        said.leaseIssue = !LEASE_CLEAN.test(lower) || /\b(but|except|just one|only one)\b/i.test(lower);
+      }
+      break;
+  }
+  return said;
+}
+
+/** A saved line of a conversation, as much of it as the reading below needs. */
+export type TalkLine = { direction: string; kind: string; body: string; why?: string | null; status?: string | null };
+/**
+ * What the conversation itself has settled, oldest line first: what they told us (each of their texts read as the
+ * answer to the question before it) and which questions have already been written. The form's answers are not in here.
+ */
+export function conversationSoFar(lines: readonly TalkLine[]): { known: RobotKnown; asked: AskPart[] } {
+  let known: RobotKnown = NOTHING_KNOWN;
+  const asked: AskPart[] = [];
+  let last: AskPart | null = null;
+  for (const line of lines) {
+    if (line.kind !== "text") continue;
+    if (line.direction === "out") {
+      if (line.status === "dropped") continue;
+      const parts = askedPartsOf(line.why);
+      for (const part of parts) if (!asked.includes(part)) asked.push(part);
+      if (parts.length) last = parts[parts.length - 1];
+    } else if (line.direction === "in") {
+      known = mergeKnown(known, readAnswer(last, line.body));
+    }
+  }
+  return { known, asked };
+}
 
 /* ── what a reply means ────────────────────────────────────────────── */
 
@@ -209,13 +345,23 @@ export const robotTexts = {
   hello: (lead: Pick<RobotLead, "name" | "askedAbout">, voice: RobotVoice = PETER_VOICE) =>
     `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. ${gotRequest(lead)} How soon are you looking to move?`,
   /** The first text when the form already said when they move: it goes straight to what they are looking for. */
-  helloWants: (lead: Pick<RobotLead, "name" | "askedAbout">, missing: readonly WantPart[], voice: RobotVoice = PETER_VOICE) =>
-    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. ${gotRequest(lead)} ${wantsQuestion(missing)}`,
+  helloWants: (lead: Pick<RobotLead, "name" | "askedAbout">, part: AskPart, voice: RobotVoice = PETER_VOICE) =>
+    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. ${gotRequest(lead)} ${part === "credit" || part === "lease" ? "Quick question so I only send places that'll approve you. " : ""}${ASK_TEXT[part]}`,
   /** The first text when the form already said everything: the list follows it. */
   helloList: (lead: Pick<RobotLead, "name" | "askedAbout">, voice: RobotVoice = PETER_VOICE) =>
     `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. ${gotRequest(lead)} Pulling a few for you now.`,
-  /** The second question: beds and baths, where, and budget, whichever are not known yet. */
-  askWants: (missing: readonly WantPart[], farOut: boolean) => `${farOut ? "No rush then." : "Perfect."} ${wantsQuestion(missing)}`,
+  /** The next question, one to a text, each with the short word a person would put in front of it. */
+  ask: (part: AskPart, known: Pick<RobotKnown, "farOut" | "credit">) => {
+    const lead = part === "beds" ? (known.farOut ? "No rush then." : "Perfect.")
+      : part === "area" ? "Got it."
+        : part === "budget" ? "Okay."
+          : part === "credit" ? "Sounds good. Last couple so I only send places that'll approve you."
+            : part === "lease" ? (known.credit === null ? "Sounds good. One more so I only send places that'll approve you." : "Thanks.")
+              : "Got it.";
+    return `${lead} ${ASK_TEXT[part]}`;
+  },
+  /** After a rough-credit or broken-lease answer: no list from the robot. A person picks places that will take them. */
+  secondChance: (_voice: RobotVoice = PETER_VOICE) => `Got it, appreciate you being upfront. Give me a little bit to pull the places that'll work with that and I'll text you.`,
   /**
    * How it works, sent right after their first list (Peter, Dec 28 2026: "people need to know how we get paid...
    * so they build trust"): free to them, the complex pays him, his name goes on the application, and that is
@@ -229,10 +375,9 @@ export const robotTexts = {
   /** The list. The link sits on its own line (Peter: "space it out", not a sentence mixed in with a link). */
   list: (lead: Pick<RobotLead, "name">, input: { url: string; count: number; fits?: boolean }) =>
     `${firstName(lead.name)}, here ${input.count === 1 ? "is one" : `are ${input.count}`} ${input.fits ? "I'd look at based on what you told me" : "I'd look at"}:\n\n${input.url}\n\nTell me which ${input.count === 1 ? "you like and I'll confirm pricing and set up a tour" : "ones you like and I'll confirm pricing and set up the tours"}.`,
-  nudge: (lead: Pick<RobotLead, "name">, input: { url: string | null; askedWants?: boolean }) =>
+  nudge: (lead: Pick<RobotLead, "name">, input: { url: string | null; pending?: AskPart | null }) =>
     input.url ? `Hey ${firstName(lead.name)}, any of these catch your eye?\n\n${input.url}`
-      : input.askedWants ? `Hey ${firstName(lead.name)}, still looking for a place? Tell me beds, area and budget and I'll send you a list.`
-        : `Hey ${firstName(lead.name)}, still looking for a place? How soon are you moving?`,
+      : `Hey ${firstName(lead.name)}, still looking for a place? ${ASK_TEXT[input.pending ?? "move"]}`,
   /** Said in person or on the phone: who sent them. ("How it works" carries the same ask after the first list.) */
   referral: (voice: RobotVoice = PETER_VOICE) => `If you call or visit one, tell them ${voice.agentFullName} with ${voice.brokerage} sent you.`,
   who: (voice: RobotVoice = PETER_VOICE) => `It's ${voice.agentFullName} with ${voice.brokerage}. I'm a licensed Texas agent and I help with apartments and tours. Want me to call you?`,
@@ -285,8 +430,8 @@ export type RobotThread = {
   listCount: number;
   /** What they have told us so far, from the form and their texts. Left out = nothing yet. */
   known?: RobotKnown;
-  /** True once the "what are you looking for" question has been written, so it is asked once. */
-  askedWants?: boolean;
+  /** The questions already written to them, in order, so each is asked once. The last one is what their next text answers. */
+  asked?: readonly AskPart[];
   /** The community they want to see, once they said so or tapped a heart. */
   tour: { community: string; escortOnly: boolean; guestCardSent: boolean; when: string | null; at: Date | null } | null;
 };
@@ -329,9 +474,9 @@ export function robotNextStep(thread: RobotThread, now: Date, voice: RobotVoice 
       ] };
       // The conversation Peter has: when are you moving, then what are you looking for, then the list.
       const known = thread.known ?? NOTHING_KNOWN;
-      if (!known.move) return { stage: "hello_sent", actions: [draft(robotTexts.hello(thread.lead, voice), "First hello after the form. It asks how soon they are moving.")] };
-      const missing = missingWants(known);
-      if (missing.length) return { stage: "hello_sent", actions: [draft(robotTexts.helloWants(thread.lead, missing, voice), `${ASKED_WANTS_WHY} in the first hello: the form already said when they move.`)] };
+      const first = nextAsk(known, []);
+      if (first === "move") return { stage: "hello_sent", actions: [draft(robotTexts.hello(thread.lead, voice), askedWhy("move", "First hello after the form."))] };
+      if (first) return { stage: "hello_sent", actions: [draft(robotTexts.helloWants(thread.lead, first, voice), askedWhy(first, "First hello after the form; the form already answered what comes before it."))] };
       return { stage: "list_sent", actions: [draft(robotTexts.helloList(thread.lead, voice), "First hello after the form. The form already said everything, so the list follows."), { kind: "make_list" }] };
     }
     case "hello_sent":
@@ -340,7 +485,7 @@ export function robotNextStep(thread: RobotThread, now: Date, voice: RobotVoice 
       if (quiet < ROBOT_NUDGE_AFTER_HOURS) return stay("Waiting for their answer.", thread.lastOutAt ? new Date(thread.lastOutAt.getTime() + ROBOT_NUDGE_AFTER_HOURS * HOUR) : null);
       if (thread.lastInAt && thread.lastOutAt && thread.lastInAt > thread.lastOutAt) return stay("They wrote last; their text is being read.");
       if (thread.nudges >= ROBOT_MAX_NUDGES) return { stage: "with_peter", actions: [{ kind: "tell_peter", body: `${thread.lead.name} has not answered after ${ROBOT_MAX_NUDGES} nudges. The robot has stopped texting them.`, why: "No answer." }] };
-      return { stage: thread.stage, actions: [draft(robotTexts.nudge(thread.lead, { url: thread.stage === "list_sent" ? thread.listUrl : null, askedWants: Boolean(thread.askedWants) }), "A nudge after a day of silence.")] };
+      return { stage: thread.stage, actions: [draft(robotTexts.nudge(thread.lead, { url: thread.stage === "list_sent" ? thread.listUrl : null, pending: thread.asked?.length ? thread.asked[thread.asked.length - 1] : "move" }), "A nudge after a day of silence.")] };
     }
     case "tour_wanted": {
       const tour = thread.tour;
@@ -380,16 +525,24 @@ export function robotOnReply(thread: RobotThread, text: string, openTimes: strin
   if (thread.stage === "with_peter") return { stage: "with_peter", actions: [{ kind: "tell_peter", body: `${thread.lead.name} texted: "${text.trim().slice(0, 300)}"`, why: `${voice.agentFirstName} has this one.` }] };
   // Before a list has gone, what they write is an answer to the robot's question (when, then what they want).
   // A question of their own that says nothing about what they want goes to Peter rather than getting a guess.
-  if ((thread.stage === "hello_sent" || thread.stage === "new") && (intent === "yes" || intent === "other" || intent === "tour")) {
-    const said = readWants([text]);
-    const saidSomething = said.move !== null || said.beds !== null || said.baths !== null || said.area !== null || said.budget !== null;
+  if ((thread.stage === "hello_sent" || thread.stage === "new") && (intent === "yes" || intent === "no" || intent === "other" || intent === "tour")) {
+    // One question at a time: their text answers the last question written, and the next one follows it.
+    const asked = thread.asked?.length ? thread.asked : (["move"] as const);
+    const last = asked[asked.length - 1];
+    const said = readAnswer(last, text);
+    const saidSomething = said.move !== null || said.beds !== null || said.baths !== null || said.area !== null || said.budget !== null || said.credit !== null || said.lease !== null;
     const asks = text.includes("?") || /^\s*(do|does|did|is|are|can|could|will|would|what|what's|where|why|which|who|how|any)\b/i.test(text);
     if (asks && !saidSomething) return toPeter("They asked something the robot cannot answer.");
+    if (intent === "no" && !saidSomething) return toPeter("They said no. A person should decide what to say next.");
     const known = mergeKnown(thread.known, said);
-    const missing = missingWants(known);
-    const stillToAsk = missing.filter((part) => part !== "move" || !thread.askedWants);
-    if (!thread.askedWants && missing.some((part) => part !== "move")) {
-      return { stage: "hello_sent", actions: [answer(robotTexts.askWants(stillToAsk, known.farOut), `${ASKED_WANTS_WHY}: ${stillToAsk.join(", ")}.${known.move ? ` Moving: ${known.move}${known.farOut ? " (far out, low priority)" : ""}.` : ""}`)] };
+    const next = nextAsk(known, asked);
+    if (next) return { stage: "hello_sent", actions: [answer(robotTexts.ask(next, known), askedWhy(next, known.move && next === "beds" ? `Moving: ${known.move}${known.farOut ? " (far out, low priority)" : ""}.` : ""))] };
+    if (needsPerson(known)) {
+      const wants = [known.beds ? `${known.beds === "studio" ? "studio" : `${known.beds} bed`}${known.baths ? ` ${known.baths} bath` : ""}` : null, known.area ? `where: ${known.area}` : null, known.budget ? `up to $${known.budget.toLocaleString("en-US")}` : null, known.move ? `moving: ${known.move}` : null].filter(Boolean).join("; ");
+      return { stage: "with_peter", actions: [
+        answer(robotTexts.secondChance(voice), "Their credit or lease answer means a person picks their places. No list is sent."),
+        { kind: "tell_peter", body: `${thread.lead.name} said about credit: "${known.credit ?? "not asked"}". Broken leases or evictions: "${known.lease ?? "not asked"}".${wants ? ` Wants: ${wants}.` : ""} The robot sent no list. Pick places that will take them and text them yourself.`, why: "Second-chance lead: a person picks the places." },
+      ] };
     }
     return { stage: "list_sent", actions: [{ kind: "make_list" }] };
   }

@@ -196,7 +196,7 @@ for (const width of [1440, 1024, 390]) {
   // Since Dec 28 the robot has a conversation before it sends a list (when, then beds, where and budget), so the
   // practice renter answers its questions the way a renter would until the list is there.
   const untilList = async (sel: string, thread: number) => {
-    for (const said of ["Next month", "2 bed 2 bath near Stone Oak, under 1500", "anywhere is fine"]) {
+    for (const said of ["Next month", "2 bed 2 bath near Stone Oak, under 1500. Good credit, no evictions", "anywhere is fine"]) {
       await page.waitForTimeout(500);
       if (await page.locator(`${sel} [data-robot-list="true"]`).count()) break;
       await page.fill(`#robot-reply-${thread}`, said);

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import { Bot, Heart, Pause, Play, TriangleAlert } from "lucide-react";
+import { Bot, Heart, Mail, Pause, Play, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/lib/trpc";
@@ -8,6 +8,7 @@ import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
 import { MAC_LINE_LABELS } from "@shared/apartmentsRobotMac";
 import { LIVE_LINE_LABELS, SEND_MODE_LABELS } from "@shared/apartmentsRobotSend";
+import { CARD_MODE_LABELS } from "@shared/apartmentsRobotCards";
 
 /**
  * Robot (Dec 24, 2026): the texting robot's practice desk, for Peter and team leads. It shows every conversation,
@@ -69,6 +70,37 @@ function LineRow({ line, onDone, onLine, practiceRenter, live, busy }: { line: L
   </li>;
 }
 
+/**
+ * Guest cards the robot wrote for the communities on this renter's list (Dec 29, 2026). The site emails nothing:
+ * "Send it" approves a card and the helper on Peter's Mac hands it to his Mail app. Shown only when cards exist,
+ * and none exist until the cards switch on the apartments admin page is turned on.
+ */
+function GuestCards({ cards, busy, onCard }: { cards: Thread["cards"]; busy: boolean; onCard: (id: number, what: LineDo) => void }) {
+  const [open, setOpen] = useState<number | null>(null);
+  if (!cards.length) return null;
+  const small = "min-h-9 rounded-full border border-border bg-card px-3 text-sm text-foreground disabled:opacity-50";
+  return <div className="mt-3" data-robot-cards={cards.length}>
+    <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground"><Mail className="h-3.5 w-3.5" />Guest cards</p>
+    <ul className="mt-1 space-y-2">
+      {cards.map((card) => <li key={card.id} className={`min-w-0 rounded-xl border px-3 py-2 text-sm ${card.status === "sent" ? "border-border bg-card" : card.status === "dropped" ? "border-border bg-card text-muted-foreground" : card.status === "no_address" ? "border-dashed border-border bg-card" : "border-dashed border-gold/70 bg-card"}`} data-robot-card={card.id} data-robot-card-status={card.status}>
+        <p className="break-words font-semibold text-foreground">{card.community}</p>
+        <p className="break-all text-xs text-muted-foreground">{card.to ? `To ${card.to}` : "No leasing email on file"}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground" data-robot-card-label="true">{card.label} · {when(card.at)}</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {card.status === "draft" && <button type="button" disabled={busy} onClick={() => onCard(card.id, "approve")} className={`${small} border-gold/70 font-medium`} data-robot-card-send={card.id}>Send it</button>}
+          {card.status === "approved" && <button type="button" disabled={busy} onClick={() => onCard(card.id, "take_back")} className={small} data-robot-card-take-back={card.id}>Take it back</button>}
+          {(card.status === "draft" || card.status === "approved") && <button type="button" disabled={busy} onClick={() => onCard(card.id, "drop")} className={small} data-robot-card-drop={card.id}>Throw away</button>}
+          <button type="button" onClick={() => setOpen(open === card.id ? null : card.id)} className={small} aria-expanded={open === card.id} data-robot-card-read={card.id}>{open === card.id ? "Hide the card" : "Read the card"}</button>
+        </div>
+        {open === card.id && <div className="mt-2 rounded-lg border border-border bg-secondary px-3 py-2" data-robot-card-text="true">
+          <p className="break-words text-xs font-semibold text-foreground">{card.subject}</p>
+          <p className="mt-1 whitespace-pre-wrap break-words text-xs text-foreground">{card.body}</p>
+        </div>}
+      </li>)}
+    </ul>
+  </div>;
+}
+
 function Conversation({ thread, refresh, live }: { thread: Thread; refresh: () => void; live: boolean }) {
   const [reply, setReply] = useState("");
   const [tourAt, setTourAt] = useState("");
@@ -77,7 +109,8 @@ function Conversation({ thread, refresh, live }: { thread: Thread; refresh: () =
   const send = trpc.apartments.robot.practiceReply.useMutation({ onSuccess: () => { setReply(""); refresh(); }, onError });
   const heart = trpc.apartments.robot.practiceHeart.useMutation({ onSuccess: refresh, onError });
   const lineDo = trpc.apartments.robot.line.useMutation({ onSuccess: refresh, onError });
-  const busy = act.isPending || send.isPending || heart.isPending || lineDo.isPending;
+  const cardDo = trpc.apartments.robot.card.useMutation({ onSuccess: refresh, onError });
+  const busy = act.isPending || send.isPending || heart.isPending || lineDo.isPending || cardDo.isPending;
   const run = (action: Parameters<typeof act.mutate>[0]["action"]) => act.mutate({ id: thread.id, action });
   const pill = "min-h-10 rounded-full border border-border bg-card px-3 text-sm text-foreground disabled:opacity-50";
   const withPeter = thread.stage === "with_peter";
@@ -106,6 +139,8 @@ function Conversation({ thread, refresh, live }: { thread: Thread; refresh: () =
           : <span className="inline-block max-w-full truncate rounded-full border border-border px-3 py-1 text-sm text-foreground">{item.name}</span>}</li>)}
       </ul>
     </div>}
+
+    <GuestCards cards={thread.cards} busy={busy} onCard={(id, what) => cardDo.mutate({ id, do: what })} />
 
     {thread.sandbox && !thread.stopped && <form className="mt-3" onSubmit={(event) => { event.preventDefault(); if (reply.trim()) send.mutate({ id: thread.id, text: reply.trim() }); }} data-robot-reply-box="true">
       <label className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground" htmlFor={`robot-reply-${thread.id}`}>Type what the renter texts back</label>
@@ -173,6 +208,7 @@ export function Robot() {
         {!off && <p className="mt-1 text-muted-foreground" data-robot-mac={data.mac.connected ? (data.mac.seenAt ? "seen" : "key") : "none"}>{data.mac.connected
           ? (data.mac.seenAt ? `Your Mac's helper last asked ${when(data.mac.seenAt)}.` : "A key for your Mac is made, but the helper has not asked yet.")
           : "Your Mac is not connected. Peter can make its key on the apartments admin page."}{live ? "" : " On a practice renter you can approve a text for the Mac: the helper shows it there and still sends nothing."}</p>}
+        {live && data.cardMode !== "off" && <p className="mt-1 text-muted-foreground" data-robot-card-mode={data.cardMode}>Guest cards: {CARD_MODE_LABELS[data.cardMode]}. When a list goes out, each community on it gets a card from your work email, through the Mail app on your Mac. This site emails nothing itself.</p>}
       </div>
     </div>
 

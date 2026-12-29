@@ -75,8 +75,8 @@ function world() {
   };
   const names = new Map(COMMUNITIES.map((c) => [c.handle, c.name]));
   const desk = () => {
-    const list = [...threads.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).map((row) => deskView(row, messages.filter((line) => line.threadId === row.id), names));
-    return { mode: state.mode, mac: { ...macState }, send: "off" as const, rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list };
+    const list = [...threads.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).map((row) => ({ ...deskView(row, messages.filter((line) => line.threadId === row.id), names), cards: [] }));
+    return { mode: state.mode, mac: { ...macState }, send: "off" as const, rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list, cardMode: "off" as const };
   };
   return { store, mac, macState, hoursState, state, now, desk, messages };
 }
@@ -109,6 +109,7 @@ for (const width of [1440, 1024, 390]) {
       else if (path === "apartments.robot.practiceHeart") answers.push(result(await robotHeart(w.store, input.id, input.handle, w.now())));
       else if (path === "apartments.robot.act") answers.push(result(await deskAct(w.store, input.id, input.action.do === "tour_time" ? { do: "tour_time", at: new Date(input.action.at) } : input.action, w.now())));
       else if (path === "apartments.robot.line") answers.push(result(input.do === "approve" ? await approveLine(w.mac, input.id, w.now()) : input.do === "drop" ? await dropLine(w.mac, input.id, w.now()) : await takeBackLine(w.mac, input.id, w.now())));
+      else if (path === "apartments.admin.robotCards") answers.push(ok({ mode: "off", modes: ["off", "approve", "auto"], ready: false, paying: 128, withEmail: 0 }));
       else if (path === "apartments.admin.robotHours") answers.push(ok({ week: w.hoursState.week, limits: TOUR_HOURS, example: openTimesFrom(w.hoursState.week, w.now()) }));
       else if (path === "apartments.admin.setRobotHours") { w.hoursState.week = readOpenWeek(JSON.stringify(input.week)); answers.push(ok({ week: w.hoursState.week, limits: TOUR_HOURS, example: openTimesFrom(w.hoursState.week, w.now()) })); }
       else if (path === "apartments.admin.robotMac") answers.push(ok({ ...w.macState }));
@@ -192,6 +193,17 @@ for (const width of [1440, 1024, 390]) {
   await page.click('[data-robot-add="true"] button[type="submit"]');
   const t = '[data-robot-thread="2"]';
   await page.waitForSelector(`${t} [data-robot-line="out"]`);
+  // Since Dec 28 the robot has a conversation before it sends a list (when, then beds, where and budget), so the
+  // practice renter answers its questions the way a renter would until the list is there.
+  const untilList = async (sel: string, thread: number) => {
+    for (const said of ["Next month", "2 bed 2 bath near Stone Oak, under 1500", "anywhere is fine"]) {
+      await page.waitForTimeout(500);
+      if (await page.locator(`${sel} [data-robot-list="true"]`).count()) break;
+      await page.fill(`#robot-reply-${thread}`, said);
+      await page.click(`${sel} [data-robot-reply-box] button[type="submit"]`);
+    }
+    await page.waitForSelector(`${sel} [data-robot-list="true"]`);
+  };
   // Approve the hello for the Mac, take it back, approve again; then the "Mac" (the real hand-out and report rules, run here) shows it.
   await page.click(`${t} [data-robot-approve]`);
   await page.waitForSelector(`${t} [data-robot-line-status="approved"]`);
@@ -216,7 +228,7 @@ for (const width of [1440, 1024, 390]) {
   await shot("shown-and-thrown-away");
   expectThat((await page.locator(t).innerText()).includes("automated assistant"), "asked if it is a bot, it should say it is automated");
   await page.click(`${t} [data-robot-quick="Yes"]`);
-  await page.waitForSelector(`${t} [data-robot-list="true"]`);
+  await untilList(t, 2);
   await shot("list");
   await page.click(`${t} [data-robot-heart="${"a".repeat(16)}"]`);
   await page.waitForSelector(`${t} [data-robot-note="open"]`);
@@ -239,7 +251,7 @@ for (const width of [1440, 1024, 390]) {
   const u = '[data-robot-thread="3"]';
   await page.waitForSelector(`${u} [data-robot-line="out"]`);
   await page.click(`${u} [data-robot-quick="Yes"]`);
-  await page.waitForSelector(`${u} [data-robot-list="true"]`);
+  await untilList(u, 3);
   await page.click(`${u} [data-robot-heart="${"b".repeat(16)}"]`);
   // A note is already open by now (the one Peter gets when the list goes out), so wait for the heart's own.
   await page.waitForFunction((selector) => (document.querySelector(selector)?.textContent ?? "").includes("only if you go with them"), u);

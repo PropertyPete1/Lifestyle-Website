@@ -685,16 +685,68 @@ export function findPages(html: string, pageUrl: string): string[] {
   return Array.from(new Set(["floorplans", "photos", "specials", "amenities"].map((kind) => picked.get(kind)?.url).filter((value): value is string => Boolean(value)))).slice(0, SITE_PAGE_BUDGET - 1);
 }
 
+/* ── the leasing office's own email ────────────────────────────────── */
+
+/** Addresses that are never a leasing office: nobody reads them, or they belong to another department. */
+const EMAIL_NOT_LEASING = /^(no-?reply|do-?not-?reply|donotreply|careers?|jobs?|hr|recruit\w*|press|media|pr|webmaster|postmaster|abuse|privacy|legal|compliance|accessibility|ada|investors?|vendors?|billing|accounting|ap|ar|payables?|unsubscribe|newsletter|marketing|corporate|maintenance|emergency|example|test|name|email|you|your\w*|user\w*)([.+_\-].*)?$/i;
+/** Companies that build or host apartment websites, and stand-in domains: an address there is theirs, not the community's. */
+const EMAIL_NOT_THEIRS = /(^|\.)(rentcafe|entrata|yardi|realpage|g5searchmarketing|getg5|repli360|apartments247|rentmanager|appfolio|buildium|knockcrm|knock|funnelleasing|wix|wixpress|squarespace|godaddy|wordpress|weebly|sentry|cloudflare|google|facebook|example|domain|email|yourdomain|sample|test)\.(com|net|org|io|app|co)$/i;
+const registrable = (host: string) => host.toLowerCase().replace(/^www\./, "").split(".").slice(-2).join(".");
+const plainAddress = (raw: string): string | null => {
+  const text = raw.trim();
+  return text.length <= 254 && /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+$/.test(text) && !/\.(png|jpe?g|gif|webp|svg|css|js)$/i.test(text) ? text.toLowerCase() : null;
+};
+
+/**
+ * The leasing office's email as the community's own page gives it, or null. Only an address the page itself
+ * offers for writing to them is taken: a "mailto:" link, or the email in the page's own business data. An address
+ * merely printed somewhere in the text is not. Left out: no-reply, careers, press, billing and the like; any
+ * address at a company that builds apartment websites; anything that is not one plain address.
+ * Which one, when a page offers several: one with "leasing" in it first, then one at the site's own domain, then
+ * a general one (info, office, contact, hello, manager). When nothing says which, the page's ONLY address is
+ * taken; with two or more that cannot be told apart, none is. Nothing is guessed.
+ */
+export function findLeasingEmail(html: string, pageUrl: string): string | null {
+  const seen: string[] = [];
+  const add = (raw: string | null | undefined) => {
+    if (!raw) return;
+    let text = decodeEntities(raw).trim();
+    try { text = decodeURIComponent(text); } catch { /* left as written */ }
+    // One address only: a mailto with several recipients is not taken apart.
+    const address = plainAddress(text.replace(/^mailto:/i, "").split("?")[0]);
+    if (!address || seen.includes(address)) return;
+    const [local, domain] = address.split("@");
+    if (EMAIL_NOT_LEASING.test(local) || EMAIL_NOT_THEIRS.test(domain)) return;
+    seen.push(address);
+  };
+  for (const match of Array.from(html.matchAll(/<a\b[^>]*\bhref\s*=\s*(?:"(mailto:[^"]*)"|'(mailto:[^']*)')/gi))) add(match[1] ?? match[2]);
+  for (const object of jsonLdObjects(html)) if (typeof object.email === "string") add(object.email);
+  if (!seen.length) return null;
+  let site = "";
+  try { site = registrable(new URL(pageUrl).hostname); } catch { /* no site to compare with */ }
+  const score = (address: string) => {
+    const [local, domain] = address.split("@");
+    return (/leasing/.test(local) ? 4 : 0) + (site && registrable(domain) === site ? 2 : 0) + (/^(info|office|contact|hello|manager|management|rent|live|apartments?)\b/.test(local) ? 1 : 0);
+  };
+  const ranked = seen.map((address, index) => ({ address, index, score: score(address) })).sort((a, b) => b.score - a.score || a.index - b.index);
+  if (ranked.length === 1) return ranked[0].address;
+  // Several: the best one has to stand out. Two that score the same cannot be told apart, so neither is taken.
+  return ranked[0].score > 0 && ranked[0].score > ranked[1].score ? ranked[0].address : null;
+}
+
 /* ── putting a visit together ──────────────────────────────────────── */
 
-export type SiteReading = { floorplans: SiteFloorplan[]; photos: SitePhoto[]; special: string | null };
+export type SiteReading = { floorplans: SiteFloorplan[]; photos: SitePhoto[]; special: string | null; /** The leasing office's own email, when a page offers one. Left out = none found. */ email?: string | null };
 
 /** Merges what each page said: floor plans and photos without repeats, and the first special found. */
 export function mergeReadings(readings: SiteReading[]): SiteReading {
   const plans = new Map<string, SiteFloorplan>();
   const photos = new Map<string, SitePhoto>();
   let special: string | null = null;
+  let email: string | null = null;
   for (const reading of readings) {
+    // The first page that offers one (the home page is read first).
+    email = email ?? reading.email ?? null;
     for (const plan of reading.floorplans) {
       const key = `${plan.name.toLowerCase()}|${plan.beds}|${plan.sqft ?? ""}`;
       const first = plans.get(key);
@@ -717,11 +769,13 @@ export function mergeReadings(readings: SiteReading[]): SiteReading {
     floorplans: Array.from(plans.values()).slice(0, SITE_FLOORPLAN_LIMIT),
     photos: Array.from(photos.values()).map((photo, index) => ({ photo, index })).sort((a, b) => order[a.photo.kind] - order[b.photo.kind] || a.index - b.index).slice(0, SITE_PHOTO_LIMIT).map((entry) => entry.photo),
     special,
+    ...(email ? { email } : {}),
   };
 }
 
 export function readPage(html: string, pageUrl: string): SiteReading {
-  return { floorplans: findFloorplans(html), photos: findPhotos(html, pageUrl), special: findSpecial(html) };
+  const email = findLeasingEmail(html, pageUrl);
+  return { floorplans: findFloorplans(html), photos: findPhotos(html, pageUrl), special: findSpecial(html), ...(email ? { email } : {}) };
 }
 
 /** Beds, rent and size ranges for the community row, from its floor plans. */

@@ -129,8 +129,11 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
      (one new table, `apartment_robot_cards`).
    - **Before the lock is opened (none of it for a build run):**
      1. Leasing emails. On Dec 26, 0 paying communities had one on file, so today almost every card would say "No
-        leasing email on file". They come from the sheet's Contact columns or the Edit sheet in the office. The
-        owner's page shows the count ("N of 128 paying communities have a leasing email on file").
+        leasing email on file". Since Dec 29 the daily site reader fills them by itself from each community's own
+        page (a mailto link; only where the email is blank; a person's entry always stays; see
+        `shared/apartmentsLeasingEmail.ts`). They can also come from the sheet's Contact columns or the Edit sheet.
+        The owner's page shows the count ("N of 128 paying communities have a leasing email on file"); look at it
+        the day after the next deploy.
      2. His Mac: the Mail app signed in to peter@lifestyledesignrealty.com; the new helper file copied over the old
         one; macOS will ask once to let the helper control Mail. NOT verified: the AppleScript lines for Mail
         (`make new outgoing message`, `sender:`, `send`), written from Apple's Mail scripting terms and never run.

@@ -40,14 +40,14 @@ import { officeSummary } from "../shared/apartmentsOffice";
 import { AGENT_PAGE_CLOSED } from "../shared/apartmentsAgentPage";
 import { pipelineReport } from "../shared/apartmentsBroker";
 import { centralToday, payReportProblems, planPayReport } from "../shared/apartmentsPayReport";
-import { LEASE_NEXT_STEP, LEASE_STAGE_FUB_NAMES, LEASE_STAGE_LABELS, isBrokerEmail, isIsoDay, leaseMissing, leaseStage, toCents } from "../shared/apartmentsLeaseFlow";
+import { CANCELLED_LOCKED, CANCEL_MARK_LINES, LEASE_NEXT_STEP, LEASE_STAGE_FUB_NAMES, LEASE_STAGE_LABELS, isBrokerEmail, isCancelMark, isIsoDay, leaseCancelled, leaseMissing, leaseStage, toCents } from "../shared/apartmentsLeaseFlow";
 import { LEASING_KINDS, LEASING_PAYLOAD_MAX, leasingSummary, nextInvoiceNumber, parseLeasingPayload, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { normalizeUsPhone, sanitizeSourceCode } from "../shared/deals";
 import { isAdminEmail } from "../shared/site";
 import { ENV } from "./_core/env";
 import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
 import { commitBulkCommissions, planBulk } from "./apartmentsBulk";
-import { changeLease, leaseFromDoc, leasesToRetry, liveLeaseFubApi, openLease, syncLease, type LeaseDeps, type LeaseStore } from "./apartmentsLeases";
+import { cancelLease, changeLease, restoreLease, leaseFromDoc, leasesToRetry, liveLeaseFubApi, openLease, syncLease, type LeaseDeps, type LeaseStore } from "./apartmentsLeases";
 import { billingKeyStatus, checkBilling, loadBillingKeys, saveBillingKeys } from "./apartmentsBillingDoor";
 import { billingSettingsStore, newImportKey } from "./apartmentsRoutes";
 
@@ -61,6 +61,8 @@ import { subscriberForPage } from "./apartmentsAgentPage";
 import { agentPageStore } from "./apartmentsSubscriberRouter";
 import { ROBOT_LIVE_BUILT, ROBOT_MODES, ROBOT_SETTING, seesRobotDesk } from "../shared/apartmentsRobotDesk";
 import { ROBOT_SEND_SETTING, SEND_MODES } from "../shared/apartmentsRobotSend";
+import { CARD_MODES, ROBOT_CARDS_READY, ROBOT_CARDS_SETTING } from "../shared/apartmentsRobotCards";
+import { currentCardMode, leasingEmailCounts } from "./apartmentsRobotCardsLive";
 import { switchRobot } from "./apartmentsRobotSend";
 import { currentSendMode } from "./apartmentsRobotSendLive";
 import { currentRobotMode, openRobotThreadFor, robotHeartFor } from "./apartmentsRobotLive";
@@ -241,14 +243,19 @@ function leaseDeps(db: Db): LeaseDeps {
 /** A lease as the agent office shows it. Locator-only: it carries the commission. */
 function presentLease(row: ApartmentLease, extra: { mine: boolean; locatorName: string | null; communityHandle?: string | null }) {
   const stage = leaseStage(row);
+  const cancelled = leaseCancelled(row);
   return {
     id: row.id, clientName: row.clientName, clientPhone: row.clientPhone, clientEmail: row.clientEmail, clientId: row.fubPersonId, communityName: row.communityName, communityHandle: extra.communityHandle ?? null, unit: row.unit, moveInDate: row.moveInDate,
     rentCents: row.rentCents, commissionCents: row.commissionCents, invoiceNumber: row.invoiceNumber, paidCents: row.paidCents,
-    stage, stageLabel: LEASE_STAGE_LABELS[stage], nextStep: LEASE_NEXT_STEP[stage], missing: stage === "moved_in" ? leaseMissing(row) : [],
+    stage, stageLabel: LEASE_STAGE_LABELS[stage], nextStep: cancelled ? null : LEASE_NEXT_STEP[stage], missing: !cancelled && stage === "moved_in" ? leaseMissing(row) : [],
+    /** "This lease fell through": when, and who said so. A cancelled lease keeps the stage it was in for when it is put back. */
+    cancelledAt: row.cancelledAt?.toISOString() ?? null, cancelledByName: row.cancelledByName,
     signedAt: row.signedAt.toISOString(), confirmationSentAt: row.confirmationSentAt?.toISOString() ?? null, invoiceSentAt: row.invoiceSentAt?.toISOString() ?? null,
     paidAt: row.paidAt?.toISOString() ?? null, enteredInQbAt: row.enteredInQbAt?.toISOString() ?? null,
     /** Where the Follow Up Boss deal stands: in step, or why not. The deal id itself stays on the server. */
-    followUpBoss: { inStep: row.fubStatus === "synced" && row.fubStage === stage, stageName: row.fubStage && row.fubStage in LEASE_STAGE_FUB_NAMES ? LEASE_STAGE_FUB_NAMES[row.fubStage as keyof typeof LEASE_STAGE_FUB_NAMES] : null, problem: row.fubStatus === "failed" ? row.fubError : null },
+    followUpBoss: cancelled
+      ? { inStep: row.fubStatus === "synced" && isCancelMark(row.fubStage), stageName: isCancelMark(row.fubStage) ? CANCEL_MARK_LINES[row.fubStage] : null, problem: row.fubStatus === "failed" ? row.fubError : null }
+      : { inStep: row.fubStatus === "synced" && row.fubStage === stage, stageName: row.fubStage && row.fubStage in LEASE_STAGE_FUB_NAMES ? LEASE_STAGE_FUB_NAMES[row.fubStage as keyof typeof LEASE_STAGE_FUB_NAMES] : null, problem: row.fubStatus === "failed" ? row.fubError : null },
     mine: extra.mine, locatorName: extra.locatorName,
   };
 }
@@ -260,6 +267,10 @@ async function leaseForChange(db: Db, req: Parameters<typeof isLiveDealSession>[
   const broker = isBrokerEmail(who.agent.email);
   if (!row || row.subscriberId !== null || (row.locatorTeamId !== who.agent.teamId && !who.teamLead && !broker)) throw new TRPCError({ code: "NOT_FOUND", message: "That lease is not one of yours." });
   return { ...who, broker, row };
+}
+/** Nothing on a lease that fell through changes until it is put back. */
+function mustNotBeCancelled(row: ApartmentLease) {
+  if (leaseCancelled(row)) throw new TRPCError({ code: "BAD_REQUEST", message: CANCELLED_LOCKED });
 }
 
 const moneyInput = z.union([z.string().trim().max(20), z.number()]).nullish();
@@ -803,7 +814,7 @@ export const apartmentsRouter = router({
       // Move-date reminders read the leases; nothing about pay is selected.
       const leaseBase = db.select({
         id: apartmentLeases.id, clientName: apartmentLeases.clientName, clientPhone: apartmentLeases.clientPhone, communityName: apartmentLeases.communityName, moveInDate: apartmentLeases.moveInDate,
-        confirmationSentAt: apartmentLeases.confirmationSentAt, invoiceSentAt: apartmentLeases.invoiceSentAt, paidAt: apartmentLeases.paidAt,
+        confirmationSentAt: apartmentLeases.confirmationSentAt, invoiceSentAt: apartmentLeases.invoiceSentAt, paidAt: apartmentLeases.paidAt, cancelledAt: apartmentLeases.cancelledAt,
       }).from(apartmentLeases);
       const [lists, leads, leases] = await Promise.all([
         listBase.where(and(teamRows.lists, everyone ? undefined : eq(apartmentClientLists.locatorTeamId, agent.teamId))).orderBy(desc(apartmentClientLists.createdAt)).limit(2000),
@@ -1029,6 +1040,7 @@ export const apartmentsRouter = router({
       dealsPublicHeaders(ctx.res);
       const db = await requireDb();
       const { row, agent } = await leaseForChange(db, ctx.req, input.id);
+      mustNotBeCancelled(row);
       const lease = await changeLease(leaseDeps(db), row.id, { unit: input.unit || null, moveInDate: isIsoDay(input.moveInDate) ? input.moveInDate : null, rentCents: toCents(input.rent), commissionCents: toCents(input.commission) });
       return presentLease(lease ?? row, { mine: row.locatorTeamId === agent.teamId, locatorName: null });
     }),
@@ -1041,6 +1053,7 @@ export const apartmentsRouter = router({
       dealsPublicHeaders(ctx.res);
       const db = await requireDb();
       const { row, agent } = await leaseForChange(db, ctx.req, input.id);
+      mustNotBeCancelled(row);
       const now = new Date();
       const change = input.step === "confirmation_sent" ? { confirmationSentAt: input.done ? row.confirmationSentAt ?? now : null }
         : input.step === "invoice_sent" ? { invoiceSentAt: input.done ? row.invoiceSentAt ?? now : null }
@@ -1057,6 +1070,7 @@ export const apartmentsRouter = router({
       const db = await requireDb();
       const { row, agent, broker } = await leaseForChange(db, ctx.req, input.id);
       if (!broker) throw new TRPCError({ code: "FORBIDDEN", message: "Only the broker marks a lease as entered in QuickBooks." });
+      mustNotBeCancelled(row);
       if (!row.paidAt) throw new TRPCError({ code: "BAD_REQUEST", message: "Record the payment first." });
       const lease = await changeLease(leaseDeps(db), row.id, input.done ? { enteredInQbAt: row.enteredInQbAt ?? new Date(), enteredInQbByName: agent.name } : { enteredInQbAt: null, enteredInQbByName: null });
       return presentLease(lease ?? row, { mine: row.locatorTeamId === agent.teamId, locatorName: null });
@@ -1088,6 +1102,22 @@ export const apartmentsRouter = router({
         const reason = error instanceof Error && /not connected|answered \d{3}/.test(error.message) ? error.message : "Follow Up Boss did not answer.";
         return { reached: false as const, ...pipelineReport([]), ok: false, line: `Could not check Follow Up Boss just now (${reason.replace(/\.$/, "")}). Leases are still saved here and go in when it is back.` };
       }
+    }),
+
+    /**
+     * "This lease fell through" (Dec 28, 2026). The agent's own lease; a team lead or the broker, anyone's. The lease is kept
+     * under its own heading, out of the money and the reminders, and the deal this site made for it is taken out of Follow Up
+     * Boss (deleted, or moved to the pipeline's own lost stage found by name). `back: true` puts it back where it was.
+     */
+    leaseFellThrough: publicProcedure.input(z.object({ id: z.number().int().positive(), back: z.boolean().default(false) })).mutation(async ({ input, ctx }) => {
+      dealsPublicHeaders(ctx.res);
+      const db = await requireDb();
+      const { row, agent } = await leaseForChange(db, ctx.req, input.id);
+      const deps = leaseDeps(db);
+      if (input.back) return presentLease(await restoreLease(deps, row.id) ?? row, { mine: row.locatorTeamId === agent.teamId, locatorName: null });
+      const result = await cancelLease(deps, row.id, agent.name);
+      if (result.refused) throw new TRPCError({ code: "BAD_REQUEST", message: result.refused });
+      return presentLease(result.lease ?? row, { mine: row.locatorTeamId === agent.teamId, locatorName: null });
     }),
 
     /** "Try again" on a lease whose Follow Up Boss deal did not go through. */
@@ -1140,6 +1170,16 @@ export const apartmentsRouter = router({
     }),
     /** The texting robot: off, or practice (it writes what it would say and nothing leaves the site). There is no live setting here. */
     robot: adminProcedure.query(async () => ({ mode: await currentRobotMode(), modes: ROBOT_MODES, liveBuilt: ROBOT_LIVE_BUILT, send: await currentSendMode(), sendModes: SEND_MODES })),
+    /**
+     * Guest cards that go out by themselves (queue item 16): off, each waits for Peter's tap, or on their own. The site
+     * sends no email; a card leaves only from the helper on his Mac, through his Mail app. Locked off until his go.
+     */
+    robotCards: adminProcedure.query(async () => ({ mode: await currentCardMode(), modes: CARD_MODES, ready: ROBOT_CARDS_READY, ...(await leasingEmailCounts(await requireDb())) })),
+    setRobotCards: adminProcedure.input(z.object({ mode: z.enum(CARD_MODES) })).mutation(async ({ input }) => {
+      if (input.mode !== "off" && !ROBOT_CARDS_READY) throw new TRPCError({ code: "BAD_REQUEST", message: "Guest cards cannot go out by themselves yet. This waits for Peter's go." });
+      await setSiteSetting(ROBOT_CARDS_SETTING, input.mode);
+      return { mode: await currentCardMode() };
+    }),
     /** How texts go once the robot is live: nothing goes, each waits for Peter's tap, or on their own. Changes nothing while the robot is off or practising. */
     setRobotSend: adminProcedure.input(z.object({ send: z.enum(SEND_MODES) })).mutation(async ({ input }) => { await setSiteSetting(ROBOT_SEND_SETTING, input.send); return { send: await currentSendMode() }; }),
     /** Live: refused until it is all built, then only with the word typed in. Turning it on clears the practice lines written to real renters first. Sends nothing. */

@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { APARTMENTS_CONSENT_TEXT } from "../shared/apartments";
 import { needsFromAnswers } from "./apartmentsRobotLive";
 import {
-  ASKED_WANTS_WHY, NOTHING_KNOWN, PETER_VOICE, ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY, centralHour, escortOnly, mergeKnown, missingWants, readReply, readWants, robotMayText, robotNextStep, robotOnReply, robotPickList, robotTexts, wantsQuestion, withinRobotHours,
-  type RobotAction, type RobotCandidate, type RobotLead, type RobotThread,
+  ASKED_WANTS_WHY, ASK_ORDER, ASK_TEXT, NOTHING_KNOWN, PETER_VOICE, ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY, askedPartsOf, centralHour, conversationSoFar, escortOnly, mergeKnown, missingWants, needsPerson, nextAsk, readAnswer, readReply, readWants, robotMayText, robotNextStep, robotOnReply, robotPickList, robotTexts, withinRobotHours,
+  type AskPart, type RobotAction, type RobotCandidate, type RobotLead, type RobotThread,
 } from "../shared/apartmentsRobot";
 
 /* Made-up renters and communities only. Nothing here can send: the rules only write drafts. */
@@ -134,7 +134,7 @@ describe("the robot's next step", () => {
   it("says hello once to a new lead, as a draft", () => {
     const step = robotNextStep(thread(), NOON);
     expect(step.stage).toBe("hello_sent");
-    expect(step.actions).toEqual([{ kind: "text", mode: "draft", body: robotTexts.hello(lead()), why: "First hello after the form. It asks how soon they are moving.", counts: true }]);
+    expect(step.actions).toEqual([{ kind: "text", mode: "draft", body: robotTexts.hello(lead()), why: "Asked what they want: move. First hello after the form.", counts: true }]);
   });
 
   it("texts nobody it may not, nobody outside its hours, and nobody past the daily count", () => {
@@ -191,58 +191,148 @@ describe("when the renter texts", () => {
     expect(kinds(call.actions)).toEqual(["text", "tell_peter"]);
   });
 
-  it("has the conversation Peter has: when are you moving, then what are you looking for, and only then the list", () => {
-    // 1. The hello asked when. Their answer gets the second question: beds and baths, where, and the budget.
-    const first = robotOnReply(thread({ stage: "hello_sent" }), "Next month");
-    expect(first.stage).toBe("hello_sent");
-    expect(texts(first.actions)).toEqual(["Perfect. How many beds and baths, what part of town, and what's your max rent?"]);
-    expect(first.actions[0]).toMatchObject({ counts: false });
-    expect((first.actions[0] as { why: string }).why.startsWith(ASKED_WANTS_WHY)).toBe(true);
-    expect((first.actions[0] as { why: string }).why).toContain("Moving: next month.");
-    expect(first.actions.some((action) => action.kind === "make_list")).toBe(false);
-    // 2. They answer that: now the list is made, from what they said.
-    const asked = thread({ stage: "hello_sent", askedWants: true, known: readWants(["Next month"]) });
-    expect(robotOnReply(asked, "2 bed 2 bath, north side, under 1600")).toEqual({ stage: "list_sent", actions: [{ kind: "make_list" }] });
-    // Asked once only: an answer that says nothing more still gets a list rather than the same question again.
-    expect(robotOnReply(asked, "whatever you got")).toEqual({ stage: "list_sent", actions: [{ kind: "make_list" }] });
-    // A plain "yes" to the hello (they did not say when) gets one question that also asks when.
-    expect(texts(robotOnReply(thread({ stage: "hello_sent" }), "Yes please").actions)).toEqual(["Perfect. How soon are you moving, how many beds and baths, what part of town, and what's your max rent?"]);
-    // Only what is still missing is asked.
-    expect(texts(robotOnReply(thread({ stage: "hello_sent" }), "ASAP, need a 2 bed under 1500").actions)).toEqual(["Perfect. What part of town?"]);
+  it("has the conversation Peter has, ONE QUESTION TO A TEXT: when, beds and baths, where, budget, credit, broken leases, then the list", () => {
+    // Peter, Dec 29 2026: "Just one question at a time. Don't send a paragraph with a bunch of questions to somebody."
+    const said: string[] = [];
+    const asked: AskPart[] = ["move"];
+    let known = NOTHING_KNOWN;
+    const answers: [string, string, AskPart | null][] = [
+      ["Next month", "Perfect. How many beds and baths do you need?", "beds"],
+      ["2/2", "Got it. What part of town do you want to be in?", "area"],
+      ["the Rim", "Okay. What's the most you want to spend on rent a month?", "budget"],
+      ["1600", "Sounds good. Last couple so I only send places that'll approve you. How's your credit, roughly?", "credit"],
+      ["pretty good, around 700", "Thanks. Any broken leases or evictions I should know about?", "lease"],
+    ];
+    for (const [theirs, robot, part] of answers) {
+      const step = robotOnReply(thread({ stage: "hello_sent", asked, known }), theirs);
+      expect(step.stage).toBe("hello_sent");
+      expect(texts(step.actions)).toEqual([robot]);
+      expect(step.actions[0]).toMatchObject({ counts: false, why: expect.stringContaining(`${ASKED_WANTS_WHY}: ${part}.`) });
+      expect(step.actions.some((action) => action.kind === "make_list")).toBe(false);
+      // Never two questions in one text.
+      expect(robot.split("?").length - 1).toBe(1);
+      known = mergeKnown(known, readAnswer(asked[asked.length - 1], theirs));
+      asked.push(part!);
+      said.push(theirs);
+    }
+    expect(known).toMatchObject({ move: "next month", beds: "2", baths: "2", area: "the Rim", budget: 1600, creditRough: false });
+    // The last answer is a clean "no": now the list is made.
+    expect(robotOnReply(thread({ stage: "hello_sent", asked, known }), "Nope")).toEqual({ stage: "list_sent", actions: [{ kind: "make_list" }] });
+    // The why on the beds question carries when they move, for Peter.
+    expect((robotOnReply(thread({ stage: "hello_sent" }), "Next month").actions[0] as { why: string }).why).toContain("Moving: next month.");
+
+    // A rough answer on credit or a broken lease: NO list. One line to them, and Peter gets everything they said.
+    for (const [credit, lease] of [["pretty good", "yes one from 2022"], ["its bad, like 540", "no"], ["decent", "I got evicted last year"], ["good", "idk"]]) {
+      const afterCredit = mergeKnown(known, readAnswer("credit", credit));
+      const step = robotOnReply(thread({ stage: "hello_sent", asked, known: { ...afterCredit, lease: null, leaseIssue: false } }), lease);
+      expect(step.stage).toBe("with_peter");
+      expect(kinds(step.actions)).toEqual(["text", "tell_peter"]);
+      expect(texts(step.actions)).toEqual(["Got it, appreciate you being upfront. Give me a little bit to pull the places that'll work with that and I'll text you."]);
+      const note = (step.actions[1] as { body: string }).body;
+      expect(note).toContain(`said about credit: "${credit}"`);
+      expect(note).toContain(`Broken leases or evictions: "${lease}"`);
+      expect(note).toContain("Wants: 2 bed 2 bath; where: the Rim; up to $1,600; moving: next month.");
+      expect(note).toContain("The robot sent no list.");
+    }
+
+    // Each question is asked once: an answer the robot cannot read moves on to the next one, never the same one again.
+    expect(texts(robotOnReply(thread({ stage: "hello_sent", asked: ["move", "beds"], known: readWants(["Next month"]) }), "whatever you got").actions)).toEqual(["Got it. What part of town do you want to be in?"]);
+    // A plain "yes" to the hello moves on too.
+    expect(texts(robotOnReply(thread({ stage: "hello_sent" }), "Yes please").actions)).toEqual(["Perfect. How many beds and baths do you need?"]);
+    // What they already said is not asked: here only where, then credit, then leases are left.
+    expect(texts(robotOnReply(thread({ stage: "hello_sent" }), "ASAP, need a 2 bed under 1500").actions)).toEqual(["Got it. What part of town do you want to be in?"]);
     // Someone who says everything at once gets their list at once.
-    expect(robotOnReply(thread({ stage: "hello_sent" }), "next month. 2 bed downtown, under 1500")).toEqual({ stage: "list_sent", actions: [{ kind: "make_list" }] });
+    expect(robotOnReply(thread({ stage: "hello_sent" }), "next month. 2 bed downtown, under 1500. good credit, no evictions")).toEqual({ stage: "list_sent", actions: [{ kind: "make_list" }] });
+    expect(texts(robotOnReply(thread({ stage: "hello_sent" }), "next month. 2 bed downtown, under 1500").actions)).toEqual(["Sounds good. Last couple so I only send places that'll approve you. How's your credit, roughly?"]);
     // Far out: still helped (the robot's time costs nothing), with a softer line and a flag for Peter.
     const far = robotOnReply(thread({ stage: "hello_sent" }), "probably next year");
-    expect(texts(far.actions)).toEqual(["No rush then. How many beds and baths, what part of town, and what's your max rent?"]);
+    expect(texts(far.actions)).toEqual(["No rush then. How many beds and baths do you need?"]);
     expect((far.actions[0] as { why: string }).why).toContain("(far out, low priority)");
     // A question of their own that says nothing about what they want goes to Peter, never a guess.
-    for (const ask of ["Do they take a 70 lb dog?", "what's the deposit", "is this section 8 friendly"]) expect(robotOnReply(thread({ stage: "hello_sent" }), ask).stage).toBe("with_peter");
+    for (const ask of ["Do they take a 70 lb dog?", "what's the deposit", "is this section 8 friendly", "why do you need that"]) expect(robotOnReply(thread({ stage: "hello_sent", asked: ["move", "beds", "area", "budget", "credit"] }), ask).stage).toBe("with_peter");
+    // A bare "no" is only an answer to the lease question.
+    expect(robotOnReply(thread({ stage: "hello_sent" }), "no").stage).toBe("with_peter");
     // After a list, a bare yes is not something the robot can be sure of.
     expect(robotOnReply(thread({ stage: "tour_set" }), "yes").stage).toBe("with_peter");
     expect(robotOnReply(thread({ stage: "list_sent" }), "yes").stage).toBe("with_peter");
+  });
+
+  it("reads a short answer as the answer to the question just asked, and never a question back", () => {
+    expect(readAnswer("beds", "2")).toMatchObject({ beds: "2", baths: null });
+    expect(readAnswer("beds", "2x2")).toMatchObject({ beds: "2", baths: "2" });
+    expect(readAnswer("beds", "two and one")).toMatchObject({ beds: "2", baths: "1" });
+    expect(readAnswer("beds", "studio")).toMatchObject({ beds: "studio" });
+    expect(readAnswer("beds", "1500")).toMatchObject({ beds: null });
+    expect(readAnswer("budget", "1500")).toMatchObject({ budget: 1500 });
+    expect(readAnswer("budget", "like 1.4k")).toMatchObject({ budget: 1400 });
+    expect(readAnswer("budget", "not sure")).toMatchObject({ budget: null });
+    expect(readAnswer("area", "Alamo Ranch or by Sea World")).toMatchObject({ area: "Alamo Ranch or by Sea World" });
+    expect(readAnswer("area", "the Rim")).toMatchObject({ area: "the Rim" });
+    expect(readAnswer("move", "when my lease ends")).toMatchObject({ move: "when my lease ends", farOut: false });
+    expect(readAnswer("credit", "decent")).toMatchObject({ credit: "decent", creditRough: false });
+    expect(readAnswer("credit", "580")).toMatchObject({ credit: "580", creditRough: true });
+    expect(readAnswer("credit", "not great")).toMatchObject({ creditRough: true });
+    expect(readAnswer("credit", "working on it")).toMatchObject({ creditRough: true });
+    expect(readAnswer("lease", "No")).toMatchObject({ lease: "No", leaseIssue: false });
+    expect(readAnswer("lease", "none")).toMatchObject({ leaseIssue: false });
+    expect(readAnswer("lease", "no but I owe my last apartment")).toMatchObject({ leaseIssue: true });
+    expect(readAnswer("lease", "Yeah one")).toMatchObject({ leaseIssue: true });
+    // Said without being asked.
+    expect(readAnswer("move", "ASAP. I have an eviction from 2021")).toMatchObject({ move: "asap", leaseIssue: true });
+    expect(readAnswer(null, "good credit, no evictions or broken leases")).toMatchObject({ creditRough: false, leaseIssue: false, credit: "good credit, no evictions or broken leases" });
+    expect(readAnswer(null, "no evictions but I broke a lease in 2020")).toMatchObject({ leaseIssue: true });
+    // A question back is never an answer, and neither is a bare yes or no where words were asked for.
+    for (const part of ["move", "area", "credit", "lease"] as const) expect(readAnswer(part, "why do you ask")).toEqual(NOTHING_KNOWN);
+    expect(readAnswer("area", "what areas do you cover?")).toEqual(NOTHING_KNOWN);
+    expect(readAnswer("move", "yes")).toEqual(NOTHING_KNOWN);
+    // Which question a saved text asked, old texts included.
+    expect(askedPartsOf("Asked what they want: credit.")).toEqual(["credit"]);
+    expect(askedPartsOf("Asked what they want: beds. Moving: next month.")).toEqual(["beds"]);
+    expect(askedPartsOf("Asked what they want: beds, area, budget. Moving: asap.")).toEqual(["beds", "area", "budget"]);
+    expect(askedPartsOf("First hello after the form. It asks how soon they are moving.")).toEqual(["move"]);
+    expect(askedPartsOf("A nudge after a day of silence.")).toEqual([]);
+    // The conversation read back from its saved lines.
+    const talk = conversationSoFar([
+      { direction: "out", kind: "text", body: "hello", why: "Asked what they want: move. First hello after the form.", status: "sent" },
+      { direction: "in", kind: "text", body: "end of January" },
+      { direction: "out", kind: "text", body: "beds?", why: "Asked what they want: beds. Moving: end of january.", status: "sent" },
+      { direction: "in", kind: "text", body: "2" },
+      { direction: "out", kind: "text", body: "thrown away", why: "Asked what they want: lease.", status: "dropped" },
+      { direction: "out", kind: "text", body: "area?", why: "Asked what they want: area.", status: "draft" },
+    ]);
+    expect(talk.asked).toEqual(["move", "beds", "area"]);
+    expect(talk.known).toMatchObject({ move: "end of january", beds: "2", area: null });
+    expect(nextAsk(talk.known, talk.asked)).toBe("budget");
+    expect(needsPerson(talk.known)).toBe(false);
   });
 
   it("does not ask again for what the form already said", () => {
     const dated = { ...NOTHING_KNOWN, move: "2027-02-01" };
     const hello = robotNextStep(thread({ known: dated }), NOON);
     expect(hello.stage).toBe("hello_sent");
-    expect(texts(hello.actions)).toEqual(["Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. How many beds and baths, what part of town, and what's your max rent?"]);
-    expect((hello.actions[0] as { why: string }).why.startsWith(ASKED_WANTS_WHY)).toBe(true);
-    const budgeted = robotNextStep(thread({ known: { ...dated, budget: 1500 } }), NOON);
-    expect(texts(budgeted.actions)).toEqual(["Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. How many beds and baths and what part of town?"]);
-    const all = robotNextStep(thread({ known: { move: "2027-02-01", farOut: false, beds: "2", baths: null, area: "Stone Oak", budget: 1500 } }), NOON);
+    expect(texts(hello.actions)).toEqual(["Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. How many beds and baths do you need?"]);
+    expect((hello.actions[0] as { why: string }).why.startsWith(`${ASKED_WANTS_WHY}: beds.`)).toBe(true);
+    const some = robotNextStep(thread({ known: { ...dated, beds: "2", budget: 1500 } }), NOON);
+    expect(texts(some.actions)).toEqual(["Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. What part of town do you want to be in?"]);
+    // The form said everything it asks: the hello goes straight to the two things it does not ask.
+    const formDone = { ...NOTHING_KNOWN, move: "2027-02-01", beds: "2", area: "Stone Oak", budget: 1500 };
+    const credit = robotNextStep(thread({ known: formDone }), NOON);
+    expect(credit.stage).toBe("hello_sent");
+    expect(texts(credit.actions)).toEqual(["Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. Quick question so I only send places that'll approve you. How's your credit, roughly?"]);
+    expect(texts(robotOnReply(thread({ stage: "hello_sent", asked: ["credit"], known: formDone }), "good").actions)).toEqual(["Thanks. Any broken leases or evictions I should know about?"]);
+    const all = robotNextStep(thread({ known: { ...formDone, credit: "good", lease: "no" } }), NOON);
     expect(all.stage).toBe("list_sent");
     expect(all.actions.map((action) => action.kind)).toEqual(["text", "make_list"]);
     expect(texts(all.actions)).toEqual(["Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. Pulling a few for you now."]);
     // When they asked about one place on the form, the hello says so instead of sounding like it never read the form.
     expect(robotTexts.hello(lead({ askedAbout: "The Oaks" }))).toBe("Hi Jamie, it's Peter with Lifestyle Design Realty. Got your request about The Oaks. How soon are you looking to move?");
-    // The nudge fits where the conversation stands.
-    expect(robotTexts.nudge(lead(), { url: null })).toBe("Hey Jamie, still looking for a place? How soon are you moving?");
-    expect(robotTexts.nudge(lead(), { url: null, askedWants: true })).toBe("Hey Jamie, still looking for a place? Tell me beds, area and budget and I'll send you a list.");
+    // The nudge asks the one question that is still waiting.
+    expect(robotTexts.nudge(lead(), { url: null })).toBe("Hey Jamie, still looking for a place? How soon are you looking to move?");
+    expect(robotTexts.nudge(lead(), { url: null, pending: "budget" })).toBe("Hey Jamie, still looking for a place? What's the most you want to spend on rent a month?");
   });
 
   it("reads what a renter wants only from plain words, and leaves the rest to be asked", () => {
-    expect(readWants(["Yes please. 2 bed in San Antonio under 1500, moving Feb 1"])).toEqual({ move: "feb 1", farOut: false, beds: "2", baths: null, area: "Yes please. 2 bed in San Antonio under 1500, moving Feb 1", budget: 1500 });
+    expect(readWants(["Yes please. 2 bed in San Antonio under 1500, moving Feb 1"])).toEqual({ ...NOTHING_KNOWN, move: "feb 1", farOut: false, beds: "2", baths: null, area: "Yes please. 2 bed in San Antonio under 1500, moving Feb 1", budget: 1500 });
     expect(readWants(["two bedroom two bath near the medical center, budget is $1,650, in 3 weeks"])).toMatchObject({ move: "in 3 weeks", beds: "2", baths: "2", budget: 1650 });
     expect(readWants(["studio is fine, 1.2k max, asap"])).toMatchObject({ move: "asap", beds: "studio", budget: 1200, area: null });
     expect(readWants(["3br 2.5 bath 78258 1800 a month"])).toMatchObject({ beds: "3", baths: "2.5", budget: 1800, area: "3br 2.5 bath 78258 1800 a month" });
@@ -254,9 +344,9 @@ describe("when the renter texts", () => {
     }
     // Nothing is guessed from words that are not about an apartment.
     expect(readWants(["yes", "call me at 210 555 0142", "I'm at 1500 Main St", "we have 2 dogs", "I may bring my mom", "under 30 minutes from work", "around 5 pm", ""])).toEqual(NOTHING_KNOWN);
-    expect(missingWants(NOTHING_KNOWN)).toEqual(["move", "beds", "area", "budget"]);
-    expect(wantsQuestion(["budget"])).toBe("What's your max rent?");
-    expect(wantsQuestion(["beds", "area"])).toBe("How many beds and baths and what part of town?");
+    expect(missingWants(NOTHING_KNOWN)).toEqual(["move", "beds", "area", "budget", "credit", "lease"]);
+    // Every question is one question.
+    for (const part of ASK_ORDER) expect(ASK_TEXT[part].split("?").length - 1).toBe(1);
     expect(mergeKnown({ ...NOTHING_KNOWN, move: "2027-02-01", budget: 1400 }, readWants(["2 bed, up to 1600"]))).toMatchObject({ move: "2027-02-01", beds: "2", budget: 1600 });
   });
 

@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { trpc } from "@/lib/trpc";
 import { OFFICE_NAME } from "@shared/apartmentsOffice";
 import { ROBOT_LIVE_WORD, SEND_MODE_LABELS } from "@shared/apartmentsRobotSend";
+import { CARD_MODE_LABELS } from "@shared/apartmentsRobotCards";
 
 /**
  * Peter's own screen for the subscription's payment keys (Dec 24, 2026): /apartments/admin. Site admins only;
@@ -48,6 +49,11 @@ export default function ApartmentsAdmin() {
   const setRobotLive = trpc.apartments.admin.setRobotLive.useMutation({
     onSuccess: () => { setLiveWord(""); toast.success("The robot is live."); void utils.apartments.admin.robot.invalidate(); },
     onError: (error) => toast.error(error.message || "That did not save. Try again."),
+  });
+  const cards = trpc.apartments.admin.robotCards.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const setCards = trpc.apartments.admin.setRobotCards.useMutation({
+    onSuccess: (result) => { toast.success(`Guest cards: ${CARD_MODE_LABELS[result.mode]}.`); void utils.apartments.admin.robotCards.invalidate(); },
+    onError: (error) => toast.error(error.message || "That did not save."),
   });
   const hours = trpc.apartments.admin.robotHours.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
   const [week, setWeek] = useState<OpenWeek | null>(null);
@@ -220,6 +226,20 @@ export default function ApartmentsAdmin() {
           <Button type="button" variant="outline" disabled={makeMacKey.isPending} className="min-h-12 px-6 text-base" onClick={() => { if (!mac.data.connected || window.confirm("Make a new key? The key on your Mac now will stop working.")) makeMacKey.mutate(); }} data-robot-mac-make="true">{makeMacKey.isPending ? "Making…" : mac.data.connected ? "Make a new key" : "Make a key for my Mac"}</Button>
           {mac.data.connected && <Button type="button" variant="outline" disabled={removeMacKey.isPending} className="min-h-12 px-6 text-base" onClick={() => { if (window.confirm("Remove the key? Your Mac will no longer be able to ask.")) removeMacKey.mutate(); }} data-robot-mac-remove="true">Remove the key</Button>}
         </div>}
+      </div>
+
+      <div className="mt-8" data-robot-cards-setting={cards.data ? (cards.data.ready ? cards.data.mode : "locked") : "loading"}>
+        <h3 className="font-serif text-xl font-semibold leading-tight text-foreground">Guest cards by themselves</h3>
+        <p className="mt-2 text-base text-muted-foreground">When the robot's list reaches a renter, it can write a guest card for every community on that list and send each one to that community's leasing office, so they know the client came through you before anyone calls or walks in. The card is the same one in Tools. This site emails nothing itself: the helper on your Mac hands each card to your Mail app and it goes from your work email.</p>
+        {cards.data && <p className="mt-3 text-sm text-foreground" data-robot-cards-count="true">{cards.data.withEmail} of {cards.data.paying} paying communities have a leasing email on file. A card can only go where there is one; the Robot tab lists the ones it could not send.</p>}
+        {cards.data && !cards.data.ready && <p className="mt-3 rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground" data-robot-cards-locked="true">This is built and switched off. A guest card gives a client's name and number to a leasing office, so the first one waits for your go. Nothing goes out and no card is written until then.</p>}
+        {cards.data && cards.data.ready && <>
+          <p className="mt-4 text-lg font-semibold text-foreground">{CARD_MODE_LABELS[cards.data.mode]}.</p>
+          <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="How guest cards go">
+            {cards.data.modes.map((mode) => <Button key={mode} type="button" variant={cards.data.mode === mode ? "default" : "outline"} disabled={setCards.isPending} className="min-h-12 px-4 text-base" onClick={() => setCards.mutate({ mode })} data-robot-cards-mode={mode} aria-pressed={cards.data.mode === mode}>{CARD_MODE_LABELS[mode]}</Button>)}
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">Cards only go while the robot is live, 9 AM to 8 PM Central, at most 25 a day, never for a renter who said stop. On your Mac the helper has to be started with <span className="font-mono text-foreground">--live --cards</span>, with the Mail app signed in to your work email.</p>
+        </>}
       </div>
 
       <div className="mt-8" data-robot-hours={hours.data ? "ready" : "loading"}>

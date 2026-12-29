@@ -3,6 +3,7 @@ import { lookup } from "dns/promises";
 import { and, eq, isNotNull, ne, or, lt, isNull, asc } from "drizzle-orm";
 import { apartmentCommunities, apartmentFloorplans, apartmentPhotos, type ApartmentCommunity } from "../drizzle/schema";
 import { SITE_PAGE_BUDGET, SITE_USER_AGENT, findPages, isPrivateAddress, mergeReadings, photoIdentity, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, type SitePhoto, type SiteReading } from "./apartmentsSiteParse";
+import { LEASING_EMAILS_SETTING, leasingEmailToWrite, noteLeasingEmail, readLeasingEmails } from "../shared/apartmentsLeasingEmail";
 import { centralDate } from "@shared/apartments";
 import { PHOTO_READS_SETTING, notePhotoRead, photoGaps, readPhotoReads, type PhotoGaps, type PhotoReadOutcome } from "@shared/apartmentsPhotoGaps";
 import { getDb } from "./db";
@@ -206,7 +207,9 @@ export type RefreshResult = { ok: true; pages: number; floorplans: number; photo
  * replace the ones the site gave us before (hand-entered plans are left
  * alone). New photos are added after the ones already there; nothing a
  * locator added is removed. The special is updated only when the site
- * states one. Pay, contacts and second-chance answers are never touched.
+ * states one. Pay and second-chance answers are never touched. Of the
+ * contacts only a BLANK leasing email is filled, from the site's own
+ * "mailto:" link (see fillLeasingEmail); a contact a person typed stays.
  */
 export async function refreshCommunityFromSite(communityId: number, options: { force?: boolean } = {}, deps: SiteDeps = {}): Promise<RefreshResult> {
   const db = await getDb();
@@ -260,7 +263,29 @@ export async function refreshCommunityFromSite(communityId: number, options: { f
     ...(specialChanged ? { specials: reading.special, specialsUpdatedAt: now } : {}),
   }).where(eq(apartmentCommunities.id, community.id));
   await recordPhotoRead(community.id, { ok: true, found: reading.photos.length, total: existing.length + photosAdded });
+  await fillLeasingEmail(community.id, community.leasingContactEmail, reading.email ?? null);
   return { ok: true, pages: visit.pages.length, floorplans: reading.floorplans.length, photosAdded, photosKept: existing.length, special: reading.special, specialChanged };
+}
+
+/**
+ * The leasing office's own email, as its own page offers it (queue item 16: a guest card can only go where a
+ * leasing address is on file). Filled only where the leasing email is blank, or still holds the address this
+ * reader wrote before; an address a person typed is never replaced and nothing is ever cleared
+ * (shared/apartmentsLeasingEmail.ts). The contact's name and phone, pay and second-chance answers are not touched.
+ * A note that cannot be saved never fails the read.
+ */
+async function fillLeasingEmail(communityId: number, current: string | null, found: string | null) {
+  if (!found) return;
+  try {
+    const { getSiteSettings, setSiteSetting } = await import("./db");
+    const read = readLeasingEmails((await getSiteSettings([LEASING_EMAILS_SETTING]))[0]?.value ?? null);
+    const write = leasingEmailToWrite(current, read[String(communityId)], found);
+    if (!write) return;
+    const db = await getDb();
+    if (!db) return;
+    await db.update(apartmentCommunities).set({ leasingContactEmail: write }).where(eq(apartmentCommunities.id, communityId));
+    await setSiteSetting(LEASING_EMAILS_SETTING, JSON.stringify(noteLeasingEmail(read, communityId, write)));
+  } catch { /* the address is found again on the next daily read */ }
 }
 
 async function hasPhotos(communityId: number): Promise<boolean> {

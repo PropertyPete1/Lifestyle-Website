@@ -72,8 +72,8 @@ function world() {
     wipeReal: async () => 0,
   };
   const desk = () => {
-    const list = [...threads.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).map((row) => deskView(row, messages.filter((line) => line.threadId === row.id), NAMES));
-    return { mode: state.mode, mac: { connected: true, seenAt: now().toISOString() }, send: state.mode === "live" ? state.send : ("off" as const), rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list };
+    const list = [...threads.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).map((row) => ({ ...deskView(row, messages.filter((line) => line.threadId === row.id), NAMES), cards: [] }));
+    return { mode: state.mode, mac: { connected: true, seenAt: now().toISOString() }, send: state.mode === "live" ? state.send : ("off" as const), rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list, cardMode: "off" as const };
   };
   /** What the Mac would do: ask, and say every text it was handed went. Nothing is sent anywhere. */
   const macRound = async () => {
@@ -115,6 +115,7 @@ for (const width of [1440, 1024, 390]) {
         const done = await switchRobot({ built: true, set: async (mode) => { w.state.mode = mode; }, wipePractice: async () => 0 }, { mode: "live", word: input.word }, w.now());
         answers.push(done.ok ? ok({ mode: w.state.mode, wiped: done.wiped }) : refused(done.problem));
       }
+      else if (path === "apartments.admin.robotCards") answers.push(ok({ mode: "off", modes: ["off", "approve", "auto"], ready: false, paying: 128, withEmail: 0 }));
       else if (path === "apartments.admin.robotHours") answers.push(ok({ week: CLOSED_WEEK, limits: TOUR_HOURS, example: [] }));
       else if (path === "apartments.admin.robotMac") answers.push(ok({ connected: true, seenAt: w.now().toISOString() }));
       else if (path === "apartments.admin.billingKeys") answers.push(ok({ secretKey: null, webhookSecret: null, open: false, webhookPath: "/api/apartments/billing/webhook" }));

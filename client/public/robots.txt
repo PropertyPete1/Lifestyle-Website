@@ -1,4 +1,11 @@
 User-agent: *
 Disallow: /deals/v/
 Disallow: /deals/mine
-Disallow: /apartments
+Disallow: /apartments/team
+Disallow: /apartments/admin
+Disallow: /apartments/office
+Disallow: /apartments/agents
+Disallow: /apartments/u/
+Disallow: /apartments/with/
+Disallow: /apartments/unsubscribe
+Disallow: /apartments?list=

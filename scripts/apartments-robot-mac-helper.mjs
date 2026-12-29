@@ -17,6 +17,12 @@
  *    Messages) and /usr/bin/sqlite3 (to read new texts, read-only). Reading texts needs "Full Disk Access" for
  *    Terminal (System Settings, Privacy & Security). The first real text needs Peter's own go.
  *
+ * 3. Guest cards (--live --cards; Dec 29, 2026). Only does anything when the SITE says guest cards are switched on,
+ *    which is locked off until Peter's go. It hands each guest card the site gives it to the Mail app on this Mac,
+ *    which sends it from his own work email to that community's leasing office. Same program as for texts
+ *    (/usr/bin/osascript); the address, subject and words are plain arguments. No card goes in a round in which a
+ *    renter's new text came in or new texts could not be read. Without --cards this helper knows nothing of Mail.
+ *
  * Needs: Node 18 or newer. No packages to install.
  *
  * Set up (Peter does these himself; nobody else ever sees the key):
@@ -31,6 +37,7 @@
  *                                                        pretend a practice renter texted back (555-01xx numbers only)
  *   node apartments-robot-mac-helper.mjs --live          LIVE: keep asking every 15 seconds and send (Ctrl-C to stop)
  *   node apartments-robot-mac-helper.mjs --live --once   LIVE: one round, then stop
+ *   node apartments-robot-mac-helper.mjs --live --cards  LIVE, and guest cards through Mail too (once Peter says go)
  *
  * The site's address can be changed with LDR_SITE (for testing). The key can also come from LDR_ROBOT_KEY.
  */
@@ -140,12 +147,15 @@ function readState() {
   try {
     const data = JSON.parse(readFileSync(STATE_FILE, "utf8"));
     const sent = data && typeof data.sent === "object" && data.sent ? data.sent : {};
-    return { sent, lastRow: Number.isInteger(data.lastRow) ? data.lastRow : null };
-  } catch { return { sent: {}, lastRow: null }; }
+    const cards = data && typeof data.cards === "object" && data.cards ? data.cards : {};
+    return { sent, cards, lastRow: Number.isInteger(data.lastRow) ? data.lastRow : null };
+  } catch { return { sent: {}, cards: {}, lastRow: null }; }
 }
 function writeState(state) {
   const ids = Object.keys(state.sent).map(Number).sort((a, b) => a - b);
   for (const id of ids.slice(0, Math.max(0, ids.length - 2000))) delete state.sent[id];
+  const cardIds = Object.keys(state.cards ?? {}).map(Number).sort((a, b) => a - b);
+  for (const id of cardIds.slice(0, Math.max(0, cardIds.length - 2000))) delete state.cards[id];
   const temp = `${STATE_FILE}.tmp`;
   writeFileSync(temp, JSON.stringify(state), { mode: 0o600 });
   renameSync(temp, STATE_FILE);
@@ -164,6 +174,54 @@ async function handToMessages(to, body) {
   const args = [];
   for (const line of SEND_SCRIPT) args.push("-e", line);
   return (await run(OSASCRIPT, [...args, to, body])).ok;
+}
+
+// A guest card for a leasing office, through the Mail app. The addresses, the subject and the words are arguments, never pasted into the script.
+const MAIL_SCRIPT = [
+  "on run {toAddress, fromAddress, subjectLine, bodyText}",
+  'tell application "Mail"',
+  "set newMessage to make new outgoing message with properties {subject:subjectLine, content:bodyText, visible:false, sender:fromAddress}",
+  "tell newMessage to make new to recipient at end of to recipients with properties {address:toAddress}",
+  "send newMessage",
+  "end tell",
+  "end run",
+];
+const PLAIN_EMAIL = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+$/;
+async function handToMail(to, from, subject, body) {
+  const args = [];
+  for (const line of MAIL_SCRIPT) args.push("-e", line);
+  return (await run(OSASCRIPT, [...args, to, from, subject, body])).ok;
+}
+
+/**
+ * Guest cards the site handed out. Each goes to Mail once: one already handed over is only reported again, and one
+ * that was started and never finished is NOT tried again (nobody knows if it went; Peter decides).
+ */
+async function sendCards(cards, state) {
+  const cardsSent = [];
+  const cardsFailed = [];
+  for (const card of cards) {
+    if (!card || !Number.isInteger(card.id)) continue;
+    const [to, from, subject, body] = [String(card.to ?? ""), String(card.from ?? ""), typeof card.subject === "string" ? card.subject : "", typeof card.body === "string" ? card.body : ""];
+    if (!PLAIN_EMAIL.test(to) || !PLAIN_EMAIL.test(from) || to.length > 254 || !subject.trim() || subject.length > 300 || /[\r\n]/.test(subject) || !body.trim() || body.length > 20_000) { cardsFailed.push(card.id); continue; }
+    const before = state.cards[card.id];
+    if (before === "sent") { cardsSent.push(card.id); continue; }
+    if (before === "sending") { cardsFailed.push(card.id); console.log(`${clock()}  A guest card to ${to} may or may not have gone earlier. It was NOT sent again. Check Mail's Sent box.`); continue; }
+    state.cards[card.id] = "sending";
+    writeState(state);
+    if (await handToMail(to, from, subject, body)) {
+      state.cards[card.id] = "sent";
+      writeState(state);
+      cardsSent.push(card.id);
+      console.log(`${clock()}  Guest card sent to ${to}.`);
+    } else {
+      delete state.cards[card.id];
+      writeState(state);
+      cardsFailed.push(card.id);
+      console.log(`${clock()}  Mail did not take a guest card to ${to}. It was not sent.`);
+    }
+  }
+  return { cardsSent, cardsFailed };
 }
 
 /**
@@ -235,8 +293,8 @@ async function readNewTexts(listen, state) {
  * renter's STOP has to be seen first. A text for someone who has just written is held back (the site throws it
  * away and the robot answers what they said instead). Returns false when the site could not be reached.
  */
-async function liveRound() {
-  const answer = await call({ do: "next", live: true });
+async function liveRound(withCards = false) {
+  const answer = await call(withCards ? { do: "next", live: true, cards: true } : { do: "next", live: true });
   if (!answer.ok) { console.error(`${clock()}  ${answer.error}`); return false; }
   if (answer.mode !== "live" || answer.practice !== false) { console.log(`${clock()}  The robot is not live on the site. Nothing was sent.`); return true; }
   const state = readState();
@@ -276,8 +334,12 @@ async function liveRound() {
   }
   const readable = incoming.texts.filter((text) => text.body);
   if (incoming.texts.length > readable.length) console.log(`${clock()}  A text came in that this helper could not read (a photo or a tapback). Look at your phone.`);
-  if (!sent.length && !failed.length && !held.length && !incoming.texts.length) return true;
-  const report = await call({ do: "report", sent, failed, held, received: readable.map(({ phoneE164, body, ref }) => ({ phoneE164, body, ref })) });
+  // Guest cards, only when asked for with --cards. None goes in a round in which a renter wrote: the site reads their text first (it may be a STOP).
+  const offered = withCards && Array.isArray(answer.cards) ? answer.cards : [];
+  if (offered.length && incoming.texts.length) console.log(`${clock()}  A renter just texted, so no guest card went this round.`);
+  const { cardsSent, cardsFailed } = offered.length && !incoming.texts.length ? await sendCards(offered, state) : { cardsSent: [], cardsFailed: [] };
+  if (!sent.length && !failed.length && !held.length && !incoming.texts.length && !cardsSent.length && !cardsFailed.length) return true;
+  const report = await call({ do: "report", sent, failed, held, received: readable.map(({ phoneE164, body, ref }) => ({ phoneE164, body, ref })), ...(withCards ? { cardsSent, cardsFailed } : {}) });
   if (!report.ok) { console.error(`${clock()}  ${report.error}`); return false; }
   // Only once the site has them: move past the texts that were read, so none is lost if the site was down.
   if (incoming.texts.length) { state.lastRow = Math.max(state.lastRow ?? 0, ...incoming.texts.map((text) => text.row)); writeState(state); }
@@ -288,10 +350,11 @@ async function liveRound() {
 const [command, ...rest] = process.argv.slice(2);
 if (command === "reply") await pretendReply(rest[0], rest.slice(1).join(" "));
 else if (command === "--live") {
-  if (rest.length > 1 || (rest.length === 1 && rest[0] !== "--once")) fail("Use:  --live   or   --live --once");
-  if (rest[0] === "--once") process.exit((await liveRound()) ? 0 : 1);
-  console.log("LIVE helper running. It sends the texts the site hands out, from this Mac's Messages app. Ctrl-C to stop.");
-  for (;;) { await liveRound(); await new Promise((resolve) => setTimeout(resolve, LIVE_EVERY_MS)); }
+  if (rest.length > 2 || new Set(rest).size !== rest.length || rest.some((flag) => flag !== "--once" && flag !== "--cards")) fail("Use:  --live   or   --live --once   (add --cards for guest cards)");
+  const withCards = rest.includes("--cards");
+  if (rest.includes("--once")) process.exit((await liveRound(withCards)) ? 0 : 1);
+  console.log(`LIVE helper running. It sends the texts the site hands out, from this Mac's Messages app${withCards ? ", and guest cards from its Mail app" : ""}. Ctrl-C to stop.`);
+  for (;;) { await liveRound(withCards); await new Promise((resolve) => setTimeout(resolve, LIVE_EVERY_MS)); }
 } else if (command === "--watch") {
   console.log("Practice helper running. It shows approved practice texts and sends nothing. Ctrl-C to stop.");
   for (;;) { await round(); await new Promise((resolve) => setTimeout(resolve, 60_000)); }

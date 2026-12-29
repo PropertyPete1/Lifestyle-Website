@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SITE_USER_AGENT, availabilityFromText, decodeEntities, findEmbeddedFloorplans, findFloorplans, findPages, findPhotos, findSpecial, fullSizePhotoUrl, photoIdentity, isPrivateAddress, jsonLdObjects, mergeReadings, photoKind, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, visibleText } from "./apartmentsSiteParse";
+import { SITE_USER_AGENT, availabilityFromText, decodeEntities, findEmbeddedFloorplans, findLeasingEmail, findFloorplans, findPages, findPhotos, findSpecial, fullSizePhotoUrl, photoIdentity, isPrivateAddress, jsonLdObjects, mergeReadings, photoKind, photoShapeOk, rangesFromFloorplans, readPage, robotsAllows, safeSiteUrl, sameSite, visibleText } from "./apartmentsSiteParse";
 
 // Made-up pages in the shapes apartment sites commonly use. No real community's page is stored here.
 const HOME = `<!doctype html><html><head>
@@ -374,5 +374,65 @@ describe("which page is the photos page", () => {
 
   it("reads the amenities page only when a page is to spare, and a link with a long label is still seen", () => {
     expect(findPages(menu(`<a href="/apartments/tx/sample/amenities">Amenities</a><a href="/apartments/tx/sample/photo-gallery"><span class="icon"><svg viewBox="0 0 24 24"><path d="${"M1 1L2 2".repeat(30)}"/></svg></span>Photo Gallery</a>`), at)).toEqual(["https://www.elmrow-sample.com/apartments/tx/sample/photo-gallery", "https://www.elmrow-sample.com/apartments/tx/sample/amenities"]);
+  });
+});
+
+/* Made-up pages and made-up addresses only (the .example domain belongs to nobody). No site is read. */
+describe("the leasing office's own email, from the community's own page", () => {
+  const page = (inner: string) => `<html><body><footer>${inner}</footer></body></html>`;
+  const HOME = "https://www.theoaks.example/";
+
+  it("takes the address the page offers for writing to them: a mailto link, with any subject cut off, lower-cased", () => {
+    expect(findLeasingEmail(page('<a class="btn" href="mailto:Leasing@TheOaks.example?subject=Hello%20there">Email us</a>'), HOME)).toBe("leasing@theoaks.example");
+    expect(findLeasingEmail(page("<a href='mailto:office%40theoaks.example'>Email</a>"), HOME)).toBe("office@theoaks.example");
+    expect(findLeasingEmail(page('<a href="mailto:theoaksapts&#64;gmail.com">Email</a>'), HOME)).toBe("theoaksapts@gmail.com");
+  });
+
+  it("takes the email in the page's own business data", () => {
+    const data = `<script type="application/ld+json">${JSON.stringify({ "@type": "ApartmentComplex", name: "The Oaks", email: "leasing@theoaks.example" })}</script>`;
+    expect(findLeasingEmail(`<html><head>${data}</head><body></body></html>`, HOME)).toBe("leasing@theoaks.example");
+  });
+
+  it("an address only printed in the text is not taken, and a page with none gives none", () => {
+    expect(findLeasingEmail(page("Write to leasing@theoaks.example any time."), HOME)).toBeNull();
+    expect(findLeasingEmail(page('<a href="/contact">Contact</a><a href="tel:2105550100">Call</a>'), HOME)).toBeNull();
+    expect(findLeasingEmail("", HOME)).toBeNull();
+  });
+
+  it("leaves out addresses nobody at the leasing desk reads, and addresses of companies that build apartment websites", () => {
+    for (const address of ["noreply@theoaks.example", "no-reply@theoaks.example", "careers@bigmgmt.example", "jobs@bigmgmt.example", "press@bigmgmt.example", "privacy@bigmgmt.example", "accessibility@bigmgmt.example", "billing@theoaks.example", "webmaster@theoaks.example", "support@rentcafe.com", "help@entrata.com", "someone@wix.com", "you@example.com", "name@domain.com"]) {
+      expect(findLeasingEmail(page(`<a href="mailto:${address}">x</a>`), HOME), address).toBeNull();
+    }
+    // With those left out, the one that remains is taken.
+    expect(findLeasingEmail(page('<a href="mailto:careers@bigmgmt.example">Jobs</a><a href="mailto:theoaks@bigmgmt.example">Email the office</a><a href="mailto:support@rentcafe.com">Help</a>'), HOME)).toBe("theoaks@bigmgmt.example");
+  });
+
+  it("never takes anything but one plain address: several recipients, a name in brackets or a header are refused", () => {
+    for (const href of ["mailto:a@theoaks.example,b@theoaks.example", "mailto:Dana%20%3Cdana@theoaks.example%3E", "mailto:leasing@theoaks.example%0ABcc:x@y.example", "mailto:", "mailto:leasing", "mailto:photo@2x.png"]) {
+      expect(findLeasingEmail(page(`<a href="${href}">x</a>`), HOME), href).toBeNull();
+    }
+  });
+
+  it("with several, the one that stands out wins: 'leasing' first, then the site's own domain, then a general one; a tie takes none", () => {
+    const links = (...addresses: string[]) => page(addresses.map((address) => `<a href="mailto:${address}">x</a>`).join(""));
+    expect(findLeasingEmail(links("manager@bigmgmt.example", "leasing@bigmgmt.example"), HOME)).toBe("leasing@bigmgmt.example");
+    expect(findLeasingEmail(links("dana@bigmgmt.example", "dana@theoaks.example"), HOME)).toBe("dana@theoaks.example");
+    expect(findLeasingEmail(links("dana.lee@bigmgmt.example", "info@bigmgmt.example"), HOME)).toBe("info@bigmgmt.example");
+    expect(findLeasingEmail(links("theoaksleasing@gmail.com", "info@theoaks.example"), HOME)).toBe("theoaksleasing@gmail.com");
+    // Two people at the manager's company: nothing says which one is the leasing desk, so neither is taken.
+    expect(findLeasingEmail(links("dana.lee@bigmgmt.example", "sam.cho@bigmgmt.example"), HOME)).toBeNull();
+    expect(findLeasingEmail(links("leasing@theoaks.example", "leasing2@theoaks.example"), HOME)).toBeNull();
+    // The same address twice is one address.
+    expect(findLeasingEmail(links("Office@TheOaks.example", "office@theoaks.example"), HOME)).toBe("office@theoaks.example");
+  });
+
+  it("a visit keeps the first page's address, and a visit with none says nothing about email at all", () => {
+    const home = readPage(page('<a href="mailto:leasing@theoaks.example">Email</a>'), HOME);
+    const plans = readPage(page('<a href="mailto:other@theoaks.example">Email</a>'), `${HOME}floorplans`);
+    expect(home.email).toBe("leasing@theoaks.example");
+    expect(mergeReadings([home, plans]).email).toBe("leasing@theoaks.example");
+    expect(mergeReadings([readPage(page(""), HOME), plans]).email).toBe("other@theoaks.example");
+    expect("email" in readPage(page(""), HOME)).toBe(false);
+    expect("email" in mergeReadings([readPage(page(""), HOME)])).toBe(false);
   });
 });

@@ -1,7 +1,7 @@
 import type { ApartmentClientList, ApartmentCommunity, ApartmentFloorplan, ApartmentInquiry, ApartmentLeadForm, ApartmentLease, ApartmentLeasingDoc, ApartmentSubscriberPay } from "../drizzle/schema";
 import { matchesFilters, toPublicApartment, type ApartmentCommission, type ApartmentFilters, type LocatorApartment, type PublicApartment, type PublicPhoto } from "../shared/apartments";
 import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, STARTER_FIELDS } from "../shared/apartmentsForms";
-import { LEASE_NEXT_STEP, LEASE_STAGE_LABELS, isIsoDay, leaseMissing, leaseStage, toCents } from "../shared/apartmentsLeaseFlow";
+import { CANCELLED_LOCKED, LEASE_NEXT_STEP, LEASE_STAGE_LABELS, cancelRefusal, isIsoDay, leaseCancelled, leaseMissing, leaseStage, toCents } from "../shared/apartmentsLeaseFlow";
 import { ACCOUNT_NUMBER_MESSAGE, LEASING_KINDS, LEASING_PAYLOAD_MAX, holdsAccountNumber, leasingSummary, nextInvoiceNumber, parseLeasingPayload, type DocumentBrokerage, type LeasingKind, type LeasingPayload } from "../shared/apartmentsLeasing";
 import { officeSummary } from "../shared/apartmentsOffice";
 import { licenseVerified } from "../shared/apartmentsLicense";
@@ -75,7 +75,7 @@ export function subscriberNotices(sub: SubscriberRow): RenterNotices {
 /** The consent a renter gives on a subscriber's list or form: to that agent and their brokerage, not to Lifestyle Design Realty. */
 export function subscriberConsentText(sub: SubscriberRow): string {
   const who = sub.brokerageName?.trim() ? `${sub.name} of ${sub.brokerageName.trim()}` : sub.name;
-  return `I agree that ${who} may call and text me about apartments at the number I entered, including automated texts. Message frequency varies. Message and data rates may apply. Reply STOP to stop texts or HELP for help. Consent is not a condition of leasing.`;
+  return `I agree that ${who} may call and text me about apartments at the number I entered, including automated texts, and may share my name and contact details with the communities I'm matched with so they know who sent me. Message frequency varies. Message and data rates may apply. Reply STOP to stop texts or HELP for help. Consent is not a condition of leasing.`;
 }
 
 /** The text a subscriber sends with a list. Their own name and brokerage; never what anything pays. */
@@ -167,7 +167,7 @@ export type ListInsert = Pick<ApartmentClientList, "token" | "locatorTeamId" | "
 export type FormInsert = Pick<ApartmentLeadForm, "token" | "ownerTeamId" | "subscriberId" | "title" | "intro" | "fields">;
 export type DocInsert = Pick<ApartmentLeasingDoc, "kind" | "locatorTeamId" | "subscriberId" | "communityId" | "clientName" | "clientEmail" | "clientPhone" | "fubPersonId" | "invoiceNumber" | "payload"> & { sentTo?: string | null; sentAt?: Date | null };
 export type LeaseValues = Pick<ApartmentLease, "locatorTeamId" | "subscriberId" | "communityId" | "communityName" | "clientName" | "clientEmail" | "clientPhone" | "fubPersonId" | "unit" | "moveInDate" | "rentCents" | "commissionCents">;
-export type LeaseEdit = Partial<Pick<ApartmentLease, "unit" | "moveInDate" | "rentCents" | "commissionCents" | "confirmationSentAt" | "invoiceSentAt" | "paidAt" | "paidCents">>;
+export type LeaseEdit = Partial<Pick<ApartmentLease, "unit" | "moveInDate" | "rentCents" | "commissionCents" | "confirmationSentAt" | "invoiceSentAt" | "paidAt" | "paidCents" | "cancelledAt" | "cancelledByName">>;
 export type PayValues = Pick<ApartmentSubscriberPay, "commissionPercent" | "commissionEscortPercent" | "commissionFlat" | "commissionBonus" | "commissionBasis" | "commissionNotes" | "confirmedOn">;
 
 /** Every read that takes a subscriber id returns that subscriber's rows and nobody else's. */
@@ -312,7 +312,7 @@ export async function officeDashboard(deps: OfficeDeps, sub: SubscriberRow) {
       lists: lists.filter((row) => row.subscriberId === sub.id).map((row) => ({ id: row.id, clientName: row.clientName, clientPhoneE164: row.clientPhoneE164, picks: parseHandles(row.picks).length, loved: parseHandles(row.loved).length, openCount: row.openCount, lastLovedAt: row.lastLovedAt, revokedAt: row.revokedAt, createdAt: row.createdAt })),
       leads: leads.filter((row) => row.subscriberId === sub.id).map((row) => ({ id: row.id, name: row.name, phoneE164: row.phoneE164, createdAt: row.createdAt, moveInDate: row.moveInDate })),
       // Move-date reminders from their own leases; nothing about pay goes in.
-      leases: leases.filter((row) => row.subscriberId === sub.id).map((row) => ({ id: row.id, clientName: row.clientName, clientPhone: row.clientPhone, communityName: row.communityName, moveInDate: row.moveInDate, confirmationSentAt: row.confirmationSentAt, invoiceSentAt: row.invoiceSentAt, paidAt: row.paidAt })),
+      leases: leases.filter((row) => row.subscriberId === sub.id).map((row) => ({ id: row.id, clientName: row.clientName, clientPhone: row.clientPhone, communityName: row.communityName, moveInDate: row.moveInDate, confirmationSentAt: row.confirmationSentAt, invoiceSentAt: row.invoiceSentAt, paidAt: row.paidAt, cancelledAt: row.cancelledAt })),
       now,
     }),
   };
@@ -451,10 +451,12 @@ export async function saveOfficeDoc(deps: OfficeDeps, sub: SubscriberRow, input:
  */
 export function presentOfficeLease(row: ApartmentLease, communityHandle: string | null = null) {
   const stage = leaseStage(row);
+  const cancelled = leaseCancelled(row);
   return {
     id: row.id, clientName: row.clientName, clientPhone: row.clientPhone, clientEmail: row.clientEmail, clientId: row.fubPersonId, communityName: row.communityName, communityHandle, unit: row.unit, moveInDate: row.moveInDate,
     rentCents: row.rentCents, commissionCents: row.commissionCents, invoiceNumber: row.invoiceNumber, paidCents: row.paidCents,
-    stage, stageLabel: LEASE_STAGE_LABELS[stage], nextStep: LEASE_NEXT_STEP[stage], missing: stage === "moved_in" ? leaseMissing(row) : [],
+    stage, stageLabel: LEASE_STAGE_LABELS[stage], nextStep: cancelled ? null : LEASE_NEXT_STEP[stage], missing: !cancelled && stage === "moved_in" ? leaseMissing(row) : [],
+    cancelledAt: row.cancelledAt?.toISOString() ?? null, cancelledByName: row.cancelledByName,
     signedAt: row.signedAt.toISOString(), confirmationSentAt: row.confirmationSentAt?.toISOString() ?? null, invoiceSentAt: row.invoiceSentAt?.toISOString() ?? null, paidAt: row.paidAt?.toISOString() ?? null, enteredInQbAt: null as string | null,
     /** Nothing to keep in step: a subscriber's lease lives here only. */
     followUpBoss: { inStep: true, stageName: null as string | null, problem: null as string | null },
@@ -499,6 +501,7 @@ export async function signOfficeLease(deps: OfficeDeps, sub: SubscriberRow, inpu
 export async function updateOfficeLease(deps: OfficeDeps, sub: SubscriberRow, input: { id: number; unit?: string | null; moveInDate?: string | null; rent?: string | number | null; commission?: string | number | null }) {
   mustBeOpen(sub, nowOf(deps));
   const row = await ownLease(deps, sub, input.id);
+  if (leaseCancelled(row)) throw new OfficeError("bad_request", CANCELLED_LOCKED);
   await deps.store.updateLease(row.id, { unit: input.unit || null, moveInDate: isIsoDay(input.moveInDate) ? input.moveInDate : null, rentCents: toCents(input.rent), commissionCents: toCents(input.commission) });
   return presentAfter(deps, sub, row.id);
 }
@@ -508,9 +511,29 @@ export async function stepOfficeLease(deps: OfficeDeps, sub: SubscriberRow, inpu
   const now = nowOf(deps);
   mustBeOpen(sub, now);
   const row = await ownLease(deps, sub, input.id);
+  if (leaseCancelled(row)) throw new OfficeError("bad_request", CANCELLED_LOCKED);
   const change: LeaseEdit = input.step === "confirmation_sent" ? { confirmationSentAt: input.done ? row.confirmationSentAt ?? now : null }
     : input.step === "invoice_sent" ? { invoiceSentAt: input.done ? row.invoiceSentAt ?? now : null }
     : input.done ? { paidAt: row.paidAt ?? now, paidCents: toCents(input.paid) ?? row.paidCents ?? row.commissionCents } : { paidAt: null, paidCents: null };
   await deps.store.updateLease(row.id, change);
+  return presentAfter(deps, sub, row.id);
+}
+
+/**
+ * "This lease fell through", for an outside agent. Their leases are kept on the site only and no deal was ever
+ * made for one anywhere, so there is nothing to take out of a CRM: the lease is marked, kept under its own
+ * heading, and leaves their money board and reminders. `back` puts it back. Nothing here calls Follow Up Boss.
+ */
+export async function fellThroughOfficeLease(deps: OfficeDeps, sub: SubscriberRow, input: { id: number; back: boolean }) {
+  const now = nowOf(deps);
+  mustBeOpen(sub, now);
+  const row = await ownLease(deps, sub, input.id);
+  if (input.back) {
+    if (leaseCancelled(row)) await deps.store.updateLease(row.id, { cancelledAt: null, cancelledByName: null });
+    return presentAfter(deps, sub, row.id);
+  }
+  const refused = cancelRefusal(row);
+  if (refused) throw new OfficeError("bad_request", refused);
+  await deps.store.updateLease(row.id, { cancelledAt: now, cancelledByName: sub.name.slice(0, 190) });
   return presentAfter(deps, sub, row.id);
 }

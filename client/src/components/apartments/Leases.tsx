@@ -13,7 +13,7 @@ import { useOffice } from "@/components/apartments/officeApi";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../server/routers";
 import type { LocatorApartment } from "@shared/apartments";
-import { LEASE_STAGES, LEASE_STAGE_LABELS, centsLabel, type LeaseStage } from "@shared/apartmentsLeaseFlow";
+import { LEASE_CANCELLED_LABEL, LEASE_STAGES, LEASE_STAGE_LABELS, centsLabel, type LeaseStage } from "@shared/apartmentsLeaseFlow";
 import { invoiceDaysOut, invoiceOverdue, moneyBoard } from "@shared/apartmentsMoney";
 import { percentFromLease } from "@shared/apartmentsPayReport";
 
@@ -103,8 +103,52 @@ function PaidSheet({ lease, onClose, onSaved }: { lease: Lease; onClose: () => v
   </Sheet>;
 }
 
-function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQb, onRetry, onReportPay }: {
-  lease: Lease; broker: boolean; busy: boolean; onTool: (kind: "lease_confirmation" | "apartment_invoice") => void; onDetails: () => void; onPaid: () => void; onReportPay: (() => void) | null;
+/**
+ * "This lease fell through" asks once, on the page itself (a browser's own pop-up does nothing in some app windows).
+ * It says in plain words what happens: the lease is kept, the money and reminders drop it, and its deal leaves Follow Up Boss.
+ */
+function FellThroughSheet({ lease, onClose, onSaved }: { lease: Lease; onClose: () => void; onSaved: () => void }) {
+  const { api, subscriber } = useOffice();
+  const save = api.leaseFellThrough.useMutation({
+    onSuccess: (after) => { toast.success(subscriber || after.followUpBoss.inStep ? "Marked as fell through." : "Marked as fell through. Follow Up Boss will catch up."); onSaved(); onClose(); },
+    onError: (error) => toast.error(error.message || "That did not save."),
+  });
+  return <Sheet title="This lease fell through?" onClose={onClose}>
+    <div className="space-y-3" data-lease-fell-sheet="true">
+      <p className="text-sm text-foreground">{lease.clientName} at {lease.communityName}.</p>
+      <p className="text-sm text-muted-foreground">{subscriber ? "The lease is kept under “Fell through” and leaves your money board and reminders. You can put it back." : "The lease is kept under “Fell through” and leaves the money board and reminders. Its deal is taken out of Follow Up Boss; nothing else on the client changes there. You can put it back."}</p>
+      <Button type="button" disabled={save.isPending} className="min-h-12 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={() => save.mutate({ id: lease.id })} data-lease-fell-yes="true">{save.isPending ? "Saving…" : "Yes, it fell through"}</Button>
+      <Button type="button" variant="outline" className="min-h-12 w-full text-base" onClick={onClose}>No, keep it</Button>
+    </div>
+  </Sheet>;
+}
+
+/** A lease that fell through: what it was, when it was marked, where its Follow Up Boss deal stands, and the way back. */
+function FellCard({ lease, busy, onBack, onRetry }: { lease: Lease; busy: boolean; onBack: () => void; onRetry: () => void }) {
+  const { subscriber } = useOffice();
+  const facts = [lease.unit ? `Unit ${lease.unit}` : null, moveInLabel(lease.moveInDate) ? `Move-in was ${moveInLabel(lease.moveInDate)}` : null, `Was: ${LEASE_STAGE_LABELS[lease.stage].toLowerCase()}`].filter(Boolean);
+  return <li className="rounded-2xl border border-border bg-card p-4" data-lease={lease.id} data-lease-stage="fell_through">
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h3 className="break-words font-serif text-lg font-semibold leading-tight text-foreground">{lease.clientName}</h3>
+        <p className="break-words text-sm text-foreground">{lease.communityName}</p>
+      </div>
+      <span className="shrink-0 rounded-full border border-border px-3 py-1 text-xs font-semibold text-muted-foreground">{LEASE_CANCELLED_LABEL}</span>
+    </div>
+    <p className="mt-1 text-sm text-muted-foreground">{facts.join(" · ")}{lease.locatorName && !lease.mine ? ` · ${lease.locatorName}` : ""}</p>
+    <p className="mt-2 text-sm text-foreground">Marked {day(lease.cancelledAt)}{lease.cancelledByName ? ` by ${lease.cancelledByName}` : ""}. It is not in the money board.</p>
+    <div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={onBack} data-lease-back="true">Put it back</Button></div>
+    <div className="mt-3 border-t border-border pt-2 text-xs">
+      {subscriber ? <span className="text-muted-foreground" data-lease-fub="none">Kept in your office</span> : lease.followUpBoss.inStep
+        ? <span className="text-muted-foreground" data-lease-fub="out">{lease.followUpBoss.stageName}</span>
+        : <span className="inline-flex min-w-0 items-start gap-1.5 text-foreground" data-lease-fub="behind"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gold" /><span className="min-w-0 break-words">Its deal is still in Follow Up Boss{lease.followUpBoss.problem ? `: ${lease.followUpBoss.problem}` : "."}</span>
+          <button type="button" disabled={busy} onClick={onRetry} className="inline-flex min-h-8 shrink-0 items-center gap-1 text-gold underline"><RotateCw className="h-3.5 w-3.5" />Try again</button></span>}
+    </div>
+  </li>;
+}
+
+function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQb, onRetry, onReportPay, onFell }: {
+  lease: Lease; broker: boolean; busy: boolean; onFell: () => void; onTool: (kind: "lease_confirmation" | "apartment_invoice") => void; onDetails: () => void; onPaid: () => void; onReportPay: (() => void) | null;
   onStep: (step: "confirmation_sent" | "invoice_sent" | "paid", done: boolean) => void; onQb: (done: boolean) => void; onRetry: () => void;
 }) {
   /* An outside agent's lease lives here only: no Follow Up Boss line, and the steps are marked by hand (making their lease confirmation or invoice in Tools does not move the lease; they tap the step). */
@@ -156,6 +200,7 @@ function LeaseCard({ lease, broker, busy, onTool, onDetails, onPaid, onStep, onQ
           <button type="button" disabled={busy} onClick={onRetry} className="inline-flex min-h-8 shrink-0 items-center gap-1 text-gold underline"><RotateCw className="h-3.5 w-3.5" />Try again</button></span>}
       <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
         {onReportPay && <button type="button" onClick={onReportPay} className="min-h-8 text-gold underline" data-lease-report-pay="true">Report this pay</button>}
+        {lease.stage !== "paid" && lease.stage !== "entered_qb" && <button type="button" disabled={busy} onClick={onFell} className="min-h-8 text-muted-foreground underline" data-lease-fell="true">This lease fell through</button>}
         {undo && <button type="button" disabled={busy} onClick={() => { if (window.confirm(`${undo.label}? This moves the lease back one step.`)) undo.run(); }} className="min-h-8 text-muted-foreground underline" data-lease-undo="true">Undo: {undo.label.charAt(0).toLowerCase() + undo.label.slice(1)}</button>}
       </span>
     </div>
@@ -169,16 +214,22 @@ export function Leases({ communities, broker, onTool, onReportPay }: { communiti
   const [adding, setAdding] = useState(false);
   const [details, setDetails] = useState<Lease | null>(null);
   const [paying, setPaying] = useState<Lease | null>(null);
-  const [show, setShow] = useState<"open" | "paid">("open");
+  const [falling, setFalling] = useState<Lease | null>(null);
+  const [show, setShow] = useState<"open" | "paid" | "fell">("open");
   const onError = (error: { message: string }) => toast.error(error.message || "That did not save.");
   const step = api.leaseStep.useMutation({ onSuccess: refresh, onError });
   const qb = api.leaseEnteredInQb.useMutation({ onSuccess: refresh, onError });
   const retry = api.retryLease.useMutation({ onSuccess: (lease) => { if (lease.followUpBoss.inStep) toast.success("Follow Up Boss is up to date."); else toast.error(lease.followUpBoss.problem ?? "Follow Up Boss did not take it. Try again later."); refresh(); }, onError });
-  const busy = step.isPending || qb.isPending || retry.isPending;
+  const back = api.leaseFellThrough.useMutation({ onSuccess: () => { toast.success("The lease is back."); refresh(); }, onError });
+  const busy = step.isPending || qb.isPending || retry.isPending || back.isPending;
   const all = leases.data ?? [];
+  /* A lease that fell through sits under its own heading, never with the open or the paid ones. */
+  const fell = all.filter((lease) => lease.cancelledAt);
+  const live = all.filter((lease) => !lease.cancelledAt);
   const done = (lease: Lease) => lease.stage === "paid" || lease.stage === "entered_qb";
-  const open = all.filter((lease) => !done(lease));
-  const shown = show === "open" ? open : all.filter(done);
+  const open = live.filter((lease) => !done(lease));
+  const view = show === "fell" && fell.length === 0 ? "open" : show;
+  const shown = view === "open" ? open : view === "paid" ? live.filter(done) : fell;
   /* The money board: this agent's own by default; a team lead or the broker can switch to everyone's. */
   const [team, setTeam] = useState(false);
   const others = all.some((lease) => !lease.mine);
@@ -220,7 +271,7 @@ export function Leases({ communities, broker, onTool, onReportPay }: { communiti
     </dl>}
     {all.length > 0 && <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
       <div className="flex rounded-xl border border-border bg-card p-1" role="group" aria-label="Which leases">
-        {(["open", "paid"] as const).map((name) => <button key={name} type="button" aria-pressed={show === name} onClick={() => setShow(name)} className={`min-h-10 rounded-lg px-4 text-sm font-medium ${show === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name === "open" ? `Open (${open.length})` : `Paid (${all.length - open.length})`}</button>)}
+        {(fell.length ? ["open", "paid", "fell"] as const : ["open", "paid"] as const).map((name) => <button key={name} type="button" aria-pressed={view === name} onClick={() => setShow(name)} data-lease-show={name} className={`min-h-10 rounded-lg px-3 text-sm font-medium sm:px-4 ${view === name ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{name === "open" ? `Open (${open.length})` : name === "paid" ? `Paid (${live.length - open.length})` : `${LEASE_CANCELLED_LABEL} (${fell.length})`}</button>)}
       </div>
       {others && <div className="flex rounded-xl border border-border bg-card p-1" role="group" aria-label="Whose money">
         {([false, true] as const).map((value) => <button key={String(value)} type="button" aria-pressed={team === value} onClick={() => setTeam(value)} className={`min-h-10 rounded-lg px-4 text-sm font-medium ${team === value ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{value ? "Whole team" : "Mine"}</button>)}
@@ -229,12 +280,15 @@ export function Leases({ communities, broker, onTool, onReportPay }: { communiti
     {leases.isLoading && <p className="mt-6 text-sm text-muted-foreground">Loading leases…</p>}
     {leases.isError && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-6 text-center text-sm text-foreground">Leases did not load. Pull down to refresh.</p>}
     {leases.data && all.length === 0 && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground" data-leases-empty="true">{subscriber ? "No leases yet. When a client signs, tap “Client signed a lease” and it is tracked here until you are paid." : "No leases yet. When a client signs, tap “Client signed a lease” and it goes into Follow Up Boss for you."}</p>}
-    {all.length > 0 && shown.length === 0 && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground">{show === "open" ? "Nothing open. Every lease is paid." : "Nothing paid yet."}</p>}
-    <ul className="mt-4 grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{shown.map((lease) => <LeaseCard key={lease.id} lease={lease} broker={broker} busy={busy} onTool={(kind) => openTool(lease, kind)} onDetails={() => setDetails(lease)} onPaid={() => setPaying(lease)} onReportPay={reportPay(lease)}
+    {all.length > 0 && shown.length === 0 && <p className="mt-6 rounded-2xl border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground">{view === "open" ? (live.length > open.length ? "Nothing open. Every lease is paid." : "Nothing open.") : "Nothing paid yet."}</p>}
+    <ul className="mt-4 grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">{shown.map((lease) => lease.cancelledAt
+      ? <FellCard key={lease.id} lease={lease} busy={busy} onBack={() => back.mutate({ id: lease.id, back: true })} onRetry={() => retry.mutate({ id: lease.id })} />
+      : <LeaseCard key={lease.id} onFell={() => setFalling(lease)} lease={lease} broker={broker} busy={busy} onTool={(kind) => openTool(lease, kind)} onDetails={() => setDetails(lease)} onPaid={() => setPaying(lease)} onReportPay={reportPay(lease)}
       onStep={(name, value) => step.mutate({ id: lease.id, step: name, done: value })} onQb={(value) => qb.mutate({ id: lease.id, done: value })} onRetry={() => retry.mutate({ id: lease.id })} />)}</ul>
 
     {adding && <SignedSheet communities={communities} onClose={() => setAdding(false)} onSaved={refresh} />}
     {details && <DetailsSheet lease={details} onClose={() => setDetails(null)} onSaved={refresh} />}
+    {falling && <FellThroughSheet lease={falling} onClose={() => setFalling(null)} onSaved={refresh} />}
     {paying && <PaidSheet lease={paying} onClose={() => setPaying(null)} onSaved={refresh} />}
   </div>;
 }

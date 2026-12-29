@@ -266,7 +266,7 @@ describe("a conversation in live, every text waiting for Peter's tap", () => {
     const id = await w.lead();
     const [first] = await w.macRound(at(10 * MINUTE));
     expect(first.body).toBe(robotTexts.hello({ name: "Jamie Rivera" }));
-    await w.hears(REAL, "next month. 2 bed downtown, under 1500", at(12 * MINUTE));
+    await w.hears(REAL, "next month. 2 bed downtown, under 1500. good credit, no evictions", at(12 * MINUTE));
     const list = w.out(id)[1];
     expect(list.status).toBe("approved");
     await w.hears(REAL, "actually can you call me", at(12 * MINUTE + 20 * SECOND), "ref-second");
@@ -294,7 +294,7 @@ describe("a conversation in live, texts going on their own", () => {
 
     // They answer three minutes later: actively texting.
     const yesAt = at(3 * MINUTE, went);
-    expect(await w.hears(REAL, "next month. 2 bed downtown, under 1500", yesAt)).toMatchObject({ received: 1 });
+    expect(await w.hears(REAL, "next month. 2 bed downtown, under 1500. good credit, no evictions", yesAt)).toMatchObject({ received: 1 });
     const list = w.out(id)[1];
     expect(list.status).toBe("approved");
     const listWait = list.notBefore!.getTime() - yesAt.getTime();
@@ -340,7 +340,7 @@ describe("a conversation in live, texts going on their own", () => {
     const w = world({ send: "auto", list: false });
     const id = await w.lead();
     await w.macRound(w.out(id)[0].notBefore!);
-    await w.hears(REAL, "next month. 2 bed downtown, under 1500", at(HOUR));
+    await w.hears(REAL, "next month. 2 bed downtown, under 1500. good credit, no evictions", at(HOUR));
     expect(w.out(id)).toHaveLength(1);
     expect(w.notes(id).map((note) => note.why)).toContain("The list link could not be made.");
     expect(w.row(id).stage).toBe("with_peter");
@@ -349,7 +349,7 @@ describe("a conversation in live, texts going on their own", () => {
     const other = await tap.lead();
     await approveLive(tap.deps, tap.out(other)[0].id, NOON);
     await tap.macRound(tap.out(other)[0].notBefore!);
-    await tap.hears(REAL, "next month. 2 bed downtown, under 1500", at(HOUR));
+    await tap.hears(REAL, "next month. 2 bed downtown, under 1500. good credit, no evictions", at(HOUR));
     const draft = tap.out(other)[1];
     expect(draft.body).toContain(ROBOT_PRACTICE_LINK);
     expect(await approveLive(tap.deps, draft.id, at(HOUR + MINUTE))).toMatchObject({ ok: false });
@@ -360,7 +360,7 @@ describe("a conversation in live, texts going on their own", () => {
     const w = world({ send: "auto" });
     const id = await w.lead();
     await w.macRound(w.out(id)[0].notBefore!);
-    await w.hears(REAL, "next month. 2 bed downtown, under 1500", at(HOUR));
+    await w.hears(REAL, "next month. 2 bed downtown, under 1500. good credit, no evictions", at(HOUR));
     await w.macRound(w.out(id)[1].notBefore!);
     await w.macRound(at(15 * SECOND, w.out(id)[1].notBefore!));
     expect(await robotHeart(w.desk, id, OAKS, at(2 * HOUR))).toEqual({ ok: true });
@@ -383,7 +383,7 @@ describe("every rule is checked again when a text is handed to the Mac", () => {
   it("stop: nothing more goes but the confirmation, which goes at any hour; a text already approved is thrown away", async () => {
     const { w, id, hello } = await approvedHello();
     await w.macRound(hello.notBefore!);
-    await w.hears(REAL, "next month. 2 bed downtown, under 1500", at(HOUR));
+    await w.hears(REAL, "next month. 2 bed downtown, under 1500. good credit, no evictions", at(HOUR));
     const list = w.out(id)[1];
     const night = new Date("2026-12-29T05:00:00Z"); // 11 PM Central
     // The list text is in the Mac's hands when STOP arrives, so it cannot be recalled by the drop; the hand-out rule still stops it.
@@ -513,7 +513,7 @@ describe("what the Mac reports in live", () => {
     const w = world({ send: "auto" });
     const id = await w.lead();
     await w.macRound(w.out(id)[0].notBefore!);
-    await w.hears(REAL, "next month. 2 bed downtown, under 1500", at(HOUR), "ref-yes");
+    await w.hears(REAL, "next month. 2 bed downtown, under 1500. good credit, no evictions", at(HOUR), "ref-yes");
     const list = w.out(id)[1];
     await handOutLive(w.deps, list.notBefore!);
     const later = at(10 * SECOND, list.notBefore!);
@@ -577,7 +577,7 @@ describe("who live touches", () => {
     const made = await startSandbox(w.desk, "Test Renter", NOON);
     if (!made.ok) throw new Error(made.problem);
     expect(w.out(made.id)[0].status).toBe("practice");
-    await robotReceive(w.desk, made.id, "next month. 2 bed downtown, under 1500", at(MINUTE));
+    await robotReceive(w.desk, made.id, "next month. 2 bed downtown, under 1500. good credit, no evictions", at(MINUTE));
     expect(w.out(made.id).every((line) => line.status === "practice")).toBe(true);
     expect(w.state.lists).toEqual([]);
     expect(await handOutLive(w.deps, at(HOUR))).toMatchObject({ texts: [], listen: [] });
@@ -679,7 +679,7 @@ describe("end to end: the real helper script against the real door, with stand-i
       // They answer three minutes later; the helper reads it from the stand-in store and passes it on.
       const yesAt = at(3 * MINUTE, hello.notBefore!);
       clock.now = yesAt;
-      writeFileSync(rowsFile, JSON.stringify([{ row: 101, guid: "E2E-YES-0001", phone: REAL, body: "next month. 2 bed downtown, under 1500" }]));
+      writeFileSync(rowsFile, JSON.stringify([{ row: 101, guid: "E2E-YES-0001", phone: REAL, body: "next month. 2 bed downtown, under 1500. good credit, no evictions" }]));
       expect(await helper()).toContain("Passed 1 new text to the site.");
       writeFileSync(rowsFile, "[]");
       const list = w.out(id)[1];

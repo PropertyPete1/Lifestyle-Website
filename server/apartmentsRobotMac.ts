@@ -6,7 +6,9 @@ import {
   MAC_HAND_OUT_LIMIT, approvalRanOut, approveProblem, dropProblem, isPracticeRenter, mayHandOut, readMacCall, takeBackProblem,
   type MacCall,
 } from "../shared/apartmentsRobotMac";
+import { readMacCardsCall } from "../shared/apartmentsRobotCards";
 import { readMacLiveCall } from "../shared/apartmentsRobotSend";
+import { afterTextsSent, handOutCards, takeCardsReport, type CardStore } from "./apartmentsRobotCards";
 import { robotReceive, type DeskResult, type RobotStore } from "./apartmentsRobotDesk";
 import { handOutLive, takeReportLive } from "./apartmentsRobotSend";
 
@@ -164,7 +166,11 @@ export function macBearer(header: unknown): string | null {
 
 /* ── the door ──────────────────────────────────────────────────────── */
 
-export type MacDoorDeps = { keyHash: string | null; mac: MacStore; desk: RobotStore; seen: (now: Date) => Promise<void> };
+export type MacDoorDeps = {
+  keyHash: string | null; mac: MacStore; desk: RobotStore; seen: (now: Date) => Promise<void>;
+  /** Guest cards (queue item 16). Left out = the door knows nothing of cards, exactly as before. */
+  cards?: CardStore;
+};
 export type MacDoorAnswer = { status: number; json: Record<string, unknown> };
 
 /** One call from the Mac, already read off the wire. No key on file, or the wrong key: the same plain "no". */
@@ -178,8 +184,19 @@ export async function handleMacCall(deps: MacDoorDeps | null, token: string | nu
     await deps.seen(now);
     const both = { desk: deps.desk, mac: deps.mac };
     // A helper that did not say it is the live one (the practice helper) is handed nothing: no text, no number.
-    if (live.do === "next") return { status: 200, json: { ok: true, ...(live.live ? await handOutLive(both, now) : { mode: "live", practice: false, texts: [], listen: [] }) } };
-    return { status: 200, json: { ok: true, practice: false, ...(await takeReportLive(both, live, now, robotReceive)) } };
+    // Guest cards ride on the same call, only for a helper that says it handles them (started with --cards). The site still sends nothing.
+    const cardCall = deps.cards ? readMacCardsCall(body) : null;
+    if (cardCall && "error" in cardCall) return { status: 400, json: { ok: false, error: cardCall.error } };
+    const withCards = deps.cards ? { ...both, cards: deps.cards } : null;
+    if (live.do === "next") {
+      const texts = live.live ? await handOutLive(both, now) : { mode: "live", practice: false, texts: [], listen: [] };
+      return { status: 200, json: { ok: true, ...texts, ...(withCards && cardCall?.wants ? { cards: await handOutCards(withCards, now) } : {}) } };
+    }
+    const taken = await takeReportLive(both, live, now, robotReceive);
+    if (!withCards || !cardCall) return { status: 200, json: { ok: true, practice: false, ...taken } };
+    // A list text that really went is what calls for its cards.
+    await afterTextsSent(withCards, live.sent, now);
+    return { status: 200, json: { ok: true, practice: false, ...taken, cards: await takeCardsReport(withCards, cardCall, now) } };
   }
   const call = readMacCall(body);
   if ("error" in call) return { status: 400, json: { ok: false, error: call.error } };

@@ -1,4 +1,4 @@
-import { LEASE_PIPELINE_NAME, LEASE_STAGES, LEASE_STAGE_FUB_NAMES, LEASE_STAGE_LABELS, findLeasePipeline, fubStageId, leaseStage, type FubPipelineRef, type LeaseStage } from "./apartmentsLeaseFlow";
+import { LEASE_CANCELLED_LABEL, LEASE_PIPELINE_NAME, LEASE_STAGES, LEASE_STAGE_FUB_NAMES, LEASE_STAGE_LABELS, findLeasePipeline, fubStageId, leaseStage, type FubPipelineRef, type LeaseStage } from "./apartmentsLeaseFlow";
 import { centralMonth, invoiceDaysOut, invoiceOverdue, moneyBoard, type MoneyBoard, type MoneyLease } from "./apartmentsMoney";
 
 /**
@@ -39,7 +39,9 @@ export type BrokerSummary = { agents: BrokerAgentRow[]; total: Omit<BrokerAgentR
 const at = (value: Date | string | null): number | null => { if (!value) return null; const time = new Date(value).getTime(); return Number.isNaN(time) ? null : time; };
 const paidCents = (lease: MoneyLease) => lease.paidCents ?? lease.commissionCents ?? 0;
 
-function tally(leases: readonly BrokerLease[], now: Date): Omit<BrokerAgentRow, "locatorId" | "name"> {
+function tally(every: readonly BrokerLease[], now: Date): Omit<BrokerAgentRow, "locatorId" | "name"> {
+  // A lease that fell through is in no total.
+  const leases = every.filter((lease) => !lease.cancelledAt);
   const year = centralMonth(now).slice(0, 4);
   const paid = leases.filter((lease) => at(lease.paidAt) !== null);
   const thisYear = paid.filter((lease) => centralMonth(new Date(at(lease.paidAt) as number)).slice(0, 4) === year);
@@ -64,11 +66,14 @@ export function brokerSummary(leases: readonly BrokerLease[], now: Date = new Da
   return { agents, total: tally(leases, now) };
 }
 
-export const BROKER_FILTERS = ["all", "ready", "owed", "overdue", "paid", "not_in_qb"] as const;
+export const BROKER_FILTERS = ["all", "ready", "owed", "overdue", "paid", "not_in_qb", "fell_through"] as const;
 export type BrokerFilter = (typeof BROKER_FILTERS)[number];
-export const BROKER_FILTER_LABELS: Record<BrokerFilter, string> = { all: "All", ready: "Ready to invoice", owed: "Owed", overdue: "Overdue", paid: "Paid", not_in_qb: "Not in QuickBooks" };
+export const BROKER_FILTER_LABELS: Record<BrokerFilter, string> = { all: "All", ready: "Ready to invoice", owed: "Owed", overdue: "Overdue", paid: "Paid", not_in_qb: "Not in QuickBooks", fell_through: "Fell through" };
 
 export function brokerMatches(lease: BrokerLease, filter: BrokerFilter, now: Date = new Date()): boolean {
+  // A lease that fell through shows only under its own filter.
+  if (filter === "fell_through") return Boolean(lease.cancelledAt);
+  if (lease.cancelledAt) return false;
   const stage = leaseStage(lease);
   switch (filter) {
     case "all": return true;
@@ -112,7 +117,7 @@ export function brokerCsv(leases: readonly BrokerLease[], now: Date = new Date()
   const lines = leases.map((lease) => {
     const stage = leaseStage(lease);
     return [
-      lease.locatorName ?? "", lease.clientName, lease.communityName, lease.unit ?? "", LEASE_STAGE_LABELS[stage], lease.moveInDate ?? "", dollars(lease.rentCents), dollars(lease.commissionCents),
+      lease.locatorName ?? "", lease.clientName, lease.communityName, lease.unit ?? "", lease.cancelledAt ? LEASE_CANCELLED_LABEL : LEASE_STAGE_LABELS[stage], lease.moveInDate ?? "", dollars(lease.rentCents), dollars(lease.commissionCents),
       lease.invoiceNumber ?? "", centralDay(lease.invoiceSentAt), invoiceDaysOut(lease, now) ?? "", centralDay(lease.paidAt), lease.paidAt ? dollars(paidCents(lease)) : "", lease.paidAt ? (lease.enteredInQbAt ? "Yes" : "No") : "",
     ].map(csvCell).join(",");
   });

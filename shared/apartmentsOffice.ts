@@ -58,6 +58,8 @@ export type OfficeLeaseRow = {
   confirmationSentAt: Date | null;
   invoiceSentAt: Date | null;
   paidAt: Date | null;
+  /** Set when the lease fell through: no reminder, and the client counts as having no lease. */
+  cancelledAt?: Date | null;
 };
 
 export type OfficeNeed =
@@ -115,14 +117,14 @@ const personKey = (name: string, phone: string | null) => clientKey({ clientName
  */
 export function moveReminders(input: { leases: readonly OfficeLeaseRow[]; leads: readonly OfficeLeadRow[]; now?: Date }): { leases: OfficeNeed[]; leads: OfficeNeed[] } {
   const now = input.now ?? new Date();
-  const waiting = input.leases.filter((lease) => validDay(lease.moveInDate) && !lease.confirmationSentAt && !lease.invoiceSentAt && !lease.paidAt)
+  const waiting = input.leases.filter((lease) => !lease.cancelledAt && validDay(lease.moveInDate) && !lease.confirmationSentAt && !lease.invoiceSentAt && !lease.paidAt)
     .map((lease) => ({ lease, on: lease.moveInDate as string, days: daysUntil(lease.moveInDate as string, now) }));
   const passed: OfficeNeed[] = waiting.filter((entry) => entry.days < 0 && -entry.days <= OFFICE_MOVE_PASSED_DAYS).sort((a, b) => a.days - b.days || a.lease.id - b.lease.id)
     .map(({ lease, on, days }) => ({ kind: "move_passed", leaseId: lease.id, clientName: lease.clientName, communityName: lease.communityName, days: -days, on, at: new Date(dayMs(on)).toISOString() }));
   const soon: OfficeNeed[] = waiting.filter((entry) => entry.days >= 0 && entry.days <= OFFICE_MOVE_SOON_DAYS).sort((a, b) => a.days - b.days || a.lease.id - b.lease.id)
     .map(({ lease, on, days }) => ({ kind: "move_soon", leaseId: lease.id, clientName: lease.clientName, communityName: lease.communityName, days, on, at: new Date(dayMs(on)).toISOString() }));
   // A lead who already has a lease (same phone, or same name when there is no phone) is on the lease's reminder, not here.
-  const leased = new Set(input.leases.flatMap((lease) => [personKey(lease.clientName, lease.clientPhone), personKey(lease.clientName, null)]));
+  const leased = new Set(input.leases.filter((lease) => !lease.cancelledAt).flatMap((lease) => [personKey(lease.clientName, lease.clientPhone), personKey(lease.clientName, null)]));
   const seen = new Set<string>();
   const leads: OfficeNeed[] = input.leads.filter((lead) => validDay(lead.moveInDate)).map((lead) => ({ lead, on: lead.moveInDate as string, days: daysUntil(lead.moveInDate as string, now) }))
     .filter((entry) => entry.days >= 0 && entry.days <= OFFICE_LEAD_MOVE_DAYS && !leased.has(personKey(entry.lead.name, entry.lead.phoneE164)) && !leased.has(personKey(entry.lead.name, null)))

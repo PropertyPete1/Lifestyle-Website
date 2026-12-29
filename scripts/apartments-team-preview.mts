@@ -26,6 +26,21 @@ const answers: Record<string, unknown> = {
   "apartments.locator.office": { scope: "mine", ...officeSummary({ lists: [], leads: [], leases: [] }), sheetNotice: "This morning's read of your commission sheet was held. Nothing was changed. Open Owner settings to see why." },
 };
 
+/* Made-up leases as the server presents them: one open, and two that fell through (one already out of Follow Up Boss, one still waiting). */
+const madeUpLease = (id: number, over: Record<string, unknown> = {}) => ({
+  id, clientName: ["Jane Sample", "Omar Sample", "Priya Sample-Longlastname"][id - 1], clientPhone: "+12105550101", clientEmail: null, clientId: "501", communityName: ["Oak Park", "Casa Bonita", "The Residences at a Very Long Community Name"][id - 1], communityHandle: null,
+  unit: "214B", moveInDate: "2027-01-15", rentCents: 180000, commissionCents: 135000, invoiceNumber: null, paidCents: null, stage: "approved", stageLabel: "Lease signed, not moved in", nextStep: "Send the lease confirmation once they have moved in.", missing: [],
+  cancelledAt: null, cancelledByName: null, signedAt: NOW.toISOString(), confirmationSentAt: null, invoiceSentAt: null, paidAt: null, enteredInQbAt: null,
+  followUpBoss: { inStep: true, stageName: "Application Approved - Not moved in yet", problem: null }, mine: true, locatorName: "Steven Example", ...over,
+});
+const madeUpLeases = [
+  madeUpLease(1),
+  madeUpLease(2, { cancelledAt: NOW.toISOString(), cancelledByName: "Steven Example", nextStep: null, followUpBoss: { inStep: true, stageName: "Taken out of Follow Up Boss", problem: null } }),
+  madeUpLease(3, { cancelledAt: NOW.toISOString(), cancelledByName: "Steven Example", nextStep: null, followUpBoss: { inStep: false, stageName: null, problem: "Follow Up Boss answered 503" } }),
+];
+answers["apartments.locator.leases"] = madeUpLeases;
+answers["apartments.locator.books"] = { canEnterQb: false, leases: madeUpLeases.map((lease) => ({ ...lease, locatorId: 7, enteredInQbByName: null })) };
+
 const problems: string[] = [];
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
@@ -52,6 +67,37 @@ await page.screenshot({ path: `${out}/team-1440-pay.png` });
 await page.keyboard.press("Escape");
 await page.reload({ waitUntil: "networkidle" });
 for (const tab of ["Tools", "Leases", "Books", "Lists", "Leads", "Forms", "Load pay"]) { await page.getByRole("tab", { name: tab, exact: true }).click(); await page.waitForTimeout(250); }
+// "This lease fell through" (item 17): the ask, the heading of its own, where the Follow Up Boss deal stands, and the Books filter.
+for (const width of [1440, 1024, 390]) {
+  await page.setViewportSize({ width, height: 900 });
+  await page.getByRole("tab", { name: "Leases", exact: true }).click();
+  await page.waitForSelector('[data-lease="1"]');
+  if ((await page.locator('[data-money="ready"]').innerText()).includes("135")) problems.push("a fell-through lease is counted in the money board");
+  await page.click('[data-lease="1"] [data-lease-fell="true"]');
+  await page.waitForSelector('[data-lease-fell-sheet="true"]');
+  if (!/taken out of Follow Up Boss/.test(await page.locator('[data-lease-fell-sheet="true"]').innerText())) problems.push("the ask does not say the deal leaves Follow Up Boss");
+  await page.screenshot({ path: `${out}/team-${width}-lease-fell-ask.png` });
+  await page.getByRole("button", { name: "No, keep it" }).click();
+  await page.click('[data-lease-show="fell"]');
+  await page.waitForSelector('[data-lease-stage="fell_through"]');
+  if ((await page.locator('[data-lease-stage="fell_through"]').count()) !== 2) problems.push("two leases fell through; the heading should show both");
+  if ((await page.locator('[data-lease-fub="out"]').count()) !== 1 || (await page.locator('[data-lease-fub="behind"]').count()) !== 1) problems.push("one fell-through lease is out of Follow Up Boss and one is not: the cards should say which");
+  if (await page.locator('[data-lease-stage="fell_through"] [data-lease-fell="true"], [data-lease-stage="fell_through"] [data-lease-undo="true"]').count()) problems.push("a fell-through lease still offers a step");
+  let wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  if (wide > 1) problems.push(`fell-through leases at ${width}: page is ${wide}px wider than the screen`);
+  await page.screenshot({ path: `${out}/team-${width}-lease-fell.png`, fullPage: true });
+  await page.click('[data-lease-show="open"]');
+  await page.getByRole("tab", { name: "Books", exact: true }).click();
+  await page.waitForSelector('[data-books-filter="fell_through"]');
+  if (!/\(1\)/.test(await page.locator('[data-books-filter="all"]').innerText()) || !/\(2\)/.test(await page.locator('[data-books-filter="fell_through"]').innerText())) problems.push("Books: All should count 1 and Fell through 2");
+  await page.click('[data-books-filter="fell_through"]');
+  await page.waitForTimeout(150);
+  wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  if (wide > 1) problems.push(`Books fell-through at ${width}: page is ${wide}px wider than the screen`);
+  await page.screenshot({ path: `${out}/team-${width}-books-fell.png`, fullPage: true });
+  await page.click('[data-books-filter="all"]');
+}
+await page.setViewportSize({ width: 1440, height: 900 });
 await page.getByRole("tab", { name: "Tools", exact: true }).click();
 const kinds = await page.locator("[data-leasing-kind]").count();
 if (kinds !== 4) problems.push(`the team should have all four documents, got ${kinds}`);

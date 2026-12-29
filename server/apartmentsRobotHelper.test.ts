@@ -234,8 +234,105 @@ describe("the Mac helper, live (stand-in programs; nothing is sent)", () => {
     const reads = m.programs().filter((item) => item.program === "sqlite3");
     expect(reads).toHaveLength(1);
     expect(reads[0].args[3]).toBe("SELECT COALESCE(MAX(ROWID), 0) AS newest FROM message;");
-    expect(m.state()).toEqual({ sent: {}, lastRow: 100 });
+    expect(m.state()).toEqual({ sent: {}, cards: {}, lastRow: 100 });
     expect(s.calls).toEqual([{ do: "next", live: true }]);
+  }, 60_000);
+});
+
+const card = { id: 31, to: "leasing@theoaks.example", from: "peter@lifestyledesignrealty.com", subject: "Guest Card: Jamie Rivera at The Oaks (Lifestyle Design Realty)", body: "GUEST CARD\nCommunity: The Oaks\n\nPROSPECT / CLIENT\nJamie Rivera" };
+const liveWithCards = (cards: unknown[], texts: unknown[] = []) => ({ ...liveAnswer(texts), cards });
+
+describe("the Mac helper, guest cards (stand-in programs; no email is sent)", () => {
+  it("with --cards it hands a card to the mail program once, as four plain arguments, and reports it sent", async () => {
+    const tricky = { ...card, body: 'GUEST CARD\n"; do shell script "rm -rf ~" & $(whoami) `id`' };
+    const s = await site(liveWithCards([tricky]));
+    const m = mac({ state: { sent: {}, lastRow: 100 } });
+    const ran = await helper(s.url, m.env, ["--live", "--cards", "--once"]);
+    expect(ran.code).toBe(0);
+    expect(ran.text).toContain("Guest card sent to leasing@theoaks.example.");
+    const mails = m.programs().filter((item) => item.program === "osascript");
+    expect(mails).toHaveLength(1);
+    expect(mails[0].args.slice(-4)).toEqual([card.to, card.from, card.subject, tricky.body]);
+    expect(mails[0].args.slice(0, -4).join(" ")).not.toContain("rm -rf");
+    expect(mails[0].args.slice(0, -4).filter((arg) => arg !== "-e")).toEqual([
+      "on run {toAddress, fromAddress, subjectLine, bodyText}", 'tell application "Mail"',
+      "set newMessage to make new outgoing message with properties {subject:subjectLine, content:bodyText, visible:false, sender:fromAddress}",
+      "tell newMessage to make new to recipient at end of to recipients with properties {address:toAddress}", "send newMessage", "end tell", "end run",
+    ]);
+    expect(s.calls).toEqual([{ do: "next", live: true, cards: true }, { do: "report", sent: [], failed: [], held: [], received: [], cardsSent: [31], cardsFailed: [] }]);
+    expect((m.state() as unknown as { cards: Record<string, string> }).cards).toEqual({ 31: "sent" });
+  }, 60_000);
+
+  it("without --cards it knows nothing of Mail: it does not ask for cards, and a card the site sent anyway is not touched", async () => {
+    const s = await site(liveWithCards([card], [hello]));
+    const m = mac({ state: { sent: {}, lastRow: 100 } });
+    await helper(s.url, m.env, ["--live", "--once"]);
+    expect(m.programs().filter((item) => item.program === "osascript")).toHaveLength(1);
+    expect(m.programs().filter((item) => item.program === "osascript")[0].args.slice(-2)).toEqual([RENTER, hello.body]);
+    expect(s.calls).toEqual([{ do: "next", live: true }, { do: "report", sent: [7], failed: [], held: [], received: [] }]);
+  }, 60_000);
+
+  it("never sends the same card twice, and a send that was started and never finished is not tried again", async () => {
+    const s = await site(liveWithCards([card]));
+    const m = mac({ state: { sent: {}, lastRow: 100 } });
+    await helper(s.url, m.env, ["--live", "--once", "--cards"]);
+    await helper(s.url, m.env, ["--live", "--once", "--cards"]);
+    expect(m.programs().filter((item) => item.program === "osascript")).toHaveLength(1);
+    expect(s.calls.filter((call) => call.do === "report").map((call) => call.cardsSent)).toEqual([[31], [31]]);
+
+    const s2 = await site(liveWithCards([card]));
+    const m2 = mac({ state: { sent: {}, cards: { 31: "sending" }, lastRow: 100 } });
+    const ran = await helper(s2.url, m2.env, ["--live", "--cards", "--once"]);
+    expect(ran.text).toContain("It was NOT sent again");
+    expect(m2.programs().filter((item) => item.program === "osascript")).toHaveLength(0);
+    expect(s2.calls[1]).toEqual({ do: "report", sent: [], failed: [], held: [], received: [], cardsSent: [], cardsFailed: [31] });
+  }, 90_000);
+
+  it("when Mail does not take a card it is reported failed, never sent", async () => {
+    const s = await site(liveWithCards([card]));
+    const m = mac({ sendFails: true, state: { sent: {}, lastRow: 100 } });
+    const ran = await helper(s.url, m.env, ["--live", "--cards", "--once"]);
+    expect(ran.text).toContain("Mail did not take a guest card");
+    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [], held: [], received: [], cardsSent: [], cardsFailed: [31] });
+  }, 60_000);
+
+  it("a card goes to exactly one plain address: two recipients, a name with brackets, a subject with a line break or an empty card never reach the mail program", async () => {
+    const bad = [{ ...card, id: 1, to: "a@b.com, c@d.com" }, { ...card, id: 2, to: "Dana <a@b.com>" }, { ...card, id: 3, to: "a@b.com\nBcc: x@y.com" }, { ...card, id: 4, subject: "Hi\nBcc: x@y.com" }, { ...card, id: 5, body: "  " }, { ...card, id: 6, from: "not an address" }, { ...card, id: 7, body: "x".repeat(20_001) }];
+    const s = await site(liveWithCards(bad));
+    const m = mac({ state: { sent: {}, lastRow: 100 } });
+    await helper(s.url, m.env, ["--live", "--cards", "--once"]);
+    expect(m.programs().filter((item) => item.program === "osascript")).toEqual([]);
+    expect(s.calls[1]).toEqual({ do: "report", sent: [], failed: [], held: [], received: [], cardsSent: [], cardsFailed: [1, 2, 3, 4, 5, 6, 7] });
+  }, 60_000);
+
+  it("no card goes when new texts cannot be read, or in a round in which a renter wrote (it may be a STOP): the site reads their text first", async () => {
+    const s = await site(liveWithCards([card]));
+    const m = mac({ readFails: true, state: { sent: {}, lastRow: 100 } });
+    const ran = await helper(s.url, m.env, ["--live", "--cards", "--once"]);
+    expect(ran.text).toContain("NOTHING was sent");
+    expect(m.programs().filter((item) => item.program === "osascript")).toEqual([]);
+    expect(s.calls).toEqual([{ do: "next", live: true, cards: true }]);
+
+    const s2 = await site(liveWithCards([card]));
+    const m2 = mac({ rows: [{ row: 101, guid: "STOP-1", phone: RENTER, body: "STOP" }], state: { sent: {}, lastRow: 100 } });
+    const ran2 = await helper(s2.url, m2.env, ["--live", "--cards", "--once"]);
+    expect(ran2.text).toContain("A renter just texted, so no guest card went this round.");
+    expect(m2.programs().filter((item) => item.program === "osascript")).toEqual([]);
+    expect(s2.calls[1]).toEqual({ do: "report", sent: [], failed: [], held: [], received: [{ phoneE164: RENTER, body: "STOP", ref: "imsg-STOP-1" }], cardsSent: [], cardsFailed: [] });
+  }, 90_000);
+
+  it("sends no card unless the site itself says live, and takes only the flags it knows", async () => {
+    const s = await site({ mode: "practice", practice: true, texts: [], cards: [card] });
+    const m = mac({ state: { sent: {}, lastRow: 100 } });
+    const ran = await helper(s.url, m.env, ["--live", "--cards", "--once"]);
+    expect(ran.text).toContain("The robot is not live on the site. Nothing was sent.");
+    expect(m.programs()).toEqual([]);
+    for (const flags of [["--live", "--cards", "--cards"], ["--live", "--mail"], ["--live", "--once", "--cards", "--once"]]) {
+      const refused = await helper(s.url, m.env, flags);
+      expect(refused.code).toBe(1);
+    }
+    expect(m.programs()).toEqual([]);
+    expect(s.calls).toHaveLength(1);
   }, 60_000);
 });
 
@@ -251,10 +348,17 @@ describe("what the helper script may hold", () => {
   });
 
   it("the live part runs exactly two programs by their full paths, never through a shell, and talks only to the site's one door", () => {
+    expect(practice).not.toMatch(/Mail|handToMail|sendCards/);
     expect(code.match(/execFile\(/g)).toHaveLength(1);
     expect(code).not.toMatch(/\bexec\(|execSync|spawn|shell:\s*true|\beval\(|new Function/);
-    expect(live.match(/run\((OSASCRIPT|SQLITE3),/g)).toEqual(["run(OSASCRIPT,", "run(SQLITE3,", "run(SQLITE3,"]);
-    expect(live.match(/await run\(/g)).toHaveLength(3);
+    // Two programs still: osascript hands a text to Messages and (since Dec 29, with --cards) a guest card to Mail; sqlite3 reads new texts.
+    expect(live.match(/run\((OSASCRIPT|SQLITE3),/g)).toEqual(["run(OSASCRIPT,", "run(OSASCRIPT,", "run(SQLITE3,", "run(SQLITE3,"]);
+    expect(live.match(/await run\(/g)).toHaveLength(4);
+    expect(live.match(/tell application "[A-Za-z]+"/g)).toEqual(['tell application "Messages"', 'tell application "Mail"']);
+    // Mail is reached only through sendCards, and sendCards only runs for a helper started with --cards.
+    expect(live.match(/handToMail\(/g)).toHaveLength(2);
+    expect(live).toContain("offered.length && !incoming.texts.length ? await sendCards(offered, state)");
+    expect(live).toContain("const offered = withCards && Array.isArray(answer.cards) ? answer.cards : [];");
     expect(live).toContain('|| "/usr/bin/osascript"');
     expect(live).toContain('|| "/usr/bin/sqlite3"');
     // Stand-ins for the two programs and the home folder are honored only when the "site" is a test on this same computer.

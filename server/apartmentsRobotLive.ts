@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { apartmentCommunities, apartmentInquiries, apartmentPhotos, apartmentRobotMessages, apartmentRobotThreads, dealTeamAllowlist, type ApartmentRobotThread } from "../drizzle/schema";
-import { escortOnly, readWants } from "../shared/apartmentsRobot";
+import { conversationSoFar, escortOnly } from "../shared/apartmentsRobot";
 import { ROBOT_SETTING, robotListFor, robotMode, robotTakesLead, type DeskCommunity, type RobotMode } from "../shared/apartmentsRobotDesk";
 import { isRealRenter } from "../shared/apartmentsRobotSend";
 import { ROBOT_OPEN_HOURS_SETTING, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
@@ -90,8 +90,10 @@ export function robotDbStore(db: Db): RobotStore {
     pickList: async (row) => {
       const [inquiry] = row.inquiryId === null ? [] : await db.select({ communityId: apartmentInquiries.communityId, budget: apartmentInquiries.budget, beds: apartmentInquiries.beds, areas: apartmentInquiries.areas, moveInDate: apartmentInquiries.moveInDate }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
       // What they said in their own texts (newest first) comes before what the form had.
-      const theirs = (await db.select({ body: apartmentRobotMessages.body }).from(apartmentRobotMessages).where(and(eq(apartmentRobotMessages.threadId, row.id), eq(apartmentRobotMessages.direction, "in"))).orderBy(desc(apartmentRobotMessages.createdAt), desc(apartmentRobotMessages.id)).limit(20)).map((line) => line.body);
-      const said = readWants(theirs);
+      // Each of their texts is read as the answer to the question before it ("2" after the beds question, "1500" after the budget one).
+      const talk = (await db.select({ direction: apartmentRobotMessages.direction, kind: apartmentRobotMessages.kind, body: apartmentRobotMessages.body, why: apartmentRobotMessages.why, status: apartmentRobotMessages.status }).from(apartmentRobotMessages).where(eq(apartmentRobotMessages.threadId, row.id)).orderBy(desc(apartmentRobotMessages.createdAt), desc(apartmentRobotMessages.id)).limit(80)).reverse();
+      const theirs = talk.filter((line) => line.direction === "in" && line.kind === "text").map((line) => line.body).reverse();
+      const said = conversationSoFar(talk).known;
       const where = [said.area, inquiry?.areas ?? null].filter(Boolean).join(" ") || null;
       const [asked] = inquiry?.communityId ? await db.select({ market: apartmentCommunities.market }).from(apartmentCommunities).where(eq(apartmentCommunities.id, inquiry.communityId)).limit(1) : [];
       const market = asked?.market ?? marketFromAreas(inquiry?.areas ?? null) ?? marketFromWords(theirs.join(" ")) ?? "san-antonio";

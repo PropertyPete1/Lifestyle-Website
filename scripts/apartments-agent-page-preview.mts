@@ -98,6 +98,22 @@ for (const width of [1440, 1024, 390]) {
   await page.waitForSelector("#apt-name");
   if (!/Jo Rivers of Hill Country Homes/.test(await page.locator('[data-apartment-consent="true"]').innerText())) problems.push(`${width} ask: the consent line is not to the agent`);
   await look("ask", false);
+  // The keyboard stays in the open form: 40 Tabs forward and 40 back never land on the page behind it,
+  // Escape closes it, and focus goes back to the button that opened it.
+  const inForm = () => page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')));
+  if (!(await inForm())) problems.push(`${width} ask: opening the form did not move focus into it`);
+  const stops = new Set<string>();
+  for (const key of ["Tab", "Shift+Tab"]) for (let press = 0; press < 40; press++) {
+    await page.keyboard.press(key);
+    if (!(await inForm())) { problems.push(`${width} ask: ${key} left the open form`); break; }
+    stops.add(await page.evaluate(() => document.activeElement?.id || document.activeElement?.getAttribute("aria-label") || document.activeElement?.tagName || ""));
+  }
+  for (const want of ["apt-name", "apt-phone", "Close"]) if (!stops.has(want)) problems.push(`${width} ask: Tab never reached ${want}`);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#apt-name", { state: "detached" });
+  if (!(await page.evaluate(() => /Ask about this/.test(document.activeElement?.textContent ?? "")))) problems.push(`${width} ask: closing the form did not put focus back on the button that opened it`);
+  await page.locator('[data-apartment-card] button:has-text("Ask about this")').first().click();
+  await page.waitForSelector("#apt-name");
   await page.fill("#apt-name", "Ana Renter");
   await page.fill("#apt-phone", "210-555-0143");
   await page.check('[data-apartment-consent-box="true"]');

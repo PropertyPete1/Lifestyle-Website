@@ -11,6 +11,9 @@ import { approveLine, dropLine, takeBackLine } from "./apartmentsRobotMac";
 import { approveLive, dropLive, takeBackLive } from "./apartmentsRobotSend";
 import { currentSendMode } from "./apartmentsRobotSendLive";
 import { macDbStore, macKeyStatus } from "./apartmentsRobotMacLive";
+import { CARD_LABELS } from "../shared/apartmentsRobotCards";
+import { approveCard, cardView, dropCard, takeBackCard } from "./apartmentsRobotCards";
+import { cardDbStore, cardsForThreads, currentCardMode } from "./apartmentsRobotCardsLive";
 import { getDb } from "./db";
 import { dealsPublicHeaders } from "./dealsService";
 
@@ -50,13 +53,18 @@ export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
       const { db } = await open(ctx);
       const mode = await currentRobotMode();
       const { rows, lines, names } = await robotDeskRows(db);
-      const threads = rows.map((row) => deskView(row, lines.get(row.id) ?? [], names));
+      const cardMode = await currentCardMode();
+      // Guest cards the robot wrote (none exist while the cards switch is off, so the table is not read then).
+      const cards = cardMode === "off" ? new Map<number, never[]>() : await cardsForThreads(db, rows.map((row) => row.id));
+      const threads = rows.map((row) => ({ ...deskView(row, lines.get(row.id) ?? [], names), cards: (cards.get(row.id) ?? []).map((card) => ({ ...cardView(card), label: CARD_LABELS[card.status] })) }));
       return {
         mode,
         /** Whether a key for Peter's Mac is on file and when the Mac last asked. Never the key. */
         mac: await macKeyStatus(),
         /** Live only: how texts go (each waits for a tap, or on their own). Off in every other mode. */
         send: mode === "live" ? await currentSendMode() : ("off" as const),
+        /** Guest cards that go out by themselves: off (and locked) until Peter's go. */
+        cardMode,
         rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES },
         needsYou: threads.reduce((sum, thread) => sum + thread.needsYou, 0),
         threads,
@@ -99,6 +107,17 @@ export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
         return done(input.do === "approve" ? await approveLive(both, input.id, now) : input.do === "drop" ? await dropLive(both, input.id, now) : await takeBackLive(both, input.id, now));
       }
       return done(input.do === "approve" ? await approveLine(mac, input.id, now) : input.do === "drop" ? await dropLine(mac, input.id, now) : await takeBackLine(mac, input.id, now));
+    }),
+
+    /**
+     * A guest card the robot wrote for a real renter's list: send it, throw it away, or take an approval back. Nothing
+     * is emailed by the site; an approved card is picked up by the helper on Peter's Mac and sent from his Mail app.
+     */
+    card: publicProcedure.input(z.object({ id: idInput, do: z.enum(["approve", "drop", "take_back"]) })).mutation(async ({ input, ctx }) => {
+      const { db, store } = await open(ctx);
+      const deps = { desk: store, mac: macDbStore(db), cards: cardDbStore(db) };
+      const now = new Date();
+      return done(input.do === "approve" ? await approveCard(deps, input.id, now) : input.do === "drop" ? await dropCard(deps, input.id, now) : await takeBackCard(deps, input.id, now));
     }),
 
     /** Pause, take over, hand back, guest card sent, tour time, a note dealt with; and for a practice renter, skip a day or remove. */

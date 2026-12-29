@@ -1,11 +1,15 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { moneyBoard } from "../shared/apartmentsMoney";
+import { moveReminders } from "../shared/apartmentsOffice";
+import { brokerCsv, brokerMatches, brokerSummary, type BrokerLease } from "../shared/apartmentsBroker";
 import type { ApartmentLease } from "../drizzle/schema";
 import {
-  LEASE_PIPELINE_NAME, LEASE_STAGES, LEASE_STAGE_FUB_NAMES, centsLabel, findLeasePipeline, fubStageId, isBrokerEmail, leaseDealDescription, leaseDealMarker, leaseDealName, leaseMissing, leaseStage, matchLease, toCents,
+  LEASE_PIPELINE_NAME, LEASE_STAGES, LEASE_STAGE_FUB_NAMES, cancelRefusal, centsLabel, fellThroughStageId, findLeasePipeline, fubStageId, isBrokerEmail, leaseDealDescription, leaseDealMarker, leaseDealName, leaseMissing, leaseStage, matchLease, toCents,
   type FubPipelineRef, type LeaseFacts,
 } from "../shared/apartmentsLeaseFlow";
 import {
-  changeLease, leaseFromDoc, leasesToRetry, liveLeaseFubApi, openLease, readPipeline, resetLeasePipelineCache, syncLease, syncLeaseDeal, LEASE_RETRY_BATCH,
+  cancelLease, changeLease, deleteAnswer, restoreLease, leaseFromDoc, leasesToRetry, liveLeaseFubApi, openLease, readPipeline, resetLeasePipelineCache, syncLease, syncLeaseDeal, LEASE_RETRY_BATCH,
   type DealBody, type LeaseChange, type LeaseDeps, type LeaseDocEvent, type LeaseFubApi, type LeaseInsert, type LeaseStore,
 } from "./apartmentsLeases";
 
@@ -19,7 +23,7 @@ const stageId = (stage: (typeof LEASE_STAGES)[number]) => 60 + LEASE_STAGES.inde
 function lease(over: Partial<ApartmentLease> = {}): ApartmentLease {
   return {
     id: 7, locatorTeamId: 3, communityId: 11, communityName: "Oak Park", clientName: "Jane Doe", clientEmail: "jane@example.com", clientPhone: "+12105551234", fubPersonId: "501", unit: "214B",
-    moveInDate: null, rentCents: null, commissionCents: null, signedAt: NOW, confirmationSentAt: null, invoiceSentAt: null, invoiceNumber: null, paidAt: null, paidCents: null, enteredInQbAt: null, enteredInQbByName: null,
+    moveInDate: null, rentCents: null, commissionCents: null, signedAt: NOW, confirmationSentAt: null, invoiceSentAt: null, invoiceNumber: null, paidAt: null, paidCents: null, enteredInQbAt: null, enteredInQbByName: null, cancelledAt: null, cancelledByName: null,
     fubDealId: null, fubStage: null, fubStatus: "pending", fubError: null, fubAttempts: 0, fubSyncedAt: null, createdAt: NOW, updatedAt: NOW, ...over,
   };
 }
@@ -34,6 +38,7 @@ function fakeApi(over: Partial<LeaseFubApi> = {}, pipelines: FubPipelineRef[] = 
     dealsForPerson: async (pipelineId, personId) => { calls.push({ op: "deals", args: [pipelineId, personId] }); return []; },
     createDeal: async (body) => { calls.push({ op: "create", args: [body] }); nextDeal += 1; return String(nextDeal); },
     updateDeal: async (dealId, body) => { calls.push({ op: "update", args: [dealId, body] }); },
+    deleteDeal: async (dealId) => { calls.push({ op: "delete", args: [dealId] }); return "deleted"; },
     ...over,
   };
   const wrapped = Object.fromEntries(Object.entries(api).map(([key, fn]) => [key, fn])) as unknown as LeaseFubApi;
@@ -387,5 +392,164 @@ describe("the calls the site makes to Follow Up Boss", () => {
     vi.stubEnv("FUB_API_KEY", "test-key-not-real");
     vi.stubGlobal("fetch", vi.fn(async () => answer({ errorMessage: "nope" }, 401)));
     await expect(liveLeaseFubApi.createDeal({ name: "n", description: "d" })).rejects.toThrow("Follow Up Boss answered 401");
+  });
+});
+
+/* ── "This lease fell through" (queue item 17, Dec 28, 2026) ───────── */
+
+describe("a lease that fell through", () => {
+  const withLost: FubPipelineRef = { ...PIPELINE, stages: [...PIPELINE.stages, { id: 99, name: "Lost - Did Not Lease" }] };
+  const synced = (over: Partial<ApartmentLease> = {}) => lease({ fubDealId: "901", fubStage: "approved", fubStatus: "synced", fubAttempts: 1, fubSyncedAt: NOW, ...over });
+
+  it("deletes the deal this site made, keeps the lease, and touches nothing else in Follow Up Boss", async () => {
+    const { api, calls, ops } = fakeApi();
+    const d = deps(api, [synced()]);
+    const result = await cancelLease(d, 7, "Trey Guess");
+    expect(result.refused).toBeNull();
+    expect(result.lease).toMatchObject({ cancelledAt: NOW, cancelledByName: "Trey Guess", fubStatus: "synced", fubStage: "cancelled_deleted", fubDealId: null, fubPersonId: "501", fubError: null });
+    // One call: the delete, for the id on the lease row. No person is changed, nothing is made, no pipeline is even read.
+    expect(ops()).toEqual(["delete"]);
+    expect(calls[0].args).toEqual(["901"]);
+    expect(d.rows.has(7)).toBe(true);
+  });
+
+  it("when Follow Up Boss refuses the delete, moves the deal to the pipeline's own lost stage, found by name", async () => {
+    const { api, calls, ops } = fakeApi({ deleteDeal: async () => "refused" }, [...OTHERS, withLost]);
+    const d = deps(api, [synced()]);
+    const { lease: after } = await cancelLease(d, 7, "Trey Guess");
+    expect(after).toMatchObject({ fubStatus: "synced", fubStage: "cancelled_moved", fubDealId: "901" });
+    expect(ops()).toEqual(["pipelines", "update"]);
+    expect(calls[1].args[0]).toBe("901");
+    expect(calls[1].args[1]).toMatchObject({ stageId: 99 });
+  });
+
+  it("refused and no lost stage: nothing is created, the lease says why, and it is tried again", async () => {
+    const { api, ops } = fakeApi({ deleteDeal: async () => "refused" });
+    const d = deps(api, [synced()]);
+    const { lease: after } = await cancelLease(d, 7, "Trey Guess");
+    expect(after).toMatchObject({ fubStatus: "failed", fubDealId: "901", fubStage: "approved" });
+    expect(after?.cancelledAt).toEqual(NOW);
+    expect(after?.fubError).toMatch(/would not delete.*Nothing was created/);
+    expect(ops()).not.toContain("create");
+    expect(ops()).not.toContain("update");
+    expect(leasesToRetry([{ ...after!, updatedAt: new Date(NOW.getTime() - 120_000) }], NOW)).toEqual([7]);
+  });
+
+  it("Follow Up Boss down: the lease is still marked here and the delete is tried again later, then is not asked twice", async () => {
+    let up = false;
+    const { api, ops } = fakeApi({ deleteDeal: async () => { if (!up) throw new Error("Follow Up Boss answered 503"); return "deleted"; } });
+    const d = deps(api, [synced()]);
+    expect((await cancelLease(d, 7, null)).lease).toMatchObject({ cancelledAt: NOW, fubStatus: "failed", fubDealId: "901", fubError: "Follow Up Boss answered 503" });
+    up = true;
+    expect(await syncLease(d, 7)).toMatchObject({ fubStatus: "synced", fubStage: "cancelled_deleted", fubDealId: null });
+    const before = ops().length;
+    await syncLease(d, 7);
+    expect(ops()).toHaveLength(before);
+  });
+
+  it("a lease that never reached Follow Up Boss has nothing to take out; one whose deal was made by a lost answer is found by its marker", async () => {
+    const none = fakeApi();
+    expect((await cancelLease(deps(none.api, [lease({ fubPersonId: null })]), 7, null)).lease).toMatchObject({ fubStatus: "synced", fubStage: "cancelled_none" });
+    expect(none.ops()).toEqual([]);
+    const lost = fakeApi({ dealsForPerson: async () => [{ id: 88, description: "someone else's deal" }, { id: 912, description: leaseDealMarker(7) }] });
+    const d = deps(lost.api, [lease({ fubStatus: "failed", fubAttempts: 2 })]);
+    expect((await cancelLease(d, 7, null)).lease).toMatchObject({ fubStage: "cancelled_deleted", fubDealId: null });
+    // Only the deal carrying this lease's own marker is deleted, never the client's other deal.
+    expect(lost.calls.filter((call) => call.op === "delete").map((call) => call.args[0])).toEqual(["912"]);
+  });
+
+  it("is refused on a paid lease and on one already marked; nothing is called", async () => {
+    const { api, ops } = fakeApi();
+    const paid = await cancelLease(deps(api, [synced({ paidAt: NOW })]), 7, null);
+    expect(paid.refused).toMatch(/paid/);
+    expect(paid.lease?.cancelledAt).toBeNull();
+    expect((await cancelLease(deps(api, [synced({ cancelledAt: NOW })]), 7, null)).refused).toMatch(/already/);
+    expect((await cancelLease(deps(api), 7, null)).refused).toMatch(/not found/);
+    expect(ops()).toEqual([]);
+    expect(cancelRefusal(facts())).toBeNull();
+  });
+
+  it("put back: a deleted deal is made again (never an old one adopted), a moved deal goes back to its stage", async () => {
+    const a = fakeApi({ dealsForPerson: async () => [{ id: 901, description: leaseDealMarker(7) }] });
+    const d = deps(a.api, [synced({ confirmationSentAt: NOW })]);
+    await cancelLease(d, 7, null);
+    const back = await restoreLease(d, 7);
+    expect(back).toMatchObject({ cancelledAt: null, cancelledByName: null, fubStatus: "synced", fubStage: "moved_in", fubDealId: "901" });
+    expect(a.ops()).toEqual(["delete", "pipelines", "create"]);
+    expect(a.calls[2].args[0]).toMatchObject({ stageId: stageId("moved_in"), peopleIds: [501] });
+
+    const b = fakeApi({ deleteDeal: async () => "refused" }, [...OTHERS, withLost]);
+    const e = deps(b.api, [synced()]);
+    await cancelLease(e, 7, null);
+    expect(await restoreLease(e, 7)).toMatchObject({ cancelledAt: null, fubStage: "approved", fubDealId: "901" });
+    expect(b.calls[b.calls.length - 1]).toMatchObject({ op: "update", args: ["901", { stageId: stageId("approved") }] });
+    // Putting back a lease that is not cancelled does nothing.
+    const before = b.ops().length;
+    await restoreLease(e, 7);
+    expect(b.ops()).toHaveLength(before);
+  });
+
+  it("picks a lost stage only when the name says so plainly, never one of our six, never a guess between two", () => {
+    const pipe = (...names: string[]): FubPipelineRef => ({ ...PIPELINE, stages: [...PIPELINE.stages, ...names.map((name, index) => ({ id: 200 + index, name }))] });
+    expect(fellThroughStageId(PIPELINE)).toBeNull();
+    for (const name of ["Lost", "Fell Through", "Cancelled", "Canceled - no lease", "Dead Deal", "Application Denied", "Did Not Lease"]) expect([name, fellThroughStageId(pipe(name))]).toEqual([name, 200]);
+    for (const name of ["Closed", "On hold", "Archive", "Lostwood Apartments"]) expect([name, fellThroughStageId(pipe(name))]).toEqual([name, null]);
+    expect(fellThroughStageId(pipe("Lost", "Cancelled"))).toBeNull();
+  });
+
+  it("reads Follow Up Boss's answer to a delete: gone is done, a plain no is a refusal, anything else is tried again", () => {
+    for (const status of [200, 204, 404, 410]) expect([status, deleteAnswer(status)]).toEqual([status, "deleted"]);
+    for (const status of [400, 403, 405, 409, 422]) expect([status, deleteAnswer(status)]).toEqual([status, "refused"]);
+    for (const status of [401, 429, 500, 503]) expect([status, deleteAnswer(status)]).toEqual([status, "retry"]);
+  });
+
+  it("the real call is DELETE /deals/<id> for a plain number only", async () => {
+    vi.stubEnv("FUB_API_KEY", "test-key-not-real");
+    const seen: string[] = [];
+    let status = 200;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => { seen.push(`${init?.method} ${url}`); return new Response("{}", { status }); }));
+    expect(await liveLeaseFubApi.deleteDeal("901")).toBe("deleted");
+    status = 403; expect(await liveLeaseFubApi.deleteDeal("901")).toBe("refused");
+    status = 500; await expect(liveLeaseFubApi.deleteDeal("901")).rejects.toThrow("Follow Up Boss answered 500");
+    await expect(liveLeaseFubApi.deleteDeal("901/../people/5")).rejects.toThrow("not a Follow Up Boss deal");
+    expect(seen).toEqual(Array(3).fill("DELETE https://api.followupboss.com/v1/deals/901"));
+    vi.unstubAllGlobals(); vi.unstubAllEnvs();
+  });
+
+  it("is out of the money board, the move reminders, the Books totals, and a later document never reopens it", () => {
+    const row = { ...facts({ confirmationSentAt: NOW, invoiceSentAt: NOW, moveInDate: "2026-12-30", rentCents: 180000, commissionCents: 135000 }), paidCents: null };
+    expect(moneyBoard([row], NOW).owedCents).toBe(135000);
+    expect(moneyBoard([{ ...row, cancelledAt: NOW }], NOW)).toMatchObject({ ready: 0, owed: 0, overdue: 0, paidThisMonth: 0, owedCents: 0 });
+
+    const waiting = { id: 1, clientName: "Jane Doe", clientPhone: "+12105551234", communityName: "Oak Park", moveInDate: "2026-12-30", confirmationSentAt: null, invoiceSentAt: null, paidAt: null };
+    const lead = { id: 5, name: "Jane Doe", phoneE164: "+12105551234", createdAt: NOW, moveInDate: "2026-12-30" };
+    expect(moveReminders({ leases: [waiting], leads: [lead], now: NOW })).toMatchObject({ leases: [{ kind: "move_soon" }], leads: [] });
+    // Fell through: no lease reminder, and the person is a lead looking for a place again.
+    expect(moveReminders({ leases: [{ ...waiting, cancelledAt: NOW }], leads: [lead], now: NOW })).toMatchObject({ leases: [], leads: [{ kind: "lead_move" }] });
+
+    const book = (over: Partial<BrokerLease>): BrokerLease => ({ ...row, id: 1, locatorId: 3, locatorName: "Trey Guess", clientName: "Jane Doe", communityName: "Oak Park", unit: null, invoiceNumber: "LDR-TG-0001", signedAt: NOW, ...over });
+    const fell = book({ id: 2, cancelledAt: NOW });
+    expect(brokerSummary([book({}), fell], NOW).total).toMatchObject({ leases: 1, open: 1, board: { owed: 1, owedCents: 135000 } });
+    expect((["all", "owed", "overdue", "ready", "paid", "not_in_qb"] as const).map((filter) => brokerMatches(fell, filter, NOW))).toEqual(Array(6).fill(false));
+    expect(brokerMatches(fell, "fell_through", NOW)).toBe(true);
+    expect(brokerMatches(book({}), "fell_through", NOW)).toBe(false);
+    expect(brokerCsv([fell], NOW)).toContain(",Fell through,");
+
+    const rows = [{ id: 1, fubPersonId: "501", clientName: "Jane Doe", communityId: 11, communityName: "Oak Park", paidAt: null, cancelledAt: NOW }];
+    expect(matchLease(rows, { fubPersonId: "501", clientName: "Jane Doe", communityId: 11, communityName: "Oak Park" })).toBeNull();
+  });
+
+  it("the team's routes lock a cancelled lease, and the outside agent's side never calls Follow Up Boss", () => {
+    const router = readFileSync(new URL("./apartmentsRouter.ts", import.meta.url), "utf8");
+    expect(router.match(/mustNotBeCancelled\(row\);/g)).toHaveLength(3);
+    expect(router).toMatch(/leaseFellThrough: publicProcedure[\s\S]{0,400}leaseForChange\(db, ctx\.req, input\.id\)/);
+    const office = readFileSync(new URL("./apartmentsSubscriberOffice.ts", import.meta.url), "utf8");
+    const own = office.slice(office.indexOf("export async function fellThroughOfficeLease"));
+    expect(own).toContain("ownLease(deps, sub, input.id)");
+    expect(office).not.toMatch(/followupboss\.com|deleteDeal|apartmentsLeases"/);
+    // Nothing in the lease code deletes a person, and only one place deletes a deal.
+    const leases = readFileSync(new URL("./apartmentsLeases.ts", import.meta.url), "utf8");
+    expect(leases.match(/method: "DELETE"/g)).toHaveLength(1);
+    expect(leases).not.toMatch(/\/people\/\$\{|DELETE.*people/);
   });
 });

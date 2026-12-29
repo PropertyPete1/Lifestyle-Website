@@ -361,7 +361,10 @@ describe("filters", () => {
     expect(moveInSpecial("Up to 8 Weeks Free Base Rent!")).toBe("Up to 8 Weeks Free Base Rent!");
     expect(moveInSpecial("UP TO 4 WEEKS FREE BASE RENT + $500 GIFT CARD!")).toBe("UP TO 4 WEEKS FREE BASE RENT + $500 GIFT CARD!");
     expect(moveInSpecial("$500 gift card when you lease this week")).toBe("$500 gift card when you lease this week");
-    expect(moveInSpecial("6 weeks free. Residents: refer a friend for $300.")).toBe("6 weeks free. Residents: refer a friend for $300.");
+    expect(moveInSpecial("6 weeks free. Residents: refer a friend for $300.")).toBe("6 weeks free.");
+    expect(moveInSpecial("🥰Refer a friend receive $500 off your rent!🤑")).toBeNull();
+    expect(moveInSpecial("From discounted rent to waived fees, our offers make moving in even more rewarding.")).toBeNull();
+    for (const real of ["MOVE IN SPECIAL", "Look & Lease Special", "**DECEMBER MOVE-IN SPECIAL**", "Receive 1 Month FREE + Tour & Apply within 24 hrs to receive an additional ½ Month FREE!", "FREE RENT UNTIL 2027 & $600 MOVING CREDIT ON US!", "One Month Free!", "Enjoy Waived Application and Admin Fees with 4 Weeks Free"]) expect(moveInSpecial(real)).toBe(real);
     expect(moveInSpecial("  ")).toBeNull();
     expect(moveInSpecial(null)).toBeNull();
     expect(toPublicApartment(fullRow({ specials: "Refer a friend, get $500" }), "named").specials).toBeNull();

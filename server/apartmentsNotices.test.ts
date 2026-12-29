@@ -69,8 +69,9 @@ describe("where it is wired", () => {
   });
   it("the renter's page swaps our header and footer for theirs when notices come", () => {
     const page = read("../client/src/pages/Apartments.tsx");
-    expect(page).toContain("{notices ? <BrokerHeader notices={notices} /> : !params.embed && <ApartmentsHeader />}");
-    expect(page).toContain("{notices ? <BrokerFooter notices={notices} /> : <ApartmentsFooter />}");
+    // `ours` is false on an outside agent's own search page, so ours never shows there even while it loads (item 14).
+    expect(page).toContain("{notices ? <BrokerHeader notices={notices} /> : ours && !params.embed && <ApartmentsHeader />}");
+    expect(page).toContain("{notices ? <BrokerFooter notices={notices} /> : ours && <ApartmentsFooter />}");
     const broker = page.slice(page.indexOf("function BrokerHeader"), page.indexOf("function Photo"));
     expect(broker).not.toMatch(/SITE\.|Lifestyle Design Realty<|href="\/"|\/apartments\/team/);
     const form = read("../client/src/pages/ApartmentsForm.tsx");

@@ -12,6 +12,7 @@ import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, centralDate, matchesFilters
 import { APARTMENTS_COPY, bedName, bedsLabel, checkedLabel, distanceMiles, openingLabel, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
 import { SITE } from "@shared/site";
 import { TREC_CONSUMER_NOTICE_URL, renterNoticeLine, type RenterNotices } from "@shared/apartmentsSubscription";
+import { AGENT_PAGE_CLOSED } from "@shared/apartmentsAgentPage";
 
 /**
  * Apartments (Dec 21, 2026). The renter's page: every live community, on the
@@ -27,7 +28,10 @@ function readParams() {
   const slug = params.get("a")?.trim().toLowerCase() ?? "";
   const token = (name: string) => { const value = params.get(name)?.trim() ?? ""; return /^[a-f0-9]{48}$/.test(value) ? value : undefined; };
   // embed=1 is a locator's search inside their own website: our header is hidden, the brokerage notices stay.
-  return { a: /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) && slug.length <= 80 ? slug : undefined, list: token("list"), embed: params.get("embed") === "1", src: params.get("src")?.slice(0, 120) ?? undefined };
+  // p is an outside agent's own search page (/apartments/with/<name>). It is passed on as typed: the server says whether that
+  // page is open, and a name nobody has shows "This page is closed", never our own page.
+  const page = params.has("p") ? (params.get("p") ?? "").trim().toLowerCase().slice(0, 60) || "closed" : undefined;
+  return { p: page, a: page === undefined && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) && slug.length <= 80 ? slug : undefined, list: page === undefined ? token("list") : undefined, embed: params.get("embed") === "1", src: params.get("src")?.slice(0, 120) ?? undefined };
 }
 
 function ApartmentsHeader() {
@@ -129,7 +133,7 @@ function Card({ apartment, miles, onOpen, onAsk, loved, onLove }: { apartment: P
         {apartment.moveInPerk && <Perk />}
         {apartment.openPlans !== null && <p className={`mt-2 text-sm ${apartment.openPlans > 0 ? "font-medium text-foreground" : "text-muted-foreground"}`} data-apartment-open-plans={apartment.openPlans}>{APARTMENTS_COPY.plansOpen(apartment.openPlans)}</p>}
         {chips.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{chips.map((chip) => <span key={chip} className="rounded-full border border-gold/60 px-2.5 py-0.5 text-[11px] font-medium text-gold">{chip}</span>)}</div>}
-        <div className="mt-auto flex gap-2 pt-4">
+        <div className="mt-auto flex flex-wrap gap-2 pt-4">
           <Button type="button" variant="outline" className="min-h-11 flex-1" onClick={onOpen}>{APARTMENTS_COPY.details}</Button>
           <Button type="button" className="min-h-11 flex-1 bg-gold text-primary-foreground hover:bg-gold/90" onClick={onAsk}>{APARTMENTS_COPY.ask}</Button>
         </div>
@@ -138,8 +142,8 @@ function Card({ apartment, miles, onOpen, onAsk, loved, onLove }: { apartment: P
   </article>;
 }
 
-function DetailSheet({ handle, list, fallback, onClose, onAsk }: { handle: string; list?: string; fallback: PublicApartment; onClose: () => void; onAsk: () => void }) {
-  const query = trpc.apartments.community.useQuery({ handle, list }, { staleTime: 60_000 });
+function DetailSheet({ handle, list, page, fallback, onClose, onAsk }: { handle: string; list?: string; page?: string; fallback: PublicApartment; onClose: () => void; onAsk: () => void }) {
+  const query = trpc.apartments.community.useQuery({ handle, list, p: page }, { staleTime: 60_000 });
   const apartment = (query.data as PublicApartment | undefined) ?? fallback;
   const chips = secondChanceChips(apartment.secondChance);
   const today = centralDate();
@@ -222,7 +226,7 @@ function InquireSheet({ apartment, consentText, params, needs, onClose }: { apar
       submit.mutate({
         handle: apartment?.handle, name: form.name.trim(), phone: form.phone.trim(), email: form.email.trim() || undefined, moveInDate: form.moveInDate || undefined,
         budget: budget >= 200 && budget <= 20000 ? budget : undefined, beds: form.beds || undefined, areas: form.areas.trim() || undefined, message: form.message.trim() || undefined,
-        needs: NEED_KEYS.filter((key) => wants[key]), consent: true, website: form.website || undefined, a: params.a, list: params.list, src: params.src,
+        needs: NEED_KEYS.filter((key) => wants[key]), consent: true, website: form.website || undefined, a: params.a, list: params.list, p: params.p, src: params.src,
       });
     }}>
       <div><Label htmlFor="apt-name">{APARTMENTS_COPY.name}</Label><Input id="apt-name" required minLength={2} maxLength={190} autoComplete="name" value={form.name} onChange={set("name")} className="mt-1 min-h-12 text-base" /></div>
@@ -295,7 +299,7 @@ const PAGE = 24;
 
 export default function Apartments() {
   const [params] = useState(readParams);
-  const query = trpc.apartments.catalog.useQuery({ a: params.a, list: params.list }, { staleTime: 60_000, refetchOnWindowFocus: false });
+  const query = trpc.apartments.catalog.useQuery({ a: params.a, list: params.list, p: params.p }, { staleTime: 60_000, refetchOnWindowFocus: false });
   const [filters, setFilters] = useState<ApartmentFilters>({});
   const [view, setView] = useState<"list" | "map">("list");
   const [shown, setShown] = useState(PAGE);
@@ -341,8 +345,20 @@ export default function Apartments() {
   const openApartment = byHandle(open);
   const consentText = query.data?.consentText ?? "";
 
-  return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-page="true">
-    {notices ? <BrokerHeader notices={notices} /> : !params.embed && <ApartmentsHeader />}
+  // An outside agent's page that is not open (they stopped the subscription, or the name is nobody's): one plain line. Nothing is
+  // listed and no brokerage is named, ours included, so the renter is not passed to someone they did not choose.
+  if (params.p && query.data?.closed) return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background px-5" data-apartments-page="true" data-agent-page="closed">
+    <div className="mx-auto max-w-md pt-[22vh] text-center">
+      <Building2 className="mx-auto h-10 w-10 text-gold" />
+      <h1 className="mt-3 font-serif text-3xl font-semibold text-foreground">{AGENT_PAGE_CLOSED.title}</h1>
+      <p className="mt-2 text-base text-muted-foreground">{AGENT_PAGE_CLOSED.sub}</p>
+    </div>
+  </main>;
+  // On an outside agent's page our own header and footer never show, not even while it loads.
+  const ours = !params.p;
+
+  return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-page="true" data-agent-page={params.p ? "open" : undefined}>
+    {notices ? <BrokerHeader notices={notices} /> : ours && !params.embed && <ApartmentsHeader />}
     <section className={`mx-auto max-w-[1600px] px-4 pb-16 sm:px-6 ${params.embed ? "pt-4" : "pt-8"}`} data-apartments-embed={params.embed ? "true" : undefined}>
       {locator && <p className="eyebrow text-gold" data-apartments-locator="true">{list ? APARTMENTS_COPY.listFrom(locator.firstName, list.clientName) : APARTMENTS_COPY.sharedBy(locator.name)}{locator.brokerage ? ` · ${locator.brokerage}` : ""}</p>}
       <h1 className="mt-1 max-w-3xl font-serif text-3xl font-semibold leading-tight text-foreground sm:text-5xl">{list ? APARTMENTS_COPY.listTitle : APARTMENTS_COPY.title}</h1>
@@ -380,7 +396,8 @@ export default function Apartments() {
         </div>
 
         <div className="mt-3 flex flex-wrap gap-2" data-apartments-toggles="true">
-          <button type="button" aria-pressed={Boolean(filters.perk)} onClick={() => setFilters((current) => ({ ...current, perk: !current.perk }))} className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-medium ${filters.perk ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}><Truck className="h-4 w-4" />{APARTMENTS_COPY.perkOnly}</button>
+          {/* The free movers offer is this brokerage's own: no such filter on an outside agent's page. */}
+          {ours && !notices && <button type="button" aria-pressed={Boolean(filters.perk)} onClick={() => setFilters((current) => ({ ...current, perk: !current.perk }))} className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-medium ${filters.perk ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}><Truck className="h-4 w-4" />{APARTMENTS_COPY.perkOnly}</button>}
           <button type="button" aria-pressed={Boolean(filters.special)} onClick={() => setFilters((current) => ({ ...current, special: !current.special }))} className={`min-h-11 rounded-full border px-4 text-sm font-medium ${filters.special ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}>{APARTMENTS_COPY.specialOnly}</button>
         </div>
       </>}
@@ -419,9 +436,9 @@ export default function Apartments() {
         <Button type="button" className="mt-4 min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={() => setAsking({ handle: null })}>{APARTMENTS_COPY.generalCta}</Button>
       </div>}
     </section>
-    {notices ? <BrokerFooter notices={notices} /> : <ApartmentsFooter />}
+    {notices ? <BrokerFooter notices={notices} /> : ours && <ApartmentsFooter />}
 
-    {openApartment && !asking && <DetailSheet handle={openApartment.handle} list={params.list} fallback={openApartment} onClose={() => setOpen(null)} onAsk={() => setAsking({ handle: openApartment.handle })} />}
+    {openApartment && !asking && <DetailSheet handle={openApartment.handle} list={params.list} page={params.p} fallback={openApartment} onClose={() => setOpen(null)} onAsk={() => setAsking({ handle: openApartment.handle })} />}
     {asking && <InquireSheet key={asking.handle ?? "general"} apartment={byHandle(asking.handle)} consentText={consentText} params={params} needs={needs} onClose={() => setAsking(null)} />}
   </main>;
 }

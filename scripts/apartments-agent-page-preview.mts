@@ -100,6 +100,7 @@ for (const width of [1440, 1024, 390]) {
   await look("ask", false);
   await page.fill("#apt-name", "Ana Renter");
   await page.fill("#apt-phone", "210-555-0143");
+  await page.check('[data-apartment-consent-box="true"]');
   await page.locator('form button[type="submit"]').click();
   await page.waitForSelector('[data-apartment-sent="true"]');
   if (!/Jo will text or call/.test(await page.locator('[data-apartment-sent="true"]').innerText())) problems.push(`${width} ask: the thank-you does not name the agent`);

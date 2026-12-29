@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { toast } from "sonner";
 import { Building2, Heart, LocateFixed, MapPin, Menu, SlidersHorizontal, Truck, X } from "lucide-react";
@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { MapView } from "@/components/Map";
 import { Sheet } from "@/components/apartments/Sheet";
 import { trpc } from "@/lib/trpc";
-import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, centralDate, matchesFilters, planOpening, type ApartmentFilters, type ApartmentMarket, type PublicApartment } from "@shared/apartments";
+import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, centralDate, confirmedFor, matchesFilters, planOpening, type ApartmentFilters, type ApartmentMarket, type PublicApartment } from "@shared/apartments";
 import { APARTMENTS_COPY, bedName, bedsLabel, checkedLabel, distanceMiles, openingLabel, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
 import { SITE } from "@shared/site";
 import { TREC_CONSUMER_NOTICE_URL, renterNoticeLine, type RenterNotices } from "@shared/apartmentsSubscription";
@@ -205,8 +205,9 @@ function DetailSheet({ handle, list, page, fallback, onClose, onAsk }: { handle:
   </Sheet>;
 }
 
-function InquireSheet({ apartment, consentText, params, needs, onClose }: { apartment: PublicApartment | null; consentText: string; params: ReturnType<typeof readParams>; needs: Needs; onClose: () => void }) {
-  const [form, setForm] = useState({ name: "", phone: "", email: "", moveInDate: "", budget: "", beds: "", areas: "", message: "", website: "" });
+function InquireSheet({ apartment, consentText, params, needs, picked, policies, onClose }: { apartment: PublicApartment | null; consentText: string; params: ReturnType<typeof readParams>; needs: Needs; /** What they already picked in the search, so they are not asked twice. */ picked: { budget: number | null; beds: number | null; area: string | null }; /** Our own page links the privacy policy and terms; an outside agent's page shows nothing of ours. */ policies: boolean; onClose: () => void }) {
+  const [form, setForm] = useState({ name: "", phone: "", email: "", moveInDate: "", budget: picked.budget ? `$${picked.budget.toLocaleString("en-US")}` : "", beds: picked.beds === null ? "" : picked.beds === 0 ? "Studio" : picked.beds >= 4 ? "4+" : String(picked.beds), areas: picked.area ?? "", message: "", website: "" });
+  const [agreed, setAgreed] = useState(false);
   const [wants, setWants] = useState<Needs>(needs);
   const [sent, setSent] = useState<{ locatorFirstName: string | null } | null>(null);
   const submit = trpc.apartments.inquire.useMutation({
@@ -241,12 +242,17 @@ function InquireSheet({ apartment, consentText, params, needs, onClose }: { apar
       </>}
       <fieldset className="rounded-xl border border-gold/50 p-3">
         <legend className="px-1 text-sm font-semibold text-foreground">{APARTMENTS_COPY.needsTitle}</legend>
-        <div className="grid grid-cols-2 gap-x-2">{NEED_KEYS.map((key) => <label key={key} className="flex min-h-11 items-center gap-2 text-sm text-foreground"><input type="checkbox" checked={wants[key]} onChange={(event) => setWants((current) => ({ ...current, [key]: event.target.checked }))} className="h-5 w-5 accent-[var(--gold)]" />{APARTMENTS_COPY.needs[key]}</label>)}</div>
+        <p className="mb-1 text-xs text-muted-foreground">{APARTMENTS_COPY.needsOptional}</p>
+        <div className="grid grid-cols-2 gap-x-2">{NEED_KEYS.map((key) => <label key={key} className="flex min-h-[44px] items-center gap-2 py-3 text-sm leading-5 text-foreground"><input type="checkbox" checked={wants[key]} onChange={(event) => setWants((current) => ({ ...current, [key]: event.target.checked }))} className="h-5 w-5 accent-[var(--gold)]" />{APARTMENTS_COPY.needs[key]}</label>)}</div>
       </fieldset>
       <div><Label htmlFor="apt-message">{APARTMENTS_COPY.message}</Label><textarea id="apt-message" maxLength={2000} rows={3} value={form.message} onChange={set("message")} className="mt-1 w-full rounded-md border border-input bg-card px-3 py-2 text-base" /></div>
       {/* Left empty by people. */}
       <input type="text" name="website" tabIndex={-1} autoComplete="off" value={form.website} onChange={set("website")} className="absolute left-[-9999px] h-0 w-0 opacity-0" aria-hidden="true" />
-      <p className="text-[11px] leading-relaxed text-muted-foreground" data-apartment-consent="true">{consentText}</p>
+      {/* Their own tick, never ticked for them: the agreement to be called and texted. */}
+      <label className="flex min-h-11 items-start gap-3 text-[13px] leading-relaxed text-muted-foreground" data-apartment-consent="true">
+        <input type="checkbox" required checked={agreed} onChange={(event) => setAgreed(event.target.checked)} className="mt-0.5 h-6 w-6 shrink-0 accent-[var(--gold)]" data-apartment-consent-box="true" />
+        <span>{consentText}{policies && <> <a href="/privacy" target="_blank" rel="noreferrer" className="underline underline-offset-2">{APARTMENTS_COPY.policies.privacy}</a> · <a href="/terms" target="_blank" rel="noreferrer" className="underline underline-offset-2">{APARTMENTS_COPY.policies.terms}</a></>}</span>
+      </label>
       <Button type="submit" disabled={submit.isPending} className="min-h-12 w-full bg-gold text-base font-semibold text-primary-foreground hover:bg-gold/90">{submit.isPending ? APARTMENTS_COPY.sending : APARTMENTS_COPY.send}</Button>
     </form>
   </Sheet>;
@@ -357,16 +363,25 @@ export default function Apartments() {
 
   const all = (query.data?.apartments ?? []) as PublicApartment[];
   const needs = Object.fromEntries(NEED_KEYS.map((key) => [key, Boolean(filters[key])])) as Needs;
+  // A second-chance need nobody is marked for yet narrows nothing: the listings stay and a card offers a personal search.
+  const openNeeds = useMemo(() => NEED_KEYS.filter((key) => filters[key] && !all.some((apartment) => apartment.secondChance[key])), [all, filters]);
+  const matchFilters = useMemo<ApartmentFilters>(() => ({ ...filters, ...Object.fromEntries(openNeeds.map((key) => [key, false])) }), [filters, openNeeds]);
   const matches = useMemo(() => {
-    const kept = all.filter((apartment) => matchesFilters(apartment, filters) && (!area || area.handles.includes(apartment.handle)));
-    if (!here) return kept.map((apartment) => ({ apartment, miles: null as number | null }));
-    return kept.map((apartment) => ({ apartment, miles: apartment.lat !== null && apartment.lng !== null ? distanceMiles(here, { lat: apartment.lat, lng: apartment.lng }) : null }))
+    const kept = all.filter((apartment) => matchesFilters(apartment, matchFilters) && (!area || area.handles.includes(apartment.handle)));
+    // Confirmed matches (a rent or photo on file for what they picked) come first; the rest sit under "more we can check".
+    if (!here) return kept.map((apartment) => ({ apartment, miles: null as number | null, confirmed: confirmedFor(apartment, matchFilters) })).sort((a, b) => Number(b.confirmed) - Number(a.confirmed));
+    return kept.map((apartment) => ({ apartment, miles: apartment.lat !== null && apartment.lng !== null ? distanceMiles(here, { lat: apartment.lat, lng: apartment.lng }) : null, confirmed: true }))
       .sort((a, b) => (a.miles ?? Number.POSITIVE_INFINITY) - (b.miles ?? Number.POSITIVE_INFINITY));
-  }, [all, filters, here, area]);
+  }, [all, matchFilters, here, area]);
   useEffect(() => setShown(PAGE), [filters, here, area]);
   // A filter change can empty the picked area: the pick is dropped rather than leaving the renter on an empty list.
-  useEffect(() => { if (area && !all.some((apartment) => area.handles.includes(apartment.handle) && matchesFilters(apartment, filters))) setArea(null); }, [filters, all]); // eslint-disable-line react-hooks/exhaustive-deps
-  const mapApartments = useMemo(() => all.filter((apartment) => matchesFilters(apartment, filters)), [all, filters]);
+  useEffect(() => { if (area && !all.some((apartment) => area.handles.includes(apartment.handle) && matchesFilters(apartment, matchFilters))) setArea(null); }, [matchFilters, all]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mapApartments = useMemo(() => all.filter((apartment) => matchesFilters(apartment, matchFilters)), [all, matchFilters]);
+  // A map with nothing on it is worse than no map (Houston and Dallas have no spots on file yet): it is left out.
+  const onMap = useMemo(() => mapApartments.filter((apartment) => apartment.lat !== null && apartment.lng !== null).length, [mapApartments]);
+  const hasMap = onMap > 0;
+  const showMap = hasMap && (wide || view === "map");
+  const showList = !hasMap || wide || view === "list";
 
   const markets = useMemo(() => APARTMENT_MARKETS.filter((market) => all.some((apartment) => apartment.market === market)), [all]);
   const byHandle = (handle: string | null) => (handle ? all.find((apartment) => apartment.handle === handle) ?? null : null);
@@ -375,7 +390,7 @@ export default function Apartments() {
   const list = query.data?.list ?? null;
   const anyNeed = Object.values(needs).some(Boolean);
   // A second-chance need is picked and nothing on the page has that answer on file: the page asks to find them instead of showing "0".
-  const needDeadEnd = anyNeed && all.length > 0 && matches.length === 0;
+  const needDeadEnd = false;
   const nearMe = () => {
     if (here) { setHere(null); return; }
     if (!navigator.geolocation) { toast.error(APARTMENTS_COPY.noLocation); return; }
@@ -451,9 +466,15 @@ export default function Apartments() {
         </div>
       </>}
 
+      {openNeeds.length > 0 && !query.isLoading && <div className="mt-5 rounded-2xl border-2 border-gold bg-gold/10 px-5 py-5 text-center" data-apartments-need-card="true">
+        <h2 className="font-serif text-xl font-semibold text-foreground">{APARTMENTS_COPY.needMatchTitle}</h2>
+        <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{APARTMENTS_COPY.needMatchSub(openNeeds.map((key) => APARTMENTS_COPY.needs[key]))}</p>
+        <Button type="button" className="mt-4 min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" data-apartments-need-cta="true" onClick={() => setAsking({ handle: null })}>{APARTMENTS_COPY.needMatchCta}</Button>
+      </div>}
+
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
         {(query.isLoading || all.length > 0) && !needDeadEnd && <p className="text-sm font-medium text-foreground" data-apartments-count="true">{query.isLoading ? APARTMENTS_COPY.loading : APARTMENTS_COPY.count(matches.length)}</p>}
-        {matches.length > 0 && !wide && <div className="inline-flex rounded-xl border border-border bg-card p-1" role="group" aria-label={APARTMENTS_COPY.view}>
+        {matches.length > 0 && !wide && hasMap && <div className="inline-flex rounded-xl border border-border bg-card p-1" role="group" aria-label={APARTMENTS_COPY.view}>
           {(["list", "map"] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode} onClick={() => setView(mode)} className={`min-h-10 rounded-lg px-4 text-sm font-medium ${view === mode ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{mode === "list" ? APARTMENTS_COPY.list : APARTMENTS_COPY.map}</button>)}
         </div>}
       </div>
@@ -465,19 +486,27 @@ export default function Apartments() {
         <Building2 className="mx-auto h-10 w-10 text-gold" />
         <h2 className="mt-3 font-serif text-2xl font-semibold text-foreground">{all.length === 0 ? APARTMENTS_COPY.emptyTitle : needDeadEnd ? APARTMENTS_COPY.needMatchTitle : APARTMENTS_COPY.noMatchTitle}</h2>
         <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{all.length === 0 ? APARTMENTS_COPY.emptySub : needDeadEnd ? APARTMENTS_COPY.needMatchSub(NEED_KEYS.filter((key) => needs[key]).map((key) => APARTMENTS_COPY.needs[key])) : APARTMENTS_COPY.noMatchSub}</p>
-        <Button type="button" className="mt-5 min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" data-apartments-need-cta={needDeadEnd ? "true" : undefined} onClick={() => setAsking({ handle: null })}>{needDeadEnd ? APARTMENTS_COPY.needMatchCta : APARTMENTS_COPY.generalCta}</Button>
+        <Button type="button" className="mt-5 min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={() => setAsking({ handle: null })}>{APARTMENTS_COPY.generalCta}</Button>
       </div>}
 
       {/* Wide screens: the map stays put on the left and the list scrolls on the right. Phones: one at a time, by the List / Map switch. */}
-      {matches.length > 0 && <div className={wide ? "mt-4 grid grid-cols-[minmax(0,52%)_minmax(0,1fr)] items-start gap-5" : "mt-4"} data-apartments-layout={wide ? "split" : "single"}>
-        {(wide || view === "map") && <div className={wide ? "sticky top-4" : ""}><ApartmentsMap apartments={mapApartments} onOpen={setOpen} onArea={(next) => { setArea((current) => (current?.key === next.key ? null : next)); if (!wide) setView("list"); }} picked={area?.key ?? null} tall={wide} /></div>}
-        {(wide || view === "list") && <div className="min-w-0">
+      {matches.length > 0 && <div className={wide && hasMap ? "mt-4 grid grid-cols-[minmax(0,52%)_minmax(0,1fr)] items-start gap-5" : "mt-4"} data-apartments-layout={wide && hasMap ? "split" : "single"}>
+        {showMap && <div className={wide ? "sticky top-4" : ""}><ApartmentsMap apartments={mapApartments} onOpen={setOpen} onArea={(next) => { setArea((current) => (current?.key === next.key ? null : next)); if (!wide) setView("list"); }} picked={area?.key ?? null} tall={wide} />
+          {onMap < mapApartments.length && <p className="mt-2 text-xs text-muted-foreground" data-apartments-map-some="true">{APARTMENTS_COPY.mapSome(onMap, mapApartments.length)}</p>}
+        </div>}
+        {showList && <div className="min-w-0">
           {area && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gold/60 bg-card px-4 py-3" data-apartments-area-picked={String(matches.length)}>
             <p className="min-w-0 break-words text-sm font-semibold text-foreground">{APARTMENTS_COPY.areaPicked(matches.length, area.place)}</p>
             <button type="button" onClick={() => setArea(null)} className="min-h-11 shrink-0 text-sm font-semibold text-gold underline underline-offset-2" data-apartments-area-clear="true">{APARTMENTS_COPY.areaClear}</button>
           </div>}
-          <div className="grid gap-4" data-apartments-grid="true">
-            {matches.slice(0, shown).map(({ apartment, miles }) => <Card key={apartment.handle} apartment={apartment} miles={miles} onOpen={() => setOpen(apartment.handle)} onAsk={() => setAsking({ handle: apartment.handle })} loved={lovedNow.includes(apartment.handle)} onLove={onLove ? (value) => onLove(apartment.handle, value) : undefined} />)}
+          <div className={wide && !hasMap ? "grid gap-4 sm:grid-cols-2 xl:grid-cols-3" : "grid gap-4"} data-apartments-grid="true">
+            {matches.slice(0, shown).map(({ apartment, miles, confirmed }, index, list) => <Fragment key={apartment.handle}>
+              {!confirmed && (index === 0 || list[index - 1].confirmed) && <div className="col-span-full rounded-xl border border-border bg-secondary/60 px-4 py-3" data-apartments-more="true">
+                <h2 className="font-serif text-lg font-semibold text-foreground">{APARTMENTS_COPY.moreTitle}</h2>
+                <p className="mt-0.5 text-sm text-muted-foreground">{APARTMENTS_COPY.moreSub}</p>
+              </div>}
+              <Card apartment={apartment} miles={miles} onOpen={() => setOpen(apartment.handle)} onAsk={() => setAsking({ handle: apartment.handle })} loved={lovedNow.includes(apartment.handle)} onLove={onLove ? (value) => onLove(apartment.handle, value) : undefined} />
+            </Fragment>)}
           </div>
           {matches.length > shown && <div className="mt-6 text-center"><Button type="button" variant="outline" className="min-h-12 px-8 text-base" onClick={() => setShown((current) => current + PAGE)}>{APARTMENTS_COPY.more(matches.length - shown)}</Button></div>}
         </div>}
@@ -492,6 +521,6 @@ export default function Apartments() {
     {notices ? <BrokerFooter notices={notices} /> : ours && <ApartmentsFooter />}
 
     {openApartment && !asking && <DetailSheet handle={openApartment.handle} list={params.list} page={params.p} fallback={openApartment} onClose={() => setOpen(null)} onAsk={() => setAsking({ handle: openApartment.handle })} />}
-    {asking && <InquireSheet key={asking.handle ?? "general"} apartment={byHandle(asking.handle)} consentText={consentText} params={params} needs={needs} onClose={() => setAsking(null)} />}
+    {asking && <InquireSheet key={asking.handle ?? "general"} apartment={byHandle(asking.handle)} consentText={consentText} params={params} needs={needs} picked={{ budget: filters.maxRent ?? null, beds: filters.beds ?? null, area: filters.city ?? (filters.market ? APARTMENT_MARKET_LABELS[filters.market as ApartmentMarket] ?? null : null) }} policies={ours && !notices} onClose={() => setAsking(null)} />}
   </main>;
 }

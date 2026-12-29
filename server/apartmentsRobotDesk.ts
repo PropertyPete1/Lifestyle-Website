@@ -38,6 +38,8 @@ export type RobotStore = {
   /** Practice renters only: moves a conversation's clock back, as if that much time had passed. */
   shift: (threadId: number, ms: number) => Promise<void>;
   removeThread: (threadId: number) => Promise<void>;
+  /** A real renter said stop: the team's own records are told, so nobody texts them from anywhere else. Never throws. */
+  toldToStop?: (row: ApartmentRobotThread, now: Date) => Promise<void>;
   /** Peter's usual open times for a tour he takes himself, as said in a text. Left out = none to offer. */
   openTimes?: (now: Date) => Promise<string[]>;
   /** The real-send side's extras (queue item 11). Left out = live writes drafts that cannot go anywhere. */
@@ -50,6 +52,8 @@ const problem = (text: string): DeskResult => ({ ok: false, problem: text });
 async function write(store: RobotStore, row: ApartmentRobotThread, step: RobotStep, now: Date, from: "clock" | "reply", lines: DeskSavedLine[]): Promise<number> {
   const list = step.actions.some((action) => action.kind === "make_list") ? await store.pickList(row) : null;
   const settled = settleStep(row, step, now, { from, guestCardOpen: hasOpenGuestCard(lines), list, startsToday: startsToday(lines, now) });
+  // Stop reaches Follow Up Boss too, so an agent or another automation does not text them later.
+  if (step.optOut && !row.sandbox) await store.toldToStop?.(row, now).catch(() => undefined);
   // Live, a real renter: texts wait for Peter's tap or his Mac, and the conversation moves only when one really went.
   if (!row.sandbox && (await store.mode()) === "live") return writeLive(store, row, settled, now, from, lines);
   if (settled.lines.length) await store.addLines(row.id, settled.lines, now);

@@ -33,6 +33,8 @@ export type RobotLead = {
   consentText: string | null;
   /** What they marked under "Need a second chance?" (plain words like "broken lease"). Empty for most. */
   needs?: readonly string[];
+  /** The community they asked about on the form, by name, when they asked about one. */
+  askedAbout?: string | null;
   /** How we got them. Only someone who filled in one of our own forms is ever texted. */
   source: "form" | "typed_in" | "crm" | "other";
   /** A lead that belongs to an outside agent's office is never the robot's. */
@@ -183,6 +185,8 @@ export type RobotVoice = {
 export const PETER_VOICE: RobotVoice = { agentFirstName: "Peter", agentFullName: "Peter Allen", brokerage: "Lifestyle Design Realty" };
 
 const firstName = (name: string) => name.trim().split(/\s+/)[0] || "there";
+/** "Got your request about The Oaks." when they asked about one place on the form; the plain line otherwise. */
+const gotRequest = (lead: { askedAbout?: string | null }) => (lead.askedAbout?.trim() ? `Got your request about ${lead.askedAbout.trim().slice(0, 60)}.` : "Got your apartment request.");
 const joinNames = (names: string[]) => (names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`);
 
 /**
@@ -202,14 +206,14 @@ const joinNames = (names: string[]) => (names.length <= 1 ? names.join("") : `${
  */
 export const robotTexts = {
   /** The first text. It opens a conversation with the first thing Peter asks: how soon they are moving. */
-  hello: (lead: Pick<RobotLead, "name">, voice: RobotVoice = PETER_VOICE) =>
-    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. How soon are you looking to move?`,
+  hello: (lead: Pick<RobotLead, "name" | "askedAbout">, voice: RobotVoice = PETER_VOICE) =>
+    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. ${gotRequest(lead)} How soon are you looking to move?`,
   /** The first text when the form already said when they move: it goes straight to what they are looking for. */
-  helloWants: (lead: Pick<RobotLead, "name">, missing: readonly WantPart[], voice: RobotVoice = PETER_VOICE) =>
-    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. ${wantsQuestion(missing)}`,
+  helloWants: (lead: Pick<RobotLead, "name" | "askedAbout">, missing: readonly WantPart[], voice: RobotVoice = PETER_VOICE) =>
+    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. ${gotRequest(lead)} ${wantsQuestion(missing)}`,
   /** The first text when the form already said everything: the list follows it. */
-  helloList: (lead: Pick<RobotLead, "name">, voice: RobotVoice = PETER_VOICE) =>
-    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. Pulling a few that fit now.`,
+  helloList: (lead: Pick<RobotLead, "name" | "askedAbout">, voice: RobotVoice = PETER_VOICE) =>
+    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. ${gotRequest(lead)} Pulling a few for you now.`,
   /** The second question: beds and baths, where, and budget, whichever are not known yet. */
   askWants: (missing: readonly WantPart[], farOut: boolean) => `${farOut ? "No rush then." : "Perfect."} ${wantsQuestion(missing)}`,
   /**
@@ -224,7 +228,7 @@ export const robotTexts = {
     `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. I'll pull the places that fit your situation and text you shortly.`,
   /** The list. The link sits on its own line (Peter: "space it out", not a sentence mixed in with a link). */
   list: (lead: Pick<RobotLead, "name">, input: { url: string; count: number; fits?: boolean }) =>
-    `${firstName(lead.name)}, here ${input.count === 1 ? "is one" : `are ${input.count}`} ${input.fits ? "that fit what you told me" : "I'd look at"}:\n\n${input.url}\n\nTell me which ${input.count === 1 ? "you like and I'll set up a tour" : "ones you like and I'll set up the tours"}.`,
+    `${firstName(lead.name)}, here ${input.count === 1 ? "is one" : `are ${input.count}`} ${input.fits ? "I'd look at based on what you told me" : "I'd look at"}:\n\n${input.url}\n\nTell me which ${input.count === 1 ? "you like and I'll confirm pricing and set up a tour" : "ones you like and I'll confirm pricing and set up the tours"}.`,
   nudge: (lead: Pick<RobotLead, "name">, input: { url: string | null; askedWants?: boolean }) =>
     input.url ? `Hey ${firstName(lead.name)}, any of these catch your eye?\n\n${input.url}`
       : input.askedWants ? `Hey ${firstName(lead.name)}, still looking for a place? Tell me beds, area and budget and I'll send you a list.`

@@ -65,8 +65,8 @@ describe("what the robot says", () => {
     const hello = robotTexts.hello(lead());
     expect(hello).toBe("Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. How soon are you looking to move?");
     // Peter, Dec 28 2026: the link sits on a line of its own, then "let me know which ones you like so I can set up a tour".
-    expect(robotTexts.list(lead(), { url: "https://example.com/l", count: 5, fits: true })).toBe("Jamie, here are 5 that fit what you told me:\n\nhttps://example.com/l\n\nTell me which ones you like and I'll set up the tours.");
-    expect(robotTexts.list(lead(), { url: "https://example.com/l", count: 1 })).toBe("Jamie, here is one I'd look at:\n\nhttps://example.com/l\n\nTell me which you like and I'll set up a tour.");
+    expect(robotTexts.list(lead(), { url: "https://example.com/l", count: 5, fits: true })).toBe("Jamie, here are 5 I'd look at based on what you told me:\n\nhttps://example.com/l\n\nTell me which ones you like and I'll confirm pricing and set up the tours.");
+    expect(robotTexts.list(lead(), { url: "https://example.com/l", count: 1 })).toBe("Jamie, here is one I'd look at:\n\nhttps://example.com/l\n\nTell me which you like and I'll confirm pricing and set up a tour.");
     expect(robotTexts.nudge(lead(), { url: "https://example.com/l" })).toBe("Hey Jamie, any of these catch your eye?\n\nhttps://example.com/l");
     // How it works: free to them, who pays him, his name on the application, and what that pays for. No amount of pay, and only the 2 hours he offers.
     const how = robotTexts.howItWorks();
@@ -233,7 +233,9 @@ describe("when the renter texts", () => {
     const all = robotNextStep(thread({ known: { move: "2027-02-01", farOut: false, beds: "2", baths: null, area: "Stone Oak", budget: 1500 } }), NOON);
     expect(all.stage).toBe("list_sent");
     expect(all.actions.map((action) => action.kind)).toEqual(["text", "make_list"]);
-    expect(texts(all.actions)).toEqual(["Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. Pulling a few that fit now."]);
+    expect(texts(all.actions)).toEqual(["Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. Pulling a few for you now."]);
+    // When they asked about one place on the form, the hello says so instead of sounding like it never read the form.
+    expect(robotTexts.hello(lead({ askedAbout: "The Oaks" }))).toBe("Hi Jamie, it's Peter with Lifestyle Design Realty. Got your request about The Oaks. How soon are you looking to move?");
     // The nudge fits where the conversation stands.
     expect(robotTexts.nudge(lead(), { url: null })).toBe("Hey Jamie, still looking for a place? How soon are you moving?");
     expect(robotTexts.nudge(lead(), { url: null, askedWants: true })).toBe("Hey Jamie, still looking for a place? Tell me beds, area and budget and I'll send you a list.");

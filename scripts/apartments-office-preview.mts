@@ -8,7 +8,7 @@ import { chromium } from "playwright";
 import superjson from "superjson";
 import type { ApartmentClientList, ApartmentCommunity, ApartmentInquiry, ApartmentLeadForm, ApartmentLease, ApartmentLeasingDoc, ApartmentSubscriber } from "../drizzle/schema";
 import {
-  OfficeError, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, officeNextInvoiceNumber, ownPayHistory, revokeOfficeList, saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease,
+  OfficeError, createOfficeList, officeCatalog, officeDashboard, officeDocs, officeForms, officeLeads, officeLeases, officeLists, officeMe, officeNextInvoiceNumber, ownPayHistory, revokeOfficeList, saveOfficeDoc, saveOfficeForm, saveOwnPay, setOfficeFormActive, signOfficeLease, stepOfficeLease, updateOfficeLease, fellThroughOfficeLease,
   type OfficeDeps, type OfficeStore, type OwnPay,
 } from "../server/apartmentsSubscriberOffice";
 
@@ -59,7 +59,7 @@ function memory() {
     insertDoc: async (values) => { docs.unshift({ sentTo: null, sentAt: null, ...values, id: ++id, createdAt: new Date() }); return id; },
     updateDoc: async (n, change) => { Object.assign(docs.find((row) => row.id === n)!, change); },
     leases: async () => leases, lease: async (n) => leases.find((row) => row.id === n) ?? null,
-    insertLease: async (values) => { leases.unshift({ ...values, id: ++id, signedAt: new Date(), confirmationSentAt: null, invoiceSentAt: null, invoiceNumber: null, paidAt: null, paidCents: null, enteredInQbAt: null, enteredInQbByName: null, fubDealId: null, fubStage: null, fubStatus: "pending", fubError: null, fubAttempts: 0, fubSyncedAt: null, createdAt: new Date(), updatedAt: new Date() }); return id; },
+    insertLease: async (values) => { leases.unshift({ ...values, id: ++id, signedAt: new Date(), confirmationSentAt: null, invoiceSentAt: null, invoiceNumber: null, paidAt: null, paidCents: null, enteredInQbAt: null, enteredInQbByName: null, cancelledAt: null, cancelledByName: null, fubDealId: null, fubStage: null, fubStatus: "pending", fubError: null, fubAttempts: 0, fubSyncedAt: null, createdAt: new Date(), updatedAt: new Date() }); return id; },
     updateLease: async (n, change) => { Object.assign(leases.find((row) => row.id === n)!, change); },
   };
   return store;
@@ -92,6 +92,7 @@ async function serve(page: import("playwright").Page, width: number, who: Apartm
       case "apartments.office.leaseSigned": return signOfficeLease(deps, who, input);
       case "apartments.office.updateLease": return updateOfficeLease(deps, who, input);
       case "apartments.office.leaseStep": return stepOfficeLease(deps, who, input);
+      case "apartments.office.leaseFellThrough": return fellThroughOfficeLease(deps, who, { back: false, ...input });
       default: throw new Error(`no such route for a subscriber: ${path}`);
     }
   };
@@ -201,6 +202,19 @@ for (const width of [1440, 1024, 390]) {
   await page.getByRole("button", { name: "Save the lease" }).click();
   await page.waitForSelector('[data-lease-stage="approved"]', { timeout: 8000 }).catch(async () => note(width, "leases", `the lease did not save: ${(await text()).slice(-300)}`));
   await shot("lease-signed");
+  // "This lease fell through": asks once on the page, moves the lease under its own heading, and "Put it back" undoes it.
+  await page.click('[data-lease-fell="true"]');
+  await page.waitForSelector('[data-lease-fell-sheet="true"]');
+  await shot("lease-fell-ask");
+  await page.click('[data-lease-fell-yes="true"]');
+  await page.waitForSelector('[data-lease-show="fell"]', { timeout: 8000 }).catch(async () => note(width, "leases", `fell through did not save: ${(await text()).slice(-300)}`));
+  await page.click('[data-lease-show="fell"]');
+  await page.waitForSelector('[data-lease-stage="fell_through"]');
+  if (await page.locator('[data-money="owed"]').count() && !/\$0/.test(await page.locator('[data-money="owed"]').innerText())) note(width, "leases", "a lease that fell through is still in the money board");
+  if (/Follow Up Boss/.test(await page.locator('[data-lease-stage="fell_through"]').innerText())) note(width, "leases", "an outside agent's fell-through card names Follow Up Boss");
+  await shot("lease-fell");
+  await page.click('[data-lease-back="true"]');
+  await page.waitForSelector('[data-lease-stage="approved"]', { timeout: 8000 }).catch(async () => note(width, "leases", "put it back did not bring the lease back"));
   await page.click('[data-lease-step="moved-in"]');
   await page.waitForSelector('[data-lease-stage="moved_in"]');
   await page.getByRole("button", { name: "Fill in the details" }).click();

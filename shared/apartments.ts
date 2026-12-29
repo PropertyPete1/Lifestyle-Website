@@ -265,6 +265,19 @@ export function forRenter<T extends { named: PublicApartment["named"] }>(apartme
   return apartment.named ? { ...apartment, named: { ...apartment.named, websiteUrl: null, phone: null } } : apartment;
 }
 
+/**
+ * A special a renter moving in can use. A community's page often lists a reward for RESIDENTS who refer a friend;
+ * that is not a move-in special, so it is not shown as one and "Has a special" does not count it (found by the
+ * outside review, Dec 28 2026). A line that also offers something to a new renter is kept whole.
+ */
+export function moveInSpecial(text: string | null | undefined): string | null {
+  const special = (text ?? "").trim();
+  if (!special) return null;
+  const forResidents = /\brefer(?:s|red|ral|rals|ring)?\b|\bresident (?:reward|bonus|referral)/i.test(special);
+  const forNewRenters = /\b(?:weeks?|months?) free\b|\bfree (?:rent|weeks?|months?)\b|\boff\b|\bwaived?\b|\bmove.?in\b|\blook (?:and|&|n) lease\b|\bdeposit\b|\bapplication fee\b|\badmin(?:istration)? fee\b|\breduced\b|\bconcession/i.test(special);
+  return forResidents && !forNewRenters ? null : special;
+}
+
 export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, extras: PresentExtras = {}): PublicApartment {
   const lat = toNumber(row.lat);
   const lng = toNumber(row.lng);
@@ -286,7 +299,7 @@ export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, e
     sqftMax: row.sqftMax ?? null,
     amenities: parseStringArray(row.amenities),
     petPolicy: row.petPolicy ?? null,
-    specials: named ? row.specials ?? null : withoutName(row.specials ?? null, row.name),
+    specials: moveInSpecial(named ? row.specials ?? null : withoutName(row.specials ?? null, row.name)),
     secondChance: {
       brokenLease: row.acceptsBrokenLease,
       eviction: row.acceptsEviction,

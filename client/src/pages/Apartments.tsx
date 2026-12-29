@@ -373,6 +373,9 @@ export default function Apartments() {
     return kept.map((apartment) => ({ apartment, miles: apartment.lat !== null && apartment.lng !== null ? distanceMiles(here, { lat: apartment.lat, lng: apartment.lng }) : null, confirmed: true }))
       .sort((a, b) => (a.miles ?? Number.POSITIVE_INFINITY) - (b.miles ?? Number.POSITIVE_INFINITY));
   }, [all, matchFilters, here, area]);
+  // With a size or a budget picked, the count says how many are confirmed and how many are only "we can check".
+  const confirmedCount = useMemo(() => matches.filter((match) => match.confirmed).length, [matches]);
+  const narrowed = Boolean(matchFilters.maxRent) || (matchFilters.beds !== null && matchFilters.beds !== undefined);
   useEffect(() => setShown(PAGE), [filters, here, area]);
   // A filter change can empty the picked area: the pick is dropped rather than leaving the renter on an empty list.
   useEffect(() => { if (area && !all.some((apartment) => area.handles.includes(apartment.handle) && matchesFilters(apartment, matchFilters))) setArea(null); }, [matchFilters, all]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -473,7 +476,7 @@ export default function Apartments() {
       </div>}
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-        {(query.isLoading || all.length > 0) && !needDeadEnd && <p className="text-sm font-medium text-foreground" data-apartments-count="true">{query.isLoading ? APARTMENTS_COPY.loading : APARTMENTS_COPY.count(matches.length)}</p>}
+        {(query.isLoading || all.length > 0) && !needDeadEnd && <p className="text-sm font-medium text-foreground" data-apartments-count="true">{query.isLoading ? APARTMENTS_COPY.loading : narrowed && !here ? APARTMENTS_COPY.countSplit(confirmedCount, matches.length - confirmedCount) : APARTMENTS_COPY.count(matches.length)}</p>}
         {matches.length > 0 && !wide && hasMap && <div className="inline-flex rounded-xl border border-border bg-card p-1" role="group" aria-label={APARTMENTS_COPY.view}>
           {(["list", "map"] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode} onClick={() => setView(mode)} className={`min-h-10 rounded-lg px-4 text-sm font-medium ${view === mode ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{mode === "list" ? APARTMENTS_COPY.list : APARTMENTS_COPY.map}</button>)}
         </div>}
@@ -492,7 +495,6 @@ export default function Apartments() {
       {/* Wide screens: the map stays put on the left and the list scrolls on the right. Phones: one at a time, by the List / Map switch. */}
       {matches.length > 0 && <div className={wide && hasMap ? "mt-4 grid grid-cols-[minmax(0,52%)_minmax(0,1fr)] items-start gap-5" : "mt-4"} data-apartments-layout={wide && hasMap ? "split" : "single"}>
         {showMap && <div className={wide ? "sticky top-4" : ""}><ApartmentsMap apartments={mapApartments} onOpen={setOpen} onArea={(next) => { setArea((current) => (current?.key === next.key ? null : next)); if (!wide) setView("list"); }} picked={area?.key ?? null} tall={wide} />
-          {onMap < mapApartments.length && <p className="mt-2 text-xs text-muted-foreground" data-apartments-map-some="true">{APARTMENTS_COPY.mapSome(onMap, mapApartments.length)}</p>}
         </div>}
         {showList && <div className="min-w-0">
           {area && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gold/60 bg-card px-4 py-3" data-apartments-area-picked={String(matches.length)}>

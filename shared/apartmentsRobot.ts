@@ -58,6 +58,92 @@ export function centralHour(now: Date): number {
 /** True when a robot text may go out now. */
 export const withinRobotHours = (now: Date) => { const hour = centralHour(now); return hour >= ROBOT_HOURS.from && hour < ROBOT_HOURS.until; };
 
+/* ── what they said they want ──────────────────────────────────────── */
+
+/**
+ * What a renter has told us so far, from the form and from their own texts. Peter, Dec 28 2026: the robot has a
+ * real conversation first. It asks how soon they are moving, then beds, baths, where they want to be and their
+ * budget, and only then sends a list built from the answers. `area` is their own words, kept for the list.
+ */
+export type RobotKnown = { move: string | null; farOut: boolean; beds: string | null; baths: string | null; area: string | null; budget: number | null };
+export const NOTHING_KNOWN: RobotKnown = { move: null, farOut: false, beds: null, baths: null, area: null, budget: null };
+
+const BED_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4 };
+const MONTHS = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+const MOVE_SOON = new RegExp(`\\b(asap|a\\.s\\.a\\.p|right away|immediately|right now|now|this (?:week|weekend|month)|next (?:week|month)|end of (?:the |this |next )?month|(?:first|1st|beginning|start|middle|end) of (?:${MONTHS}|the year|next month)|in (?:a|an|one|two|three|four|five|six|a couple(?: of)?|a few|\\d{1,2}) (?:days?|weeks?|months?)|\\d{1,2} (?:days?|weeks?|months?)|(?:a|one|two|three|a couple(?: of)?|a few) (?:weeks?|months?)|(?:in|by|around|early|mid|late|before|after|until|till|for|of) (?:${MONTHS})\\.?(?: \\d{1,2}(?:st|nd|rd|th)?)?|(?:${MONTHS})\\.? \\d{1,2}(?:st|nd|rd|th)?|\\d{1,2}\\/\\d{1,2}(?:\\/\\d{2,4})?|(?:this |next )?(?:spring|summer|fall|winter)|(?:when|once) my lease (?:is up|ends)|lease (?:is up|ends)(?: in [a-z0-9 ]{1,20})?|soon|within (?:a|the|\\d{1,2}) (?:week|month|weeks|months))\\b`, "i");
+const MOVE_FAR = /\b(next year|(?:in )?(?:a|one|1|two|2|three|3|a couple(?: of)?|a few|\d{1,2}) (?:years?|yrs?)|a year or (?:two|so)|not (?:for|until) (?:a|another) (?:year|while)|just (?:looking|browsing|curious)|no rush|not sure when|someday|eventually)\b/i;
+const AREA_SAID = /\b(north ?west|north ?east|south ?west|south ?east|north|south|east|west|downtown|central|midtown|near|close to|by the|side of town|inside (?:loop )?\d{3,4}|outside (?:loop )?\d{3,4}|7\d{4})\b/i;
+/** Cities a renter is likely to name. Only used to tell that they said where; the list itself matches against the communities' own cities. */
+const CITY_SAID = /\b(san antonio|austin|new braunfels|san marcos|schertz|cibolo|live oak|universal city|selma|helotes|boerne|leon valley|alamo heights|stone oak|medical center|alamo ranch|seguin|kyle|buda|round rock|pflugerville|cedar park|leander|georgetown|hutto|lakeway|bee cave|dallas|fort worth|plano|frisco|arlington|irving|houston|katy|the woodlands|sugar land|pearland)\b/i;
+
+/**
+ * Reads what a renter wants out of their own texts, newest first: "2 bed", "two bedroom", "studio", "2 bath",
+ * "under 1500", "$1,400", "1.5k max", "north side", "near the medical center", "next month", "in 3 weeks",
+ * "next year". Only a plain, unmistakable phrase counts; anything else stays null and is asked for.
+ */
+export function readWants(texts: readonly (string | null | undefined)[]): RobotKnown {
+  const known: RobotKnown = { ...NOTHING_KNOWN };
+  for (const raw of texts) {
+    const text = String(raw ?? "").slice(0, 1000);
+    if (!text.trim()) continue;
+    if (known.beds === null) {
+      const digit = text.match(/\b([1-4])\s*-?\s*(?:bed(?:room)?s?|br|bd|bdrm)\b/i);
+      const word = text.match(/\b(one|two|three|four)\s*-?\s*(?:bed(?:room)?s?)\b/i);
+      if (digit) known.beds = digit[1];
+      else if (word) known.beds = String(BED_WORDS[word[1].toLowerCase()]);
+      else if (/\bstudio\b/i.test(text)) known.beds = "studio";
+    }
+    if (known.baths === null) {
+      const digit = text.match(/\b([1-4](?:\.5)?)\s*-?\s*(?:bath(?:room)?s?|ba)\b/i);
+      const word = text.match(/\b(one|two|three|four)\s*-?\s*(?:bath(?:room)?s?)\b/i);
+      if (digit) known.baths = digit[1];
+      else if (word) known.baths = String(BED_WORDS[word[1].toLowerCase()]);
+    }
+    if (known.budget === null) {
+      const amount = "(\\d{1,2},\\d{3}|\\d{3,5}|\\d(?:\\.\\d)?\\s*k)";
+      const found =
+        text.match(new RegExp(`(?:under|below|max(?:imum)?(?: of| is| rent)?|up to|budget(?: is| of|:)?|around|about|no more than|less than|at most)\\s*\\$?\\s*${amount}\\b`, "i")) ??
+        text.match(new RegExp(`\\$\\s*${amount}\\b`, "i")) ??
+        text.match(new RegExp(`\\b${amount}\\s*(?:max\\b|a month|per month|\\/\\s*mo|monthly|or less|or under)`, "i"));
+      if (found) {
+        const said = found[1].toLowerCase().replace(/,/g, "").replace(/\s/g, "");
+        const dollars = said.endsWith("k") ? Math.round(Number(said.slice(0, -1)) * 1000) : Number(said);
+        if (Number.isFinite(dollars) && dollars >= 400 && dollars <= 15000) known.budget = dollars;
+      }
+    }
+    if (known.area === null && (AREA_SAID.test(text) || CITY_SAID.test(text))) known.area = text.replace(/\s+/g, " ").trim().slice(0, 200);
+    if (known.move === null) {
+      const far = text.match(MOVE_FAR);
+      const months = text.match(/\b(\d{1,2}) months?\b/i);
+      const soon = text.match(MOVE_SOON) ?? text.trim().match(new RegExp(`^(?:${MONTHS})\\.?$`, "i"));
+      if (far) { known.move = far[0].toLowerCase(); known.farOut = true; }
+      else if (soon) { known.move = soon[0].toLowerCase(); known.farOut = Boolean(months && Number(months[1]) >= 7); }
+    }
+  }
+  return known;
+}
+
+/** What is known, with anything already on file kept and what `newer` says put on top. */
+export function mergeKnown(older: RobotKnown | null | undefined, newer: RobotKnown): RobotKnown {
+  const base = older ?? NOTHING_KNOWN;
+  return { move: newer.move ?? base.move, farOut: newer.move !== null ? newer.farOut : base.farOut, beds: newer.beds ?? base.beds, baths: newer.baths ?? base.baths, area: newer.area ?? base.area, budget: newer.budget ?? base.budget };
+}
+
+export type WantPart = "move" | "beds" | "area" | "budget";
+/** What still has to be asked before a list can be built for them. Baths are asked with beds. */
+export function missingWants(known: RobotKnown): WantPart[] {
+  return [...(known.move ? [] : ["move" as const]), ...(known.beds ? [] : ["beds" as const]), ...(known.area ? [] : ["area" as const]), ...(known.budget ? [] : ["budget" as const])];
+}
+const PART_QUESTION: Record<WantPart, string> = { move: "how soon are you moving", beds: "how many beds and baths", area: "what part of town", budget: "what's your max rent" };
+/** One short question for the missing pieces: "How many beds and baths, what part of town, and what's your max rent?" */
+export function wantsQuestion(missing: readonly WantPart[]): string {
+  const parts = missing.map((part) => PART_QUESTION[part]);
+  const joined = parts.length <= 1 ? parts.join("") : parts.length === 2 ? `${parts[0]} and ${parts[1]}` : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
+  return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}?`;
+}
+/** The start of the "why" on the text that asks what they want. The desk looks for it so the question is asked once. */
+export const ASKED_WANTS_WHY = "Asked what they want";
+
 /* ── what a reply means ────────────────────────────────────────────── */
 
 export type ReplyIntent = "stop" | "start" | "help" | "bot" | "who" | "call" | "tour" | "yes" | "no" | "other";
@@ -115,20 +201,36 @@ const joinNames = (names: string[]) => (names.length <= 1 ? names.join("") : `${
  * assistant (`bot`). No text here says or hints "I'm a real person", and none may be added that does.
  */
 export const robotTexts = {
+  /** The first text. It opens a conversation with the first thing Peter asks: how soon they are moving. */
   hello: (lead: Pick<RobotLead, "name">, voice: RobotVoice = PETER_VOICE) =>
-    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. Want me to send a few that fit?`,
+    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. How soon are you looking to move?`,
+  /** The first text when the form already said when they move: it goes straight to what they are looking for. */
+  helloWants: (lead: Pick<RobotLead, "name">, missing: readonly WantPart[], voice: RobotVoice = PETER_VOICE) =>
+    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. ${wantsQuestion(missing)}`,
+  /** The first text when the form already said everything: the list follows it. */
+  helloList: (lead: Pick<RobotLead, "name">, voice: RobotVoice = PETER_VOICE) =>
+    `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. Pulling a few that fit now.`,
+  /** The second question: beds and baths, where, and budget, whichever are not known yet. */
+  askWants: (missing: readonly WantPart[], farOut: boolean) => `${farOut ? "No rush then." : "Perfect."} ${wantsQuestion(missing)}`,
+  /**
+   * How it works, sent right after their first list (Peter, Dec 28 2026: "people need to know how we get paid...
+   * so they build trust"): free to them, the complex pays him, his name goes on the application, and that is
+   * what pays for the movers or the cleaning. The 2 hours and the "marked on your list" keep it to what is offered.
+   */
+  howItWorks: (voice: RobotVoice = PETER_VOICE) =>
+    `Quick heads up on how this works. My help is free to you. The apartment pays me when you lease, so tell them ${voice.agentFullName} with ${voice.brokerage} sent you and put my name as your referral on the application.\n\nThat's what lets me cover your free movers or cleaning (2 hours) at the places marked on your list.`,
   /** The hello for someone who marked a second-chance need: no list is offered, a person picks their places. */
   helloNeeds: (lead: Pick<RobotLead, "name">, voice: RobotVoice = PETER_VOICE) =>
     `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. I'll pull the places that fit your situation and text you shortly.`,
-  /**
-   * The list, and how we work (Peter, Dec 28 2026: "texting the client how we operate ... to put our name on the
-   * referral spot"). The list names the communities, so the same text asks them to say who sent them.
-   */
-  list: (lead: Pick<RobotLead, "name">, input: { url: string; count: number }, voice: RobotVoice = PETER_VOICE) =>
-    `${firstName(lead.name)}, here ${input.count === 1 ? "is one" : `are ${input.count}`} I'd look at: ${input.url} Heart any you like and I'll set up a tour. ${robotTexts.referral(voice)}`,
+  /** The list. The link sits on its own line (Peter: "space it out", not a sentence mixed in with a link). */
+  list: (lead: Pick<RobotLead, "name">, input: { url: string; count: number; fits?: boolean }) =>
+    `${firstName(lead.name)}, here ${input.count === 1 ? "is one" : `are ${input.count}`} ${input.fits ? "that fit what you told me" : "I'd look at"}:\n\n${input.url}\n\nTell me which ${input.count === 1 ? "you like and I'll set up a tour" : "ones you like and I'll set up the tours"}.`,
+  nudge: (lead: Pick<RobotLead, "name">, input: { url: string | null; askedWants?: boolean }) =>
+    input.url ? `Hey ${firstName(lead.name)}, any of these catch your eye?\n\n${input.url}`
+      : input.askedWants ? `Hey ${firstName(lead.name)}, still looking for a place? Tell me beds, area and budget and I'll send you a list.`
+        : `Hey ${firstName(lead.name)}, still looking for a place? How soon are you moving?`,
+  /** Said in person or on the phone: who sent them. ("How it works" carries the same ask after the first list.) */
   referral: (voice: RobotVoice = PETER_VOICE) => `If you call or visit one, tell them ${voice.agentFullName} with ${voice.brokerage} sent you.`,
-  nudge: (lead: Pick<RobotLead, "name">, input: { url: string | null }) =>
-    input.url ? `Hey ${firstName(lead.name)}, any of these catch your eye? ${input.url}` : `Hey ${firstName(lead.name)}, still looking for a place? Say yes and I'll send a few.`,
   who: (voice: RobotVoice = PETER_VOICE) => `It's ${voice.agentFullName} with ${voice.brokerage}. I'm a licensed Texas agent and I help with apartments and tours. Want me to call you?`,
   bot: (voice: RobotVoice = PETER_VOICE) => `I'm an automated assistant for ${voice.agentFullName} at ${voice.brokerage}. ${voice.agentFirstName} is a real person and reads these. Want him to call you?`,
   callComing: (_voice: RobotVoice = PETER_VOICE) => `You got it. I'll call you soon.`,
@@ -177,6 +279,10 @@ export type RobotThread = {
   startsToday: number;
   listUrl: string | null;
   listCount: number;
+  /** What they have told us so far, from the form and their texts. Left out = nothing yet. */
+  known?: RobotKnown;
+  /** True once the "what are you looking for" question has been written, so it is asked once. */
+  askedWants?: boolean;
   /** The community they want to see, once they said so or tapped a heart. */
   tour: { community: string; escortOnly: boolean; guestCardSent: boolean; when: string | null; at: Date | null } | null;
 };
@@ -217,7 +323,12 @@ export function robotNextStep(thread: RobotThread, now: Date, voice: RobotVoice 
         draft(robotTexts.helloNeeds(thread.lead, voice), "First hello after the form. They marked a second-chance need, so no list is offered."),
         { kind: "tell_peter", body: `${thread.lead.name} marked: ${needs.join(", ")}. The robot said hello and sent no list. Pick places that will take them and text them yourself.`, why: "Second-chance lead: a person picks the places." },
       ] };
-      return { stage: "hello_sent", actions: [draft(robotTexts.hello(thread.lead, voice), "First hello after the form.")] };
+      // The conversation Peter has: when are you moving, then what are you looking for, then the list.
+      const known = thread.known ?? NOTHING_KNOWN;
+      if (!known.move) return { stage: "hello_sent", actions: [draft(robotTexts.hello(thread.lead, voice), "First hello after the form. It asks how soon they are moving.")] };
+      const missing = missingWants(known);
+      if (missing.length) return { stage: "hello_sent", actions: [draft(robotTexts.helloWants(thread.lead, missing, voice), `${ASKED_WANTS_WHY} in the first hello: the form already said when they move.`)] };
+      return { stage: "list_sent", actions: [draft(robotTexts.helloList(thread.lead, voice), "First hello after the form. The form already said everything, so the list follows."), { kind: "make_list" }] };
     }
     case "hello_sent":
     case "list_sent": {
@@ -225,7 +336,7 @@ export function robotNextStep(thread: RobotThread, now: Date, voice: RobotVoice 
       if (quiet < ROBOT_NUDGE_AFTER_HOURS) return stay("Waiting for their answer.", thread.lastOutAt ? new Date(thread.lastOutAt.getTime() + ROBOT_NUDGE_AFTER_HOURS * HOUR) : null);
       if (thread.lastInAt && thread.lastOutAt && thread.lastInAt > thread.lastOutAt) return stay("They wrote last; their text is being read.");
       if (thread.nudges >= ROBOT_MAX_NUDGES) return { stage: "with_peter", actions: [{ kind: "tell_peter", body: `${thread.lead.name} has not answered after ${ROBOT_MAX_NUDGES} nudges. The robot has stopped texting them.`, why: "No answer." }] };
-      return { stage: thread.stage, actions: [draft(robotTexts.nudge(thread.lead, { url: thread.stage === "list_sent" ? thread.listUrl : null }), "A nudge after a day of silence.")] };
+      return { stage: thread.stage, actions: [draft(robotTexts.nudge(thread.lead, { url: thread.stage === "list_sent" ? thread.listUrl : null, askedWants: Boolean(thread.askedWants) }), "A nudge after a day of silence.")] };
     }
     case "tour_wanted": {
       const tour = thread.tour;
@@ -263,15 +374,28 @@ export function robotOnReply(thread: RobotThread, text: string, openTimes: strin
   if (!may.ok) return { stage: thread.stage, actions: [{ kind: "tell_peter", body: `${thread.lead.name} texted: "${text.trim().slice(0, 300)}". The robot may not answer: ${may.why}`, why: may.why }] };
   const toPeter = (why: string): RobotStep => ({ stage: "with_peter", actions: [answer(robotTexts.passedToAgent(voice), why), { kind: "tell_peter", body: `${thread.lead.name} texted: "${text.trim().slice(0, 300)}"`, why }] });
   if (thread.stage === "with_peter") return { stage: "with_peter", actions: [{ kind: "tell_peter", body: `${thread.lead.name} texted: "${text.trim().slice(0, 300)}"`, why: `${voice.agentFirstName} has this one.` }] };
+  // Before a list has gone, what they write is an answer to the robot's question (when, then what they want).
+  // A question of their own that says nothing about what they want goes to Peter rather than getting a guess.
+  if ((thread.stage === "hello_sent" || thread.stage === "new") && (intent === "yes" || intent === "other" || intent === "tour")) {
+    const said = readWants([text]);
+    const saidSomething = said.move !== null || said.beds !== null || said.baths !== null || said.area !== null || said.budget !== null;
+    const asks = text.includes("?") || /^\s*(do|does|did|is|are|can|could|will|would|what|what's|where|why|which|who|how|any)\b/i.test(text);
+    if (asks && !saidSomething) return toPeter("They asked something the robot cannot answer.");
+    const known = mergeKnown(thread.known, said);
+    const missing = missingWants(known);
+    const stillToAsk = missing.filter((part) => part !== "move" || !thread.askedWants);
+    if (!thread.askedWants && missing.some((part) => part !== "move")) {
+      return { stage: "hello_sent", actions: [answer(robotTexts.askWants(stillToAsk, known.farOut), `${ASKED_WANTS_WHY}: ${stillToAsk.join(", ")}.${known.move ? ` Moving: ${known.move}${known.farOut ? " (far out, low priority)" : ""}.` : ""}`)] };
+    }
+    return { stage: "list_sent", actions: [{ kind: "make_list" }] };
+  }
   switch (intent) {
     case "start": return { stage: thread.stage, actions: [answer(robotTexts.restarted(voice), "They sent START.")] };
     case "help": return { stage: thread.stage, actions: [answer(robotTexts.help(voice), "They asked for help.")] };
     case "bot": return { stage: thread.stage, actions: [answer(robotTexts.bot(voice), "They asked if it is a person. It says it is automated.")] };
     case "who": return { stage: thread.stage, actions: [answer(robotTexts.who(voice), "They asked who this is.")] };
     case "call": return { stage: "with_peter", actions: [answer(robotTexts.callComing(voice), "They asked for a call."), { kind: "tell_peter", body: `${thread.lead.name} asked for a call.`, why: "Call them." }] };
-    case "yes":
-      if (thread.stage === "hello_sent" || thread.stage === "new") return { stage: "list_sent", actions: [{ kind: "make_list" }] };
-      return toPeter("They said yes to something the robot cannot be sure of.");
+    case "yes": return toPeter("They said yes to something the robot cannot be sure of.");
     case "tour": {
       const tour = thread.tour;
       if (!tour) return toPeter("They want a tour but have not picked a community.");

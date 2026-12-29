@@ -4,7 +4,7 @@ import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/sch
 import { APARTMENTS_CONSENT_TEXT } from "../shared/apartments";
 import { ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY } from "../shared/apartmentsRobot";
 import {
-  ROBOT_MODES, ROBOT_PRACTICE_LINK, SANDBOX_PHONES, deskView, handBack, isSandboxPhone, listNoteForPeter, nextOpening, robotListFor, robotMode, robotTakesLead, seesRobotDesk, startsToday, tourTimeText, wantsFromWords,
+  ROBOT_MODES, ROBOT_PRACTICE_LINK, SANDBOX_PHONES, deskView, handBack, inTheirArea, knownFromForm, knownOf, isSandboxPhone, listNoteForPeter, nextOpening, robotListFor, robotMode, robotTakesLead, seesRobotDesk, startsToday, tourTimeText, wantsFromWords,
   type DeskCommunity, type DeskLead, type ListPick, type RobotMode,
 } from "../shared/apartmentsRobotDesk";
 import { CLOSED_WEEK, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
@@ -183,23 +183,26 @@ describe("when the renter writes", () => {
 
   it("yes gets a list of names with no real link, and the list's reason never holds a number", async () => {
     const { w, id } = await started();
-    await robotReceive(w.store, id, "Yes please", hours(1));
+    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(1));
     expect(w.row(id)).toMatchObject({ stage: "list_sent", listPicks: JSON.stringify([OAKS, ESCORT]), listToken: null });
-    const line = w.messages.filter((message) => message.direction === "out").at(-1)!;
-    // Peter, Dec 28 2026: the list text asks them to say who sent them, and he is told at once who needs him along and that every complex needs a guest card.
-    expect(line.body).toContain("tell them Peter Allen with Lifestyle Design Realty sent you");
+    // Peter, Dec 28 2026: he is told at once who needs him along and that every complex needs a guest card.
     const note = w.notes(id).at(-1)!;
     expect(note.body).toMatch(/^Jamie Rivera's list: The Oaks, Escort Ridge\./);
     expect(note.body).toMatch(/Guest cards: all 2 need one/);
-    expect(line.body).toContain(ROBOT_PRACTICE_LINK);
+    // Two texts: the list with its link on a line of its own, then how it works (which asks them to say who sent them).
+    const [line, how] = w.messages.filter((message) => message.direction === "out").slice(-2);
+    expect(line.body).toBe(`Jamie, here are 2 I'd look at:\n\n${ROBOT_PRACTICE_LINK}\n\nTell me which ones you like and I'll set up the tours.`);
+    expect(how.body).toContain("tell them Peter Allen with Lifestyle Design Realty sent you");
     expect(line.body).not.toMatch(/https?:/);
     expect(line.why).toContain("The Oaks, Escort Ridge");
+    expect(how.body).toBe("Quick heads up on how this works. My help is free to you. The apartment pays me when you lease, so tell them Peter Allen with Lifestyle Design Realty sent you and put my name as your referral on the application.\n\nThat's what lets me cover your free movers or cleaning (2 hours) at the places marked on your list.");
+    expect(how).toMatchObject({ direction: "out", kind: "text", counts: false });
     for (const message of w.messages) expect(`${message.body} ${message.why ?? ""}`).not.toMatch(/\d\s?%|\$\s?\d|commission|bonus/i);
   });
 
   it("a yes with nothing to put on a list goes to Peter instead of an empty text", async () => {
     const { w, id } = await started({ list: { handles: [], names: [] } });
-    await robotReceive(w.store, id, "yes", hours(1));
+    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(1));
     expect(w.row(id).stage).toBe("with_peter");
     expect(w.out(id)).toHaveLength(1);
     expect(w.notes(id).at(-1)!.body).toContain("found no live community");
@@ -208,10 +211,29 @@ describe("when the renter writes", () => {
   it("a paused conversation keeps their text and writes no answer", async () => {
     const { w, id } = await started();
     await deskAct(w.store, id, { do: "pause" }, hours(1));
-    await robotReceive(w.store, id, "yes", hours(2));
+    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(2));
     expect(w.out(id)).toHaveLength(1);
-    expect(w.messages.at(-1)).toMatchObject({ direction: "in", status: "received", body: "yes" });
+    expect(w.messages.at(-1)).toMatchObject({ direction: "in", status: "received", body: "next month. 2 bed downtown, under 1500" });
     expect(w.row(id)).toMatchObject({ stage: "hello_sent", paused: true });
+  });
+
+  it("the whole conversation: when, then what, then the list and how it works; the question is asked once", async () => {
+    const { w, id } = await started();
+    expect(w.out(id)).toEqual(["Hi Jamie, it's Peter with Lifestyle Design Realty. Got your apartment request. How soon are you looking to move?"]);
+    await robotReceive(w.store, id, "end of January", hours(1));
+    expect(w.row(id).stage).toBe("hello_sent");
+    expect(w.out(id).at(-1)).toBe("Perfect. How many beds and baths, what part of town, and what's your max rent?");
+    expect(w.row(id).listPicks ?? null).toBeNull();
+    await robotReceive(w.store, id, "2 bed 2 bath on the north side, under 1600", hours(1.1));
+    expect(w.row(id).stage).toBe("list_sent");
+    expect(w.out(id).slice(-2).map((body) => body.split("\n")[0])).toEqual(["Jamie, here are 2 I'd look at:", "Quick heads up on how this works. My help is free to you. The apartment pays me when you lease, so tell them Peter Allen with Lifestyle Design Realty sent you and put my name as your referral on the application."]);
+    expect(w.out(id)).toHaveLength(4);
+    // What the rules know at that point comes from their own texts.
+    expect(knownOf({ consentText: "x", source: "form", subscriberId: null }, w.messages, hours(2))).toMatchObject({ move: "end of january", beds: "2", baths: "2", budget: 1600 });
+    // The form's own answers count too, so they are not asked again; a move date far ahead is marked.
+    expect(knownFromForm({ moveInDate: "2027-02-01", budget: 1500, beds: null, areas: "Stone Oak" }, NOON)).toEqual({ move: "2027-02-01", farOut: false, beds: null, baths: null, area: "Stone Oak", budget: 1500 });
+    expect(knownFromForm({ moveInDate: "2028-01-15", budget: null, beds: null, areas: null }, NOON)).toMatchObject({ move: "2028-01-15", farOut: true });
+    expect(knownFromForm({ moveInDate: "soon", budget: 0, beds: " ", areas: "" }, NOON)).toEqual({ move: null, farOut: false, beds: null, baths: null, area: null, budget: null });
   });
 
   it("something it does not understand goes to Peter with one holding line; he can hand it back", async () => {
@@ -230,7 +252,7 @@ describe("when the renter writes", () => {
 });
 
 describe("a tour", () => {
-  const withList = async () => { const w = world(); const id = (await openRobotThread(w.store, jamie, NOON))!; await runRobotRound(w.store, NOON); await robotReceive(w.store, id, "yes", hours(1)); return { w, id }; };
+  const withList = async () => { const w = world(); const id = (await openRobotThread(w.store, jamie, NOON))!; await runRobotRound(w.store, NOON); await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(1)); return { w, id }; };
 
   it("is never confirmed before the guest card is out, and the reminder to send it is written once", async () => {
     const { w, id } = await withList();
@@ -336,6 +358,33 @@ describe("the robot's list", () => {
     expect(names(robotListFor({ communityId: null, budget: 1600, beds: "2 bedrooms" }, all))).toEqual(["Place 2", "Place 4", "Place 6", "Place 1"]);
     expect(names(robotListFor({ communityId: 1, budget: 1600, beds: "2" }, all))).toEqual(["Place 1", "Place 2", "Place 4", "Place 6"]);
     expect(names(robotListFor({ communityId: null, budget: null, beds: "Studio" }, all))).toHaveLength(5);
+    // Where they want to be narrows the list: a city of ours, a zip, a side of town from the map pin, or a neighborhood in a community's own name.
+    const place = (id: number, over: Partial<DeskCommunity>): DeskCommunity => ({ id, handle: `h${id}`, name: `Place ${id}`, sendPercent: 100, escortPercent: null, flat: null, paysLocators: "yes", hasPhotos: true, rentMin: null, bedsMax: null, city: "San Antonio", zip: "78205", areaLabel: null, lat: 29.4246, lng: -98.4951, ...over });
+    const town = [
+      place(1, { lat: 29.60, lng: -98.47, zip: "78258", name: "Vista at Stone Oak" }), place(2, { lat: 29.58, lng: -98.50, zip: "78258", areaLabel: "Stone Oak" }), place(3, { lat: 29.61, lng: -98.49, zip: "78259" }),
+      place(4, { lat: 29.33, lng: -98.50, zip: "78221" }), place(5, { lat: 29.34, lng: -98.47, zip: "78223" }), place(6, { lat: 29.32, lng: -98.52, zip: "78224" }),
+      place(7, { city: "Schertz", lat: 29.55, lng: -98.27, zip: "78154" }), place(8, { city: "Schertz", lat: 29.56, lng: -98.26, zip: "78154" }), place(9, { city: "Schertz", lat: 29.57, lng: -98.28, zip: "78154" }),
+      place(10, { lat: null, lng: null, zip: null }),
+    ];
+    const ids = (pick: { handles: string[] }) => pick.handles.map((handle) => Number(handle.slice(1))).sort((a, b) => a - b);
+    const north = ids(robotListFor({ communityId: null, budget: null, beds: null, area: "north side please" }, town));
+    expect(north).toHaveLength(5);
+    for (const id of north) expect([1, 2, 3, 7, 8, 9]).toContain(id);
+    expect(ids(robotListFor({ communityId: null, budget: null, beds: null, area: "northwest" }, town))).toHaveLength(5); // only one is northwest, so it is not narrowed
+    expect(ids(robotListFor({ communityId: null, budget: null, beds: null, area: "south san antonio" }, town))).toEqual([4, 5, 6]);
+    expect(ids(robotListFor({ communityId: null, budget: null, beds: null, area: "somewhere in Schertz" }, town))).toEqual([7, 8, 9]);
+    expect(ids(inTheirArea("near stone oak", town)!.map((c) => ({ handles: [c.handle] })).reduce((all, one) => ({ handles: [...all.handles, ...one.handles] }), { handles: [] as string[] }))).toEqual([1, 2]);
+    expect(inTheirArea("78154", town)!.map((c) => c.id)).toEqual([7, 8, 9]);
+    // Said where, but nothing we can match: nothing is narrowed and Peter is told so. Fewer than three matches is not a list either.
+    expect(inTheirArea("close to my job", town)).toBeNull();
+    expect(inTheirArea("", town)).toBeNull();
+    const loose = robotListFor({ communityId: null, budget: 1500, beds: "2", area: "close to my job", baths: "2", move: "next month", farOut: false }, town);
+    expect(loose.handles).toHaveLength(5);
+    expect(loose).toMatchObject({ fits: true });
+    expect(loose.summary).toBe('2 bed; 2 bath (not on file, so not filtered); up to 1,500 a month; where: "close to my job" (could not be matched to a part of town, so not filtered); moving: next month');
+    expect(robotListFor({ communityId: null, budget: null, beds: null, area: "near stone oak" }, town)).toMatchObject({ fits: false });
+    expect(robotListFor({ communityId: null, budget: null, beds: null }, town)).toMatchObject({ fits: false, summary: "" });
+    expect(robotListFor({ communityId: null, budget: null, beds: null, area: "north", move: "next year", farOut: true }, town).summary).toBe('where: "north"; moving: next year (far out, low priority)');
     // What they say in a text is read the way Peter would read it; anything unclear is left alone.
     expect(wantsFromWords(["Yes please. 2 bed in San Antonio under 1500, moving Feb 1"])).toEqual({ beds: "2", budget: 1500 });
     expect(wantsFromWords(["need a two bedroom, budget is $1,650"])).toEqual({ beds: "2", budget: 1650 });
@@ -356,7 +405,7 @@ describe("what the Robot tab is given", () => {
     const w = world();
     const id = (await openRobotThread(w.store, jamie, NOON))!;
     await runRobotRound(w.store, NOON);
-    await robotReceive(w.store, id, "yes", hours(1));
+    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(1));
     await robotHeart(w.store, id, ESCORT, hours(2));
     const view = deskView(w.row(id), await w.store.lines(id), new Map([[OAKS, "The Oaks"]]));
     expect(view).toMatchObject({ name: "Jamie Rivera", phone: "(210) 555-0123", stage: "tour_wanted", stageLabel: "Wants a tour", sandbox: false, needsYou: 2 });
@@ -403,14 +452,14 @@ describe("Peter's usual open hours for a tour he takes himself", () => {
     w.store.openTimes = async (now) => openTimesFrom(week, now);
     const id = (await openRobotThread(w.store, jamie, NOON))!;
     await runRobotRound(w.store, NOON);
-    await robotReceive(w.store, id, "yes", hours(1));
+    await robotReceive(w.store, id, "next month. 2 bed downtown, under 1500", hours(1));
     await robotHeart(w.store, id, ESCORT, hours(2));
     expect(w.out(id).at(-1)).toBe("Jamie, I'll take you through Escort Ridge myself. Which works: Wednesday at 9 AM or Saturday at 11 AM?");
     expect(w.notes(id).at(-1)!.body).toContain("Times offered: Wednesday at 9 AM; Saturday at 11 AM.");
     const none = world();
     const other = (await openRobotThread(none.store, jamie, NOON))!;
     await runRobotRound(none.store, NOON);
-    await robotReceive(none.store, other, "yes", hours(1));
+    await robotReceive(none.store, other, "next month. 2 bed downtown, under 1500", hours(1));
     await robotHeart(none.store, other, ESCORT, hours(2));
     expect(none.out(other).at(-1)).toContain("I'll text you a couple of times that work.");
   });

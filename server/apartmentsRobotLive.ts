@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { apartmentCommunities, apartmentInquiries, apartmentPhotos, apartmentRobotMessages, apartmentRobotThreads, dealTeamAllowlist, type ApartmentRobotThread } from "../drizzle/schema";
-import { escortOnly } from "../shared/apartmentsRobot";
-import { ROBOT_SETTING, robotListFor, robotMode, robotTakesLead, wantsFromWords, type DeskCommunity, type RobotMode } from "../shared/apartmentsRobotDesk";
+import { escortOnly, readWants } from "../shared/apartmentsRobot";
+import { ROBOT_SETTING, robotListFor, robotMode, robotTakesLead, type DeskCommunity, type RobotMode } from "../shared/apartmentsRobotDesk";
 import { isRealRenter } from "../shared/apartmentsRobotSend";
 import { ROBOT_OPEN_HOURS_SETTING, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { marketForCity } from "./apartmentsService";
@@ -23,6 +23,12 @@ export async function currentRobotMode(): Promise<RobotMode> {
 }
 
 /** A renter's wish for an area, read for a market we cover ("near Stone Oak, San Antonio"). */
+/** A city they named in a text ("Austin", "Round Rock") decides which market the list comes from. */
+function marketFromWords(text: string): string | null {
+  const words = text.toLowerCase().replace(/[^a-z ]+/g, " ").split(/\s+/).filter(Boolean);
+  for (let size = 3; size >= 1; size -= 1) for (let index = 0; index + size <= words.length; index += 1) { const market = marketForCity(words.slice(index, index + size).join(" ")); if (market) return market; }
+  return null;
+}
 function marketFromAreas(areas: string | null): string | null {
   for (const part of (areas ?? "").split(/[,;/]| and /i)) { const market = marketForCity(part); if (market) return market; }
   return null;
@@ -42,10 +48,12 @@ export function robotDbStore(db: Db): RobotStore {
   const candidates = async (market: string): Promise<DeskCommunity[]> => {
     const rows = await db.select({
       id: apartmentCommunities.id, handle: apartmentCommunities.handle, name: apartmentCommunities.name, rentMin: apartmentCommunities.rentMin, bedsMax: apartmentCommunities.bedsMax,
+      city: apartmentCommunities.city, zip: apartmentCommunities.zip, areaLabel: apartmentCommunities.areaLabel, latText: apartmentCommunities.lat, lngText: apartmentCommunities.lng,
       sendPercent: apartmentCommunities.commissionPercent, escortPercent: apartmentCommunities.commissionEscortPercent, flat: apartmentCommunities.commissionFlat, paysLocators: apartmentCommunities.paysLocators,
     }).from(apartmentCommunities).where(and(eq(apartmentCommunities.status, "live"), eq(apartmentCommunities.market, market))).limit(6000);
     const withPhotos = new Set((await db.selectDistinct({ communityId: apartmentPhotos.communityId }).from(apartmentPhotos).where(eq(apartmentPhotos.active, true))).map((row) => row.communityId));
-    return rows.map((row) => ({ ...row, hasPhotos: withPhotos.has(row.id) }));
+    const pin = (value: string | null) => { const number = value === null || value.trim() === "" ? Number.NaN : Number(value); return Number.isFinite(number) ? number : null; };
+    return rows.map(({ latText, lngText, ...row }) => ({ ...row, lat: pin(latText), lng: pin(lngText), hasPhotos: withPhotos.has(row.id) }));
   };
   return {
     mode: currentRobotMode,
@@ -56,13 +64,13 @@ export function robotDbStore(db: Db): RobotStore {
     due: (now, limit) => db.select().from(apartmentRobotThreads).where(and(eq(apartmentRobotThreads.paused, false), lte(apartmentRobotThreads.nextCheckAt, now))).orderBy(asc(apartmentRobotThreads.nextCheckAt)).limit(limit),
     lead: async (row) => {
       if (row.inquiryId === null) return null;
-      const [inquiry] = await db.select({ consentText: apartmentInquiries.consentText, subscriberId: apartmentInquiries.subscriberId, locatorTeamId: apartmentInquiries.locatorTeamId, answers: apartmentInquiries.answers }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
+      const [inquiry] = await db.select({ consentText: apartmentInquiries.consentText, subscriberId: apartmentInquiries.subscriberId, locatorTeamId: apartmentInquiries.locatorTeamId, answers: apartmentInquiries.answers, moveInDate: apartmentInquiries.moveInDate, budget: apartmentInquiries.budget, beds: apartmentInquiries.beds, areas: apartmentInquiries.areas }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
       if (!inquiry) return null;
       // Whose lead it is, read fresh: the robot keeps only a lead with no locator, or Peter's own.
       const [locator] = inquiry.locatorTeamId ? await db.select({ email: dealTeamAllowlist.email }).from(dealTeamAllowlist).where(eq(dealTeamAllowlist.id, inquiry.locatorTeamId)).limit(1) : [];
       const robots = robotTakesLead({ subscriberId: inquiry.subscriberId, hasLocator: Boolean(inquiry.locatorTeamId), locatorEmail: locator?.email ?? null });
       // Every row in apartment_inquiries was typed in by the renter on one of our forms; nothing else writes that table.
-      return { consentText: inquiry.consentText, source: "form", subscriberId: inquiry.subscriberId, robots, needs: needsFromAnswers(inquiry.answers) };
+      return { consentText: inquiry.consentText, source: "form", subscriberId: inquiry.subscriberId, robots, needs: needsFromAnswers(inquiry.answers), form: { moveInDate: inquiry.moveInDate ? String(inquiry.moveInDate) : null, budget: inquiry.budget ?? null, beds: inquiry.beds ?? null, areas: inquiry.areas ?? null } };
     },
     lines: (threadId) => db.select().from(apartmentRobotMessages).where(eq(apartmentRobotMessages.threadId, threadId)).orderBy(asc(apartmentRobotMessages.createdAt), asc(apartmentRobotMessages.id)).limit(500),
     addLines: async (threadId, lines, now) => { if (lines.length) await db.insert(apartmentRobotMessages).values(lines.map((line) => ({ ...line, threadId, createdAt: now, settledAt: line.settledAt ?? (line.status === "practice" || line.status === "received" ? now : null) }))); },
@@ -71,13 +79,17 @@ export function robotDbStore(db: Db): RobotStore {
       await db.update(apartmentRobotMessages).set({ status: "done", settledAt: now }).where(and(eq(apartmentRobotMessages.threadId, threadId), eq(apartmentRobotMessages.direction, "note"), eq(apartmentRobotMessages.status, "open"), one));
     },
     pickList: async (row) => {
-      const [inquiry] = row.inquiryId === null ? [] : await db.select({ communityId: apartmentInquiries.communityId, budget: apartmentInquiries.budget, beds: apartmentInquiries.beds, areas: apartmentInquiries.areas }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
-      const [asked] = inquiry?.communityId ? await db.select({ market: apartmentCommunities.market }).from(apartmentCommunities).where(eq(apartmentCommunities.id, inquiry.communityId)).limit(1) : [];
-      const market = asked?.market ?? marketFromAreas(inquiry?.areas ?? null) ?? "san-antonio";
+      const [inquiry] = row.inquiryId === null ? [] : await db.select({ communityId: apartmentInquiries.communityId, budget: apartmentInquiries.budget, beds: apartmentInquiries.beds, areas: apartmentInquiries.areas, moveInDate: apartmentInquiries.moveInDate }).from(apartmentInquiries).where(eq(apartmentInquiries.id, row.inquiryId)).limit(1);
       // What they said in their own texts (newest first) comes before what the form had.
-      const theirs = await db.select({ body: apartmentRobotMessages.body }).from(apartmentRobotMessages).where(and(eq(apartmentRobotMessages.threadId, row.id), eq(apartmentRobotMessages.direction, "in"))).orderBy(desc(apartmentRobotMessages.createdAt), desc(apartmentRobotMessages.id)).limit(20);
-      const said = wantsFromWords(theirs.map((line) => line.body));
-      return robotListFor({ communityId: inquiry?.communityId ?? null, budget: said.budget ?? inquiry?.budget ?? null, beds: said.beds ?? inquiry?.beds ?? null }, await candidates(market));
+      const theirs = (await db.select({ body: apartmentRobotMessages.body }).from(apartmentRobotMessages).where(and(eq(apartmentRobotMessages.threadId, row.id), eq(apartmentRobotMessages.direction, "in"))).orderBy(desc(apartmentRobotMessages.createdAt), desc(apartmentRobotMessages.id)).limit(20)).map((line) => line.body);
+      const said = readWants(theirs);
+      const where = [said.area, inquiry?.areas ?? null].filter(Boolean).join(" ") || null;
+      const [asked] = inquiry?.communityId ? await db.select({ market: apartmentCommunities.market }).from(apartmentCommunities).where(eq(apartmentCommunities.id, inquiry.communityId)).limit(1) : [];
+      const market = asked?.market ?? marketFromAreas(inquiry?.areas ?? null) ?? marketFromWords(theirs.join(" ")) ?? "san-antonio";
+      return robotListFor({
+        communityId: inquiry?.communityId ?? null, budget: said.budget ?? inquiry?.budget ?? null, beds: said.beds ?? inquiry?.beds ?? null,
+        area: where, baths: said.baths, move: said.move ?? (inquiry?.moveInDate ? String(inquiry.moveInDate).slice(0, 10) : null), farOut: said.farOut,
+      }, await candidates(market));
     },
     community: async (handle) => {
       const [row] = await db.select({ id: apartmentCommunities.id, name: apartmentCommunities.name, status: apartmentCommunities.status, sendPercent: apartmentCommunities.commissionPercent, escortPercent: apartmentCommunities.commissionEscortPercent, flat: apartmentCommunities.commissionFlat })

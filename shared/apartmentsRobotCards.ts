@@ -17,13 +17,18 @@ import { isRealRenter, leadProblem } from "./apartmentsRobotSend";
  *  - what the Mac may report back.
  *
  * THE SITE SENDS NO EMAIL. A card leaves only when the helper on Peter's own Mac asks for approved cards and hands
- * them to his Mail app, the same way it hands texts to Messages. IT IS LOCKED OFF: while `ROBOT_CARDS_READY` is
- * false the switch reads "off" whatever is stored, no card is written and none is handed out. It is flipped only
- * after Peter's own go (a guest card gives a client's name and number to a leasing office).
+ * them to his Mail app, the same way it hands texts to Messages. While `ROBOT_CARDS_READY` is
+ * false the switch reads "off" whatever is stored, no card is written and none is handed out. It was opened on
+ * Peter's own go, Dec 29 2026 (a guest card gives a client's name and number to a leasing office; the form's
+ * agreement line says so since the same day).
  */
 
-/** False until Peter's go. While false a stored "approve" or "auto" reads as off everywhere, at once. */
-export const ROBOT_CARDS_READY: boolean = false;
+/**
+ * OPENED Dec 29 2026 on Peter's go (his words, by voice at 1:41 PM, asked whether guest cards going out on their
+ * own and the rest could be done: "Can you get all those done? You have my go on that."). The owner's switch is
+ * still what turns cards on; it starts "off". Set this back to false to shut every card off everywhere at once.
+ */
+export const ROBOT_CARDS_READY: boolean = true;
 
 export const ROBOT_CARDS_SETTING = "apartments.robotCards";
 export const CARD_MODES = ["off", "approve", "auto"] as const;

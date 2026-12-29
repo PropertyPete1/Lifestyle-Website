@@ -31,10 +31,17 @@ export const BIO_LINKS_SNAPSHOT: BioLink[] = [
     active: true,
   },
   {
+    id: 240001,
+    label: "Find Your Next Apartment (Free)",
+    url: "/apartments",
+    sortOrder: 6,
+    active: true,
+  },
+  {
     id: 90002,
     label: "Explore Our Full Website",
     url: "/",
-    sortOrder: 6,
+    sortOrder: 7,
     active: true,
   },
 ];

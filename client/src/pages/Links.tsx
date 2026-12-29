@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { SITE, isLinkVisible } from "@shared/site";
 import { BIO_LINKS_SNAPSHOT } from "@shared/bioLinksSnapshot";
 import { GUIDE_DRAW_MS } from "@shared/guideTrail";
-import { ArrowRight, BarChart3, Briefcase, CalendarDays, Facebook, Globe, House, Instagram, KeyRound, Linkedin, MapPin, Phone, Sparkles, Youtube, Zap, type LucideIcon } from "lucide-react";
+import { ArrowRight, BarChart3, Briefcase, Building2, CalendarDays, Facebook, Globe, House, Instagram, KeyRound, Linkedin, MapPin, Phone, Sparkles, Youtube, Zap, type LucideIcon } from "lucide-react";
 import {
   useNcClickTracking,
   useLeaseClickTracking,
@@ -42,6 +42,7 @@ function TikTokIcon({ className }: { className?: string }) {
 function linkIcon(url: string): LucideIcon {
   if (url === SITE.newConstructionUrl || url.startsWith("/deals")) return House;
   if (url.startsWith("/city-finder")) return MapPin;
+  if (url.startsWith("/apartments")) return Building2;
   if (url === "/") return Globe;
   if (url.startsWith("/lease")) return KeyRound;
   if (url.startsWith("/valuation")) return BarChart3;

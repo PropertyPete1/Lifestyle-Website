@@ -97,10 +97,11 @@ function world(options: { robot?: RobotMode; cards?: CardMode; lead?: (DeskLead 
   return { deps, desk, mac, store, state, threads, messages, cards, line, renter, row, notes };
 }
 
-describe("guest cards are locked off until Peter's go", () => {
-  it("the lock is shut: whatever is stored, the switch reads off", () => {
-    expect(ROBOT_CARDS_READY).toBe(false);
-    for (const stored of ["approve", "auto", "on", "live", "", null, undefined]) expect(cardMode(stored)).toBe("off");
+describe("guest cards go only through the lock and the owner's switch", () => {
+  it("the lock was opened on Peter's go (Dec 29 2026); the switch still starts off, and a shut lock reads off whatever is stored", () => {
+    expect(ROBOT_CARDS_READY).toBe(true);
+    for (const stored of ["on", "live", "", null, undefined]) expect(cardMode(stored)).toBe("off");
+    for (const stored of ["approve", "auto", "on", "live", "", null, undefined]) expect(cardMode(stored, false)).toBe("off");
   });
 
   it("once open, only the exact words turn it on", () => {

@@ -323,6 +323,13 @@
       "when": 1798519208669,
       "tag": "0045_apartment_lease_cancel",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "5",
+      "when": 1798526426595,
+      "tag": "0046_apartment_robot_cards",
+      "breakpoints": true
     }
   ]
 }

@@ -1296,3 +1296,36 @@ export const apartmentRobotMessages = mysqlTable(
 );
 export type ApartmentRobotMessage = typeof apartmentRobotMessages.$inferSelect;
 export type InsertApartmentRobotMessage = typeof apartmentRobotMessages.$inferInsert;
+
+/**
+ * A guest card the robot wrote for one community on a list it sent (queue item 16, Dec 29, 2026). One per
+ * conversation and community, ever. The site sends no email: a card leaves only when the helper on Peter's own Mac
+ * asks for approved cards and hands them to his Mail app. Team side only: no renter and no outside agent reads this.
+ */
+export const apartmentRobotCards = mysqlTable(
+  "apartment_robot_cards",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    threadId: int("thread_id").notNull(),
+    communityId: int("community_id").notNull(),
+    /** The community's name as it was when the card was written. */
+    community: varchar("community", { length: 190 }).notNull(),
+    /** The leasing office's address the card goes to. Null while none is on file (status `no_address`). */
+    toEmail: varchar("to_email", { length: 320 }),
+    subject: varchar("subject", { length: 300 }).notNull(),
+    body: text("body").notNull(),
+    /** draft: waits for Peter's tap. approved: the Mac may take it. sent: the Mac reported Mail took it. */
+    status: mysqlEnum("status", ["draft", "approved", "sent", "dropped", "no_address"]).notNull(),
+    /** Why it is where it is, in plain words, for Peter. */
+    why: varchar("why", { length: 300 }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    /** When it was approved (by his tap, or at once when cards go on their own). */
+    approvedAt: timestamp("approved_at"),
+    /** When it was last handed to the Mac. Handed out again if the Mac never reports back. */
+    handedAt: timestamp("handed_at"),
+    sentAt: timestamp("sent_at"),
+  },
+  (t) => [uniqueIndex("idx_apartment_robot_cards_once").on(t.threadId, t.communityId), index("idx_apartment_robot_cards_status").on(t.status, t.createdAt)]
+);
+export type ApartmentRobotCard = typeof apartmentRobotCards.$inferSelect;
+export type InsertApartmentRobotCard = typeof apartmentRobotCards.$inferInsert;

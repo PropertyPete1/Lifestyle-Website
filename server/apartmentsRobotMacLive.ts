@@ -5,6 +5,7 @@ import { isSandboxPhone } from "../shared/apartmentsRobotDesk";
 import { MAC_KEY_SETTING, MAC_SEEN_SETTING, wipedThread } from "../shared/apartmentsRobotMac";
 import { MAC_DOOR_MAX_BYTES, MAC_DOOR_PATH, macDoorHandler, newMacKey, type MacDoorDeps, type MacStore } from "./apartmentsRobotMac";
 import { currentRobotMode, robotDbStore } from "./apartmentsRobotLive";
+import { cardDbStore } from "./apartmentsRobotCardsLive";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 
 /**
@@ -78,6 +79,8 @@ async function doorDeps(): Promise<MacDoorDeps | null> {
     keyHash: row?.value || null,
     mac: macDbStore(db),
     desk: robotDbStore(db),
+    // Guest cards (queue item 16): nothing is written or handed out unless the cards switch is on, and it is locked off.
+    cards: cardDbStore(db),
     // One write every five minutes at most, however often the Mac asks.
     seen: async (now) => { if (now.getTime() - seenWrittenAt < 5 * 60_000) return; seenWrittenAt = now.getTime(); await setSiteSetting(MAC_SEEN_SETTING, now.toISOString()); },
   };

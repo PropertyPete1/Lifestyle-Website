@@ -61,6 +61,8 @@ import { subscriberForPage } from "./apartmentsAgentPage";
 import { agentPageStore } from "./apartmentsSubscriberRouter";
 import { ROBOT_LIVE_BUILT, ROBOT_MODES, ROBOT_SETTING, seesRobotDesk } from "../shared/apartmentsRobotDesk";
 import { ROBOT_SEND_SETTING, SEND_MODES } from "../shared/apartmentsRobotSend";
+import { CARD_MODES, ROBOT_CARDS_READY, ROBOT_CARDS_SETTING } from "../shared/apartmentsRobotCards";
+import { currentCardMode, leasingEmailCounts } from "./apartmentsRobotCardsLive";
 import { switchRobot } from "./apartmentsRobotSend";
 import { currentSendMode } from "./apartmentsRobotSendLive";
 import { currentRobotMode, openRobotThreadFor, robotHeartFor } from "./apartmentsRobotLive";
@@ -1168,6 +1170,16 @@ export const apartmentsRouter = router({
     }),
     /** The texting robot: off, or practice (it writes what it would say and nothing leaves the site). There is no live setting here. */
     robot: adminProcedure.query(async () => ({ mode: await currentRobotMode(), modes: ROBOT_MODES, liveBuilt: ROBOT_LIVE_BUILT, send: await currentSendMode(), sendModes: SEND_MODES })),
+    /**
+     * Guest cards that go out by themselves (queue item 16): off, each waits for Peter's tap, or on their own. The site
+     * sends no email; a card leaves only from the helper on his Mac, through his Mail app. Locked off until his go.
+     */
+    robotCards: adminProcedure.query(async () => ({ mode: await currentCardMode(), modes: CARD_MODES, ready: ROBOT_CARDS_READY, ...(await leasingEmailCounts(await requireDb())) })),
+    setRobotCards: adminProcedure.input(z.object({ mode: z.enum(CARD_MODES) })).mutation(async ({ input }) => {
+      if (input.mode !== "off" && !ROBOT_CARDS_READY) throw new TRPCError({ code: "BAD_REQUEST", message: "Guest cards cannot go out by themselves yet. This waits for Peter's go." });
+      await setSiteSetting(ROBOT_CARDS_SETTING, input.mode);
+      return { mode: await currentCardMode() };
+    }),
     /** How texts go once the robot is live: nothing goes, each waits for Peter's tap, or on their own. Changes nothing while the robot is off or practising. */
     setRobotSend: adminProcedure.input(z.object({ send: z.enum(SEND_MODES) })).mutation(async ({ input }) => { await setSiteSetting(ROBOT_SEND_SETTING, input.send); return { send: await currentSendMode() }; }),
     /** Live: refused until it is all built, then only with the word typed in. Turning it on clears the practice lines written to real renters first. Sends nothing. */

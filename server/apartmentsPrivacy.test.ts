@@ -15,6 +15,7 @@ import {
   hiddenTitle,
   confirmedFor,
   matchesFilters,
+  moveInSpecial,
   openPlanCount,
   planOpening,
   plansCheckedOn,
@@ -352,6 +353,19 @@ describe("filters", () => {
     expect(confirmedFor({ rentMin: null, rentByBeds: [], photos: [] }, {})).toBe(false);
     expect(confirmedFor({ rentMin: null, rentByBeds: [], photos: [{ url: "https://example.com/a.jpg" } as never] }, {})).toBe(true);
     expect(matchesFilters(apartment, { maxRent: 1100 })).toBe(false);
+  });
+
+  it("a reward for residents who refer a friend is not shown as a move-in special", () => {
+    expect(moveInSpecial("Residents earn $500 for referring a friend!")).toBeNull();
+    expect(moveInSpecial("Refer a friend and get a $500 gift card")).toBeNull();
+    expect(moveInSpecial("Up to 8 Weeks Free Base Rent!")).toBe("Up to 8 Weeks Free Base Rent!");
+    expect(moveInSpecial("UP TO 4 WEEKS FREE BASE RENT + $500 GIFT CARD!")).toBe("UP TO 4 WEEKS FREE BASE RENT + $500 GIFT CARD!");
+    expect(moveInSpecial("$500 gift card when you lease this week")).toBe("$500 gift card when you lease this week");
+    expect(moveInSpecial("6 weeks free. Residents: refer a friend for $300.")).toBe("6 weeks free. Residents: refer a friend for $300.");
+    expect(moveInSpecial("  ")).toBeNull();
+    expect(moveInSpecial(null)).toBeNull();
+    expect(toPublicApartment(fullRow({ specials: "Refer a friend, get $500" }), "named").specials).toBeNull();
+    expect(matchesFilters(toPublicApartment(fullRow({ specials: "Refer a friend, get $500" }), "named"), { special: true })).toBe(false);
   });
 
   it("keeps only second-chance communities when the renter asks for them", () => {

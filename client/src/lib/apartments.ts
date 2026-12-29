@@ -43,6 +43,12 @@ export const APARTMENTS_COPY = {
   loading: "Loading apartments…",
   loadFailed: "Apartments didn't load. Refresh the page, or tell us what you need and we'll send options.",
   count: (n: number) => (n === 1 ? "1 apartment community" : `${n.toLocaleString("en-US")} apartment communities`),
+  // With bedrooms or a budget picked: how many are confirmed on file, and how many a locator can still check.
+  countSplit: (confirmed: number, more: number) => {
+    const check = more === 0 ? "" : ` We can check ${more.toLocaleString("en-US")} more for you.`;
+    if (confirmed === 0) return `No confirmed matches for that yet.${check}`;
+    return `${confirmed === 1 ? "1 confirmed match" : `${confirmed.toLocaleString("en-US")} confirmed matches`}.${check}`;
+  },
   more: (n: number) => `Show more (${n.toLocaleString("en-US")} left)`,
   love: "Love it",
   loved: "Loved",
@@ -58,12 +64,11 @@ export const APARTMENTS_COPY = {
   // A second-chance need is picked that no listing is marked for yet. The listings stay (the outside review called
   // wiping them a bait and switch); a card above them offers a personal search. Nothing is promised the page cannot show.
   needMatchTitle: "We'll find these for you",
-  needMatchSub: (labels: string[]) => `Places that work with ${labels.length === 1 ? `a ${labels[0].toLowerCase()}` : labels.map((label) => label.toLowerCase()).join(", ")} aren't marked on the listings yet. Request a free personal search and a locator texts you the ones that fit.`,
+  needMatchSub: (_labels: string[]) => "We haven't marked these on individual listings yet. Request a free personal search and a locator texts you the places that fit your situation.",
   needMatchCta: "Request my search",
   // Places with no rent or photo on file yet sit under their own heading, below the ones with details.
   moreTitle: "More communities we can check for you",
-  moreSub: "We don't have current rent or photos for these yet. Ask about one and a locator gets you the details.",
-  mapSome: (onMap: number, total: number) => `${onMap.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} are on the map so far. The list has them all.`,
+  moreSub: "Current pricing or availability hasn't been confirmed for these yet. Ask about one and a locator gets you the details.",
   policies: { privacy: "Privacy Policy", terms: "Terms" },
   anyTitle: "Don't see the one you want?",
   anySub: "We can help with any apartment community in the area, not only the ones on this page. Tell us what you're after.",

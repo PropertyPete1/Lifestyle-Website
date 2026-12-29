@@ -268,14 +268,17 @@ export function forRenter<T extends { named: PublicApartment["named"] }>(apartme
 /**
  * A special a renter moving in can use. A community's page often lists a reward for RESIDENTS who refer a friend;
  * that is not a move-in special, so it is not shown as one and "Has a special" does not count it (found by the
- * outside review, Dec 28 2026). A line that also offers something to a new renter is kept whole.
+ * outside review, Dec 28 2026). The rest of the line is kept when it is an actual offer; marketing with no offer
+ * in it ("our offers make moving in even more rewarding") is not a special either.
  */
 export function moveInSpecial(text: string | null | undefined): string | null {
   const special = (text ?? "").trim();
   if (!special) return null;
-  const forResidents = /\brefer(?:s|red|ral|rals|ring)?\b|\bresident (?:reward|bonus|referral)/i.test(special);
-  const forNewRenters = /\b(?:weeks?|months?) free\b|\bfree (?:rent|weeks?|months?)\b|\boff\b|\bwaived?\b|\bmove.?in\b|\blook (?:and|&|n) lease\b|\bdeposit\b|\bapplication fee\b|\badmin(?:istration)? fee\b|\breduced\b|\bconcession/i.test(special);
-  return forResidents && !forNewRenters ? null : special;
+  // Sentence by sentence: one about referring a friend is dropped, whatever it pays.
+  const kept = (special.match(/[^.!?\n]+[.!?*]*\s*/g) ?? [special]).filter((part) => !/\brefer(?:s|red|ral|rals|ring)?\b|\bresident (?:reward|bonus)/i.test(part)).join("").trim();
+  if (!kept) return null;
+  // What is left has to be an actual offer: an amount, something free, or a named special. Marketing with no offer is not one.
+  return /\d|\bfree\b|\bspecials?\b|\b(?:one|two|three|half)\b|½/i.test(kept) ? kept : null;
 }
 
 export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, extras: PresentExtras = {}): PublicApartment {

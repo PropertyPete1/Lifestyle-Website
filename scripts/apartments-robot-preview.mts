@@ -230,9 +230,20 @@ for (const width of [1440, 1024, 390]) {
   await page.click(`${t} [data-robot-quick="Yes"]`);
   await untilList(t, 2);
   await shot("list");
+  // Words typed on a card stay when the desk is read again and the card moves out of "Needs you" and back.
+  await page.fill(`${t} [data-robot-reply-box="true"] input`, "half typed");
+  while (await page.locator(`${t} [data-robot-note-done="true"]`).count()) {
+    const left = await page.locator(`${t} [data-robot-note-done="true"]`).count();
+    await page.click(`${t} [data-robot-note-done="true"] >> nth=0`);
+    await page.waitForFunction(([sel, n]) => document.querySelectorAll(`${sel} [data-robot-note-done="true"]`).length < (n as number), [t, left] as const);
+  }
+  await page.waitForSelector(`section[aria-label="Conversations"] ${t}`);
+  expectThat((await page.inputValue(`${t} [data-robot-reply-box="true"] input`)) === "half typed", "a reply being typed must stay when the card leaves Needs you");
   await page.click(`${t} [data-robot-heart="${"a".repeat(16)}"]`);
   await page.waitForSelector(`${t} [data-robot-note="open"]`);
   await page.waitForSelector(`${t} [data-robot-tour="true"]`);
+  expectThat((await page.inputValue(`${t} [data-robot-reply-box="true"] input`)) === "half typed", "a reply being typed must stay when the card moves");
+  await page.fill(`${t} [data-robot-reply-box="true"] input`, "");
   const tomorrow = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   await page.fill(`${t} [data-robot-tour-time="true"]`, `${tomorrow}T14:00`);
   await page.click(`${t} [data-robot-tour-save="true"]`);

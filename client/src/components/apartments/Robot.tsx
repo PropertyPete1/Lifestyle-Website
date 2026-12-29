@@ -101,9 +101,17 @@ function GuestCards({ cards, busy, onCard }: { cards: Thread["cards"]; busy: boo
   </div>;
 }
 
-function Conversation({ thread, refresh, live }: { thread: Thread; refresh: () => void; live: boolean }) {
-  const [reply, setReply] = useState("");
-  const [tourAt, setTourAt] = useState("");
+/** What is typed on a conversation and not yet saved. Kept by the desk, not by the card: a card moves
+ *  between "Needs you" and "Everyone else" when the desk is read again, and a card that moves is built
+ *  anew, so a time or a reply typed on it would be lost. */
+type Draft = { reply: string; tourAt: string };
+const NO_DRAFT: Draft = { reply: "", tourAt: "" };
+
+function Conversation({ thread, refresh, live, draft, onDraft }: { thread: Thread; refresh: () => void; live: boolean; draft: Draft; onDraft: (change: Partial<Draft>) => void }) {
+  const reply = draft.reply;
+  const tourAt = draft.tourAt;
+  const setReply = (value: string) => onDraft({ reply: value });
+  const setTourAt = (value: string) => onDraft({ tourAt: value });
   const onError = (error: { message?: string }) => toast.error(error.message || "That did not save.");
   const act = trpc.apartments.robot.act.useMutation({ onSuccess: refresh, onError });
   const send = trpc.apartments.robot.practiceReply.useMutation({ onSuccess: () => { setReply(""); refresh(); }, onError });
@@ -185,6 +193,9 @@ export function Robot() {
   const desk = trpc.apartments.robot.desk.useQuery(undefined, { staleTime: 10_000, retry: false });
   const refresh = () => { void utils.apartments.robot.desk.invalidate(); };
   const [name, setName] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const draftOf = (id: Thread["id"]) => drafts[String(id)] ?? NO_DRAFT;
+  const draftFor = (id: Thread["id"]) => (change: Partial<Draft>) => setDrafts((all) => ({ ...all, [String(id)]: { ...(all[String(id)] ?? NO_DRAFT), ...change } }));
   const add = trpc.apartments.robot.practiceRenter.useMutation({ onSuccess: () => { setName(""); toast.success("Practice renter added."); refresh(); }, onError: (error) => toast.error(error.message || "That did not save.") });
 
   if (desk.isLoading) return <p className="mt-6 text-sm text-muted-foreground">Loading the robot's desk…</p>;
@@ -222,11 +233,11 @@ export function Robot() {
 
     {mine.length > 0 && <section className="mt-6" aria-label="Needs you">
       <h2 className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Needs you · {data.needsYou}</h2>
-      <div className="mt-2 grid gap-4 xl:grid-cols-2">{mine.map((thread) => <Conversation key={thread.id} thread={thread} refresh={refresh} live={live} />)}</div>
+      <div className="mt-2 grid gap-4 xl:grid-cols-2">{mine.map((thread) => <Conversation key={thread.id} thread={thread} refresh={refresh} live={live} draft={draftOf(thread.id)} onDraft={draftFor(thread.id)} />)}</div>
     </section>}
     {rest.length > 0 && <section className="mt-6" aria-label="Conversations">
       <h2 className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{mine.length > 0 ? "Everyone else" : "Conversations"} · {rest.length}</h2>
-      <div className="mt-2 grid gap-4 xl:grid-cols-2">{rest.map((thread) => <Conversation key={thread.id} thread={thread} refresh={refresh} live={live} />)}</div>
+      <div className="mt-2 grid gap-4 xl:grid-cols-2">{rest.map((thread) => <Conversation key={thread.id} thread={thread} refresh={refresh} live={live} draft={draftOf(thread.id)} onDraft={draftFor(thread.id)} />)}</div>
     </section>}
   </div>;
 }

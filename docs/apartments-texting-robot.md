@@ -90,6 +90,62 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
      Terminal given "Full Disk Access" (so the helper can read replies), the Mac awake, then
      `node apartments-robot-mac-helper.mjs --live`. None of this has run on a real Mac.
 
+6. **Guest cards that go out by themselves (queue item 16).** BUILT Dec 29 and LOCKED OFF (`ROBOT_CARDS_READY` in
+   `shared/apartmentsRobotCards.ts` is false, so the switch reads "off" whatever is stored, no card is written and
+   none is handed out). Peter, Dec 28: "when you send the list of apartments you need to send a guest card to every
+   single one of those apartment complexes". No email has been sent; it has never run on a real Mac.
+   - **The site sends no email.** It writes the cards and keeps them. A card leaves only when the helper on his Mac
+     (started with `--live --cards`) asks for approved cards and hands each one to the Mail app on that Mac, which
+     sends it from his own work email. Same shape as texts: the Mac asks, the site answers, the site never calls out.
+   - **When a card is written:** the moment his Mac reports that a renter's LIST text really went (the text that
+     holds their list link). One card for each live community on that list; never a second card for the same
+     community in the same conversation; a later list only adds cards for the new communities. A hello, a nudge, a
+     practice renter, a renter who said stop, an outside agent's lead and another locator's lead get none.
+   - **What a card says:** Steven's own guest card from Tools, word for word (`guestCardText`), for Lifestyle Design
+     Realty, with Peter as the referring agent and what the renter typed on our form (name, phone, email, move-in
+     date, budget, bedrooms). No pay figure is read or written anywhere in this path; a test holds that.
+   - **Where it goes:** the community's leasing email on file, and only when it is ONE plain address (a comma, a
+     second address, a name in brackets or a line break is refused, on the site and again on the Mac). A community
+     with no leasing email gets a card marked "No leasing email on file" so he can see which; it is filled in by
+     itself if an address is on file the next time a list goes out.
+   - **Two ways, his to pick on `/apartments/admin` ("Guest cards by themselves"), both off until the lock opens:**
+     "I approve each guest card" (each waits on the Robot tab: Read the card, Send it, Take it back, Throw away) and
+     "Guest cards go on their own".
+   - **Checked again at the moment a card is handed to the Mac:** the robot is live, the cards switch is on, a real
+     renter whose form entry and agreement are still on file and who is still the robot's lead, never after stop
+     (the card is thrown away), not paused, 9 AM to 8 PM Central, the approval under 12 hours old (older goes back
+     to waiting for a tap), five a call, 25 a day at most. "Sent" is taken only for a card this site handed out.
+   - **On the Mac:** each card goes to Mail once. A send that was started and never finished is NOT tried again
+     (reported failed; he looks in Mail's Sent box). No card goes in a round in which a renter's new text came in,
+     or when new texts cannot be read: the site reads their text first, because it may be a STOP. Without `--cards`
+     the helper knows nothing of Mail, so the copy already on his Mac behaves exactly as before.
+   - **The tour:** when the card for the community a renter wants to see has gone, the conversation is marked
+     "guest card sent" by itself (the rule "no tour is confirmed before the guest card is out" still holds; it is
+     the Mac's report that marks it). "Guest card sent" on the Robot tab stays for cards he sends by hand.
+   - Files: `shared/apartmentsRobotCards.ts` (rules), `server/apartmentsRobotCards.ts`,
+     `server/apartmentsRobotCardsLive.ts`, the door in `server/apartmentsRobotMac.ts`, the helper's Mail step in
+     `scripts/apartments-robot-mac-helper.mjs`; tests `server/apartmentsRobotCards.test.ts` (29) and 7 more in
+     `server/apartmentsRobotHelper.test.ts`; walkthrough `scripts/apartments-robot-cards-preview.mts`; migration 0046
+     (one new table, `apartment_robot_cards`).
+   - **Before the lock is opened (none of it for a build run):**
+     1. Leasing emails. On Dec 26, 0 paying communities had one on file, so today almost every card would say "No
+        leasing email on file". They come from the sheet's Contact columns or the Edit sheet in the office. The
+        owner's page shows the count ("N of 128 paying communities have a leasing email on file").
+     2. His Mac: the Mail app signed in to peter@lifestyledesignrealty.com; the new helper file copied over the old
+        one; macOS will ask once to let the helper control Mail. NOT verified: the AppleScript lines for Mail
+        (`make new outgoing message`, `sender:`, `send`), written from Apple's Mail scripting terms and never run.
+     3. The broker's word on the form's consent line (see below).
+     4. His go in the main chat. Then: set `ROBOT_CARDS_READY` to true (and the first test in
+        `server/apartmentsRobotCards.test.ts`), deploy with `drizzle-kit migrate`, pick "I approve each guest card",
+        and send the first real card to an address of his own before any leasing office gets one.
+   - **For Peter and Steven to decide (not a lawyer's view):** a guest card gives the renter's name, phone and email
+     to every community on their list. The form's consent line today is about calls and texts from us; it does not
+     say their details are passed to the communities we send them. Worth one plain line on the form ("we share your
+     name and contact details with the communities we refer you to") before cards go by themselves.
+   - Calls made for Peter to overrule: every community on the list gets a card, paying or not; cards go 9 AM to
+     8 PM Central like texts; 25 a day; a renter Peter took over himself still gets their cards; cards are written
+     only for lists that go out AFTER the switch is on (earlier lists get none).
+
 ## What it texts, in Peter's voice (Dec 28, 2026; his to change)
 
 Peter: the robot "needs to make sure it acts like me". These go from his own phone, so they are short and in the

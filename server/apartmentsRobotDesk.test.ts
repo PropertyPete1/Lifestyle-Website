@@ -4,7 +4,7 @@ import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/sch
 import { APARTMENTS_CONSENT_TEXT } from "../shared/apartments";
 import { ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY } from "../shared/apartmentsRobot";
 import {
-  ROBOT_MODES, ROBOT_PRACTICE_LINK, SANDBOX_PHONES, deskView, handBack, isSandboxPhone, nextOpening, robotListFor, robotMode, robotTakesLead, seesRobotDesk, startsToday, tourTimeText, wantsFromWords,
+  ROBOT_MODES, ROBOT_PRACTICE_LINK, SANDBOX_PHONES, deskView, handBack, isSandboxPhone, listNoteForPeter, nextOpening, robotListFor, robotMode, robotTakesLead, seesRobotDesk, startsToday, tourTimeText, wantsFromWords,
   type DeskCommunity, type DeskLead, type ListPick, type RobotMode,
 } from "../shared/apartmentsRobotDesk";
 import { CLOSED_WEEK, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
@@ -185,7 +185,12 @@ describe("when the renter writes", () => {
     const { w, id } = await started();
     await robotReceive(w.store, id, "Yes please", hours(1));
     expect(w.row(id)).toMatchObject({ stage: "list_sent", listPicks: JSON.stringify([OAKS, ESCORT]), listToken: null });
-    const line = w.messages.at(-1)!;
+    const line = w.messages.filter((message) => message.direction === "out").at(-1)!;
+    // Peter, Dec 28 2026: the list text asks them to say who sent them, and he is told at once who needs him along and that every complex needs a guest card.
+    expect(line.body).toContain("tell them Peter Allen with Lifestyle Design Realty sent you");
+    const note = w.notes(id).at(-1)!;
+    expect(note.body).toMatch(/^Jamie Rivera's list: The Oaks, Escort Ridge\./);
+    expect(note.body).toMatch(/Guest cards: all 2 need one/);
     expect(line.body).toContain(ROBOT_PRACTICE_LINK);
     expect(line.body).not.toMatch(/https?:/);
     expect(line.why).toContain("The Oaks, Escort Ridge");
@@ -354,7 +359,7 @@ describe("what the Robot tab is given", () => {
     await robotReceive(w.store, id, "yes", hours(1));
     await robotHeart(w.store, id, ESCORT, hours(2));
     const view = deskView(w.row(id), await w.store.lines(id), new Map([[OAKS, "The Oaks"]]));
-    expect(view).toMatchObject({ name: "Jamie Rivera", phone: "(210) 555-0123", stage: "tour_wanted", stageLabel: "Wants a tour", sandbox: false, needsYou: 1 });
+    expect(view).toMatchObject({ name: "Jamie Rivera", phone: "(210) 555-0123", stage: "tour_wanted", stageLabel: "Wants a tour", sandbox: false, needsYou: 2 });
     expect(view.list).toEqual([{ handle: OAKS, name: "The Oaks" }, { handle: ESCORT, name: "Removed community" }]);
     expect(view.tour).toEqual({ community: "Escort Ridge", escortOnly: true, guestCardSent: false, when: null });
     expect(JSON.stringify(view)).not.toMatch(/percent|commission|bonus|\d\s?%|\$\s?\d/i);
@@ -408,5 +413,31 @@ describe("Peter's usual open hours for a tour he takes himself", () => {
     await robotReceive(none.store, other, "yes", hours(1));
     await robotHeart(none.store, other, ESCORT, hours(2));
     expect(none.out(other).at(-1)).toContain("I'll text you a couple of times that work.");
+  });
+});
+
+describe("the note Peter gets when a list goes out", () => {
+  const c = (id: number, name: string, pay: { send?: number; escort?: number; flat?: number }) => ({ id, handle: id.toString(16).padStart(16, "0"), name, sendPercent: pay.send ?? null, escortPercent: pay.escort ?? null, flat: pay.flat ?? null, paysLocators: "yes" as const, hasPhotos: true, rentMin: 1200, bedsMax: 2 });
+
+  it("names who needs him along and who pays more with him there, with no number", () => {
+    const list = robotListFor({ communityId: null, budget: null, beds: null }, [c(1, "Send Only Flats", { send: 100 }), c(2, "Go Along Ridge", { escort: 125 }), c(3, "Better Together Lofts", { send: 75, escort: 100 }), c(4, "Flat Fee Court", { flat: 500, escort: 50 })]);
+    expect(list.goAlong).toEqual(["Go Along Ridge"]);
+    expect(list.betterAlong).toEqual(["Better Together Lofts"]);
+    const note = listNoteForPeter("Jamie Rivera", list);
+    expect(note).toContain("You have to go with them to: Go Along Ridge");
+    expect(note).toContain("Worth going along to: Better Together Lofts.");
+    expect(note).toContain("Guest cards: all 4 need one");
+    expect(note).not.toMatch(/\d\s?%|\$\s?\d|commission|bonus|percent/i);
+  });
+
+  it("says so plainly when nobody needs him along", () => {
+    const note = listNoteForPeter("Jamie Rivera", { handles: ["a"], names: ["Send Only Flats"], goAlong: [], betterAlong: [] });
+    expect(note).toBe("Jamie Rivera's list: Send Only Flats. None of these needs you along. Guest cards: this complex needs one before the client calls or walks in.");
+  });
+
+  it("never reaches the renter: it is a note, and the list text names no community and no pay", async () => {
+    const { robotTexts } = await import("../shared/apartmentsRobot");
+    const text = robotTexts.list({ name: "Jamie Rivera" }, { url: "[list link]", count: 4 });
+    expect(text).not.toMatch(/Go Along|along|escort|guest card/i);
   });
 });

@@ -252,32 +252,76 @@ function InquireSheet({ apartment, consentText, params, needs, onClose }: { apar
   </Sheet>;
 }
 
-/** Pins for the communities in view. If the map cannot load, the list stays as it was and a line says so. */
-function ApartmentsMap({ apartments, onOpen, tall = false }: { apartments: PublicApartment[]; onOpen: (handle: string) => void; tall?: boolean }) {
+/** One general area on the map: every hidden community that shares a centre. */
+export type MapArea = { key: string; lat: number; lng: number; miles: number; handles: string[]; place: string };
+const areaKeyOf = (apartment: Pick<PublicApartment, "lat" | "lng">) => `${apartment.lat},${apartment.lng}`;
+
+/**
+ * The map. While names are hidden (Peter, Dec 28 2026: a radius, like the builder site, never a spot) it shows
+ * shaded circles, one per general area with how many apartments are in it, and no pin anywhere; a tap on a
+ * circle shows that area's apartments in the list. Once names are shown (a list a locator sent) it shows pins.
+ * If the map cannot load, the list stays as it was and a line says so.
+ */
+function ApartmentsMap({ apartments, onOpen, onArea, picked = null, tall = false }: { apartments: PublicApartment[]; onOpen: (handle: string) => void; onArea?: (area: MapArea) => void; picked?: string | null; tall?: boolean }) {
   const [unavailable, setUnavailable] = useState(false);
   const mapRef = useRef<google.maps.Map | null>(null);
   const markers = useRef<google.maps.marker.AdvancedMarkerElement[]>([]);
-  const placed = useMemo(() => apartments.filter((apartment) => apartment.lat !== null && apartment.lng !== null).slice(0, 600), [apartments]);
+  const circles = useRef<google.maps.Circle[]>([]);
+  const placed = useMemo(() => apartments.filter((apartment) => apartment.lat !== null && apartment.lng !== null).slice(0, 4000), [apartments]);
+  const pins = useMemo(() => placed.filter((apartment) => apartment.areaMiles === null).slice(0, 600), [placed]);
+  const areas = useMemo(() => {
+    const byKey = new Map<string, MapArea>();
+    for (const apartment of placed) {
+      if (apartment.areaMiles === null) continue;
+      const key = areaKeyOf(apartment);
+      const area = byKey.get(key) ?? { key, lat: apartment.lat!, lng: apartment.lng!, miles: apartment.areaMiles, handles: [], place: apartment.areaLabel?.trim() || apartment.city };
+      area.handles.push(apartment.handle);
+      byKey.set(key, area);
+    }
+    return Array.from(byKey.values());
+  }, [placed]);
   const draw = () => {
     const map = mapRef.current;
     if (!map || !window.google?.maps?.marker) return;
     markers.current.forEach((marker) => { marker.map = null; });
+    circles.current.forEach((circle) => circle.setMap(null));
     markers.current = [];
-    if (!placed.length) return;
+    circles.current = [];
+    if (!pins.length && !areas.length) return;
     const bounds = new window.google.maps.LatLngBounds();
-    for (const apartment of placed) {
+    for (const area of areas) {
+      const centre = { lat: area.lat, lng: area.lng };
+      const chosen = picked === area.key;
+      const open = () => (area.handles.length === 1 && !onArea ? onOpen(area.handles[0]) : onArea ? onArea(area) : onOpen(area.handles[0]));
+      const circle = new window.google.maps.Circle({ map, center: centre, radius: area.miles * 1609.344, fillColor: "#d3a63e", fillOpacity: chosen ? 0.34 : 0.18, strokeColor: "#836324", strokeOpacity: 0.9, strokeWeight: chosen ? 3 : 1.5, clickable: true });
+      circle.addListener("click", open);
+      circles.current.push(circle);
+      // The number in the middle is a count, not a place: it sits on the centre every apartment in the area shares.
+      const count = document.createElement("div");
+      count.textContent = String(area.handles.length);
+      count.setAttribute("data-area-count", String(area.handles.length));
+      count.style.cssText = "min-width:30px;height:30px;padding:0 8px;border-radius:999px;background:#836324;color:#fff;font:600 13px/30px system-ui,sans-serif;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.25);cursor:pointer;transform:translateY(50%)";
+      const marker = new window.google.maps.marker.AdvancedMarkerElement({ map, position: centre, content: count, title: `${area.handles.length} in this area, near ${area.place}` });
+      marker.addListener("click", open);
+      markers.current.push(marker);
+      const reach = area.miles / 69;
+      bounds.extend({ lat: area.lat + reach, lng: area.lng + reach });
+      bounds.extend({ lat: area.lat - reach, lng: area.lng - reach });
+    }
+    for (const apartment of pins) {
       const position = { lat: apartment.lat!, lng: apartment.lng! };
       const marker = new window.google.maps.marker.AdvancedMarkerElement({ map, position, title: apartment.title });
       marker.addListener("click", () => onOpen(apartment.handle));
       markers.current.push(marker);
       bounds.extend(position);
     }
-    if (placed.length === 1) { map.setCenter(bounds.getCenter()); map.setZoom(13); } else map.fitBounds(bounds, 48);
+    if (pins.length === 1 && !areas.length) { map.setCenter(bounds.getCenter()); map.setZoom(13); } else map.fitBounds(bounds, 48);
   };
-  useEffect(draw, [placed]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(draw, [pins, areas, picked]); // eslint-disable-line react-hooks/exhaustive-deps
   if (unavailable) return <p className="rounded-xl border border-border bg-card px-4 py-6 text-center text-sm text-muted-foreground" data-apartments-map="unavailable">{APARTMENTS_COPY.mapUnavailable}</p>;
   return <div className="overflow-hidden rounded-2xl border border-border" data-apartments-map="true">
     <MapView className={tall ? "h-[calc(100dvh-2rem)] min-h-[420px]" : "h-[60dvh] min-h-[360px]"} initialCenter={{ lat: 29.4252, lng: -98.4946 }} initialZoom={10} onMapReady={(map) => { mapRef.current = map; draw(); }} onUnavailable={() => setUnavailable(true)} />
+    {areas.length > 0 && <p className="border-t border-border bg-card px-4 py-2 text-xs text-gold" data-apartments-area-note="true">{APARTMENTS_COPY.areaOnly(areas[0].miles)}</p>}
     {placed.length < apartments.length && <p className="border-t border-border bg-card px-4 py-2 text-xs text-muted-foreground">{APARTMENTS_COPY.mapPartial(placed.length, apartments.length)}</p>}
   </div>;
 }
@@ -307,17 +351,22 @@ export default function Apartments() {
   const [asking, setAsking] = useState<{ handle: string | null } | null>(null);
   const [here, setHere] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
+  /** The general area picked on the map: the list then shows only the apartments in it. */
+  const [area, setArea] = useState<MapArea | null>(null);
   const wide = useWide();
 
   const all = (query.data?.apartments ?? []) as PublicApartment[];
   const needs = Object.fromEntries(NEED_KEYS.map((key) => [key, Boolean(filters[key])])) as Needs;
   const matches = useMemo(() => {
-    const kept = all.filter((apartment) => matchesFilters(apartment, filters));
+    const kept = all.filter((apartment) => matchesFilters(apartment, filters) && (!area || area.handles.includes(apartment.handle)));
     if (!here) return kept.map((apartment) => ({ apartment, miles: null as number | null }));
     return kept.map((apartment) => ({ apartment, miles: apartment.lat !== null && apartment.lng !== null ? distanceMiles(here, { lat: apartment.lat, lng: apartment.lng }) : null }))
       .sort((a, b) => (a.miles ?? Number.POSITIVE_INFINITY) - (b.miles ?? Number.POSITIVE_INFINITY));
-  }, [all, filters, here]);
-  useEffect(() => setShown(PAGE), [filters, here]);
+  }, [all, filters, here, area]);
+  useEffect(() => setShown(PAGE), [filters, here, area]);
+  // A filter change can empty the picked area: the pick is dropped rather than leaving the renter on an empty list.
+  useEffect(() => { if (area && !all.some((apartment) => area.handles.includes(apartment.handle) && matchesFilters(apartment, filters))) setArea(null); }, [filters, all]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mapApartments = useMemo(() => all.filter((apartment) => matchesFilters(apartment, filters)), [all, filters]);
 
   const markets = useMemo(() => APARTMENT_MARKETS.filter((market) => all.some((apartment) => apartment.market === market)), [all]);
   const byHandle = (handle: string | null) => (handle ? all.find((apartment) => apartment.handle === handle) ?? null : null);
@@ -421,8 +470,12 @@ export default function Apartments() {
 
       {/* Wide screens: the map stays put on the left and the list scrolls on the right. Phones: one at a time, by the List / Map switch. */}
       {matches.length > 0 && <div className={wide ? "mt-4 grid grid-cols-[minmax(0,52%)_minmax(0,1fr)] items-start gap-5" : "mt-4"} data-apartments-layout={wide ? "split" : "single"}>
-        {(wide || view === "map") && <div className={wide ? "sticky top-4" : ""}><ApartmentsMap apartments={matches.map((match) => match.apartment)} onOpen={setOpen} tall={wide} /></div>}
+        {(wide || view === "map") && <div className={wide ? "sticky top-4" : ""}><ApartmentsMap apartments={mapApartments} onOpen={setOpen} onArea={(next) => { setArea((current) => (current?.key === next.key ? null : next)); if (!wide) setView("list"); }} picked={area?.key ?? null} tall={wide} /></div>}
         {(wide || view === "list") && <div className="min-w-0">
+          {area && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gold/60 bg-card px-4 py-3" data-apartments-area-picked={String(matches.length)}>
+            <p className="min-w-0 break-words text-sm font-semibold text-foreground">{APARTMENTS_COPY.areaPicked(matches.length, area.place)}</p>
+            <button type="button" onClick={() => setArea(null)} className="min-h-11 shrink-0 text-sm font-semibold text-gold underline underline-offset-2" data-apartments-area-clear="true">{APARTMENTS_COPY.areaClear}</button>
+          </div>}
           <div className="grid gap-4" data-apartments-grid="true">
             {matches.slice(0, shown).map(({ apartment, miles }) => <Card key={apartment.handle} apartment={apartment} miles={miles} onOpen={() => setOpen(apartment.handle)} onAsk={() => setAsking({ handle: apartment.handle })} loved={lovedNow.includes(apartment.handle)} onLove={onLove ? (value) => onLove(apartment.handle, value) : undefined} />)}
           </div>

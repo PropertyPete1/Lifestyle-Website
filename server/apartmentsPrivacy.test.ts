@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest";
 import { apartmentCommunities, type ApartmentCommunity } from "../drizzle/schema";
 import {
   APARTMENT_INTERNAL_COLUMNS,
+  AREA_RADIUS_MILES,
+  AREA_SQUARE_DEGREES,
+  areaCentre,
+  withoutName,
   APARTMENT_LOCATOR_ONLY_COLUMNS,
   APARTMENT_PUBLIC_COLUMNS,
   APARTMENT_REVEAL_COLUMNS,
@@ -160,9 +164,61 @@ describe("what a renter receives", () => {
     for (const secret of [SECRET.name, SECRET.managementCompany, SECRET.address, SECRET.zip, SECRET.websiteUrl, SECRET.phone]) expect(json).not.toContain(secret);
     expect(hidden.named).toBeNull();
     expect(hidden.title).toBe("Apartments in Stone Oak");
-    expect(hidden.lat).toBe(29.63);
-    expect(hidden.lng).toBe(-98.49);
+    // A general area, not a rounded copy of its own position: the centre of the map square it sits in.
+    expect(hidden.lat).toBe(29.62);
+    expect(hidden.lng).toBe(-98.5);
+    expect(hidden.areaMiles).toBe(AREA_RADIUS_MILES);
     expect(json).not.toContain("634512");
+    expect(json).not.toContain("492377");
+    expect(json).not.toContain("29.63");
+  });
+
+  // Peter, Dec 28 2026: like the builder site, a renter sees a radius, never a spot ("we aren't free information").
+  it("sends every hidden community in one map square the very same centre, so nothing places it inside the circle", () => {
+    const spots = [["29.600001", "-98.519999"], ["29.620000", "-98.500000"], ["29.639999", "-98.480001"], ["29.634512", "-98.492377"]];
+    const sent = spots.map(([lat, lng]) => toPublicApartment(fullRow({ lat, lng }), "hidden"));
+    expect(new Set(sent.map((one) => `${one.lat},${one.lng}`))).toEqual(new Set(["29.62,-98.5"]));
+    // The next square over is a different area.
+    expect(toPublicApartment(fullRow({ lat: "29.640001", lng: "-98.492377" }), "hidden").lat).toBe(29.66);
+    // No position on file: no area, no circle.
+    const nowhere = toPublicApartment(fullRow({ lat: null, lng: null }), "hidden");
+    expect([nowhere.lat, nowhere.lng, nowhere.areaMiles]).toEqual([null, null, null]);
+    expect(areaCentre(Number.NaN, 1)).toBeNull();
+  });
+
+  it("draws a circle big enough to hold the community anywhere in Texas", () => {
+    const miles = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
+      const rad = Math.PI / 180;
+      const h = Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lng - a.lng) * rad) / 2) ** 2;
+      return 3958.8 * 2 * Math.asin(Math.sqrt(h));
+    };
+    let farthest = 0;
+    for (let lat = 25.85; lat <= 36.5; lat += 0.0437) for (let lng = -106.6; lng <= -93.5; lng += 0.0719) {
+      // The corners of a square are the farthest points from its centre.
+      const corner = { lat: Math.floor(lat / AREA_SQUARE_DEGREES) * AREA_SQUARE_DEGREES + 1e-9, lng: Math.floor(lng / AREA_SQUARE_DEGREES) * AREA_SQUARE_DEGREES + 1e-9 };
+      const centre = areaCentre(corner.lat, corner.lng)!;
+      farthest = Math.max(farthest, miles(corner, centre));
+    }
+    expect(farthest).toBeLessThan(AREA_RADIUS_MILES);
+    expect(farthest).toBeGreaterThan(1.5);
+  });
+
+  it("keeps the community's name out of photo captions, specials and floor plan names while hidden", () => {
+    const row = fullRow({ specials: "Welcome to ZZNAME Residences! 6 weeks free at the ZZNAME residences." });
+    const extras = { photos: [{ url: "/api/apartments/photo/1", caption: "ZZNAME Residences pool deck", kind: "amenity" as const }], floorplans: [{ id: 1, communityId: 1, name: "ZZNAME A1", beds: 1, baths: "1", sqft: 650, rentMin: 1200, rentMax: null, availableCount: null, availableFrom: null, sourceKey: null, createdAt: new Date(), updatedAt: new Date() }] as never };
+    const hidden = toPublicApartment(row, "hidden", extras);
+    expect(JSON.stringify(hidden)).not.toMatch(/zzname/i);
+    expect(hidden.specials).toBe("Welcome to this community! 6 weeks free at this community.");
+    expect(hidden.photos).toEqual([{ url: "/api/apartments/photo/1", caption: null, kind: "amenity" }]);
+    expect(hidden.floorplans[0].name).toBe("this community A1");
+    // Once named (a list a locator sent), everything reads as the community wrote it.
+    const named = toPublicApartment(row, "named", extras);
+    expect(named.specials).toContain("ZZNAME Residences");
+    expect(named.photos[0].caption).toBe("ZZNAME Residences pool deck");
+    expect(named.areaMiles).toBeNull();
+    expect(withoutName("6 weeks free", "ZZNAME Residences")).toBe("6 weeks free");
+    expect(withoutName(null, "ZZNAME Residences")).toBeNull();
+    expect(withoutName("Go big", "Go")).toBe("Go big");
   });
 
   it("gives the name and address once named", () => {

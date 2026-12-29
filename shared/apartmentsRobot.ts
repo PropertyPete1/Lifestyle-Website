@@ -120,8 +120,13 @@ export const robotTexts = {
   /** The hello for someone who marked a second-chance need: no list is offered, a person picks their places. */
   helloNeeds: (lead: Pick<RobotLead, "name">, voice: RobotVoice = PETER_VOICE) =>
     `Hi ${firstName(lead.name)}, it's ${voice.agentFirstName} with ${voice.brokerage}. Got your apartment request. I'll pull the places that fit your situation and text you shortly.`,
-  list: (lead: Pick<RobotLead, "name">, input: { url: string; count: number }) =>
-    `${firstName(lead.name)}, here ${input.count === 1 ? "is one" : `are ${input.count}`} I'd look at: ${input.url} Tap the heart on any you like and I'll set up a tour.`,
+  /**
+   * The list, and how we work (Peter, Dec 28 2026: "texting the client how we operate ... to put our name on the
+   * referral spot"). The list names the communities, so the same text asks them to say who sent them.
+   */
+  list: (lead: Pick<RobotLead, "name">, input: { url: string; count: number }, voice: RobotVoice = PETER_VOICE) =>
+    `${firstName(lead.name)}, here ${input.count === 1 ? "is one" : `are ${input.count}`} I'd look at: ${input.url} Heart any you like and I'll set up a tour. ${robotTexts.referral(voice)}`,
+  referral: (voice: RobotVoice = PETER_VOICE) => `If you call or visit one, tell them ${voice.agentFullName} with ${voice.brokerage} sent you.`,
   nudge: (lead: Pick<RobotLead, "name">, input: { url: string | null }) =>
     input.url ? `Hey ${firstName(lead.name)}, any of these catch your eye? ${input.url}` : `Hey ${firstName(lead.name)}, still looking for a place? Say yes and I'll send a few.`,
   who: (voice: RobotVoice = PETER_VOICE) => `It's ${voice.agentFullName} with ${voice.brokerage}. I'm a licensed Texas agent and I help with apartments and tours. Want me to call you?`,
@@ -130,7 +135,7 @@ export const robotTexts = {
   stopped: (_voice: RobotVoice = PETER_VOICE) => `Got it, I won't text you again. Take care.`,
   restarted: (_voice: RobotVoice = PETER_VOICE) => `Sounds good, I'll keep you posted.`,
   help: (voice: RobotVoice = PETER_VOICE) => `It's ${voice.agentFullName} with ${voice.brokerage}. Text me your question and I'll get you an answer.`,
-  askTourTime: (lead: Pick<RobotLead, "name">, community: string) => `Good pick, ${firstName(lead.name)}. I'll let ${community} know you're coming through me. What day and time work for a tour?`,
+  askTourTime: (lead: Pick<RobotLead, "name">, community: string) => `Good pick, ${firstName(lead.name)}. I'll let ${community} know you're coming through me. On the application, put my name where it asks who referred you. What day and time work for a tour?`,
   escortTimes: (lead: Pick<RobotLead, "name">, input: { community: string; times: string[] }, _voice: RobotVoice = PETER_VOICE) =>
     input.times.length ? `${firstName(lead.name)}, I'll take you through ${input.community} myself. Which works: ${joinNames(input.times)}?` : `${firstName(lead.name)}, I'll take you through ${input.community} myself. I'll text you a couple of times that work.`,
   tourSet: (input: { community: string; when: string }) => `You're set: ${input.community}, ${input.when}. Bring a photo ID. Text me if anything changes.`,

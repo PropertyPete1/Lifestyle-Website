@@ -241,7 +241,8 @@ for (const width of [1440, 1024, 390]) {
   await page.click(`${u} [data-robot-quick="Yes"]`);
   await page.waitForSelector(`${u} [data-robot-list="true"]`);
   await page.click(`${u} [data-robot-heart="${"b".repeat(16)}"]`);
-  await page.waitForSelector(`${u} [data-robot-note="open"]`);
+  // A note is already open by now (the one Peter gets when the list goes out), so wait for the heart's own.
+  await page.waitForFunction((selector) => (document.querySelector(selector)?.textContent ?? "").includes("only if you go with them"), u);
   expectThat((await page.locator(u).innerText()).includes("only if you go with them"), "Peter should be told an escort-only complex is his");
   expectThat(/Which works: \w+day at \d+ [AP]M, \w+day at \d+ [AP]M or \w+day at \d+ [AP]M\?/.test(await page.locator(u).innerText()) && (await page.locator(u).innerText()).includes("Times offered:"), "for an escort-only complex the renter should be offered three of his open times and Peter told which");
   await page.click(`${u} [data-robot-skip-day="true"]`);

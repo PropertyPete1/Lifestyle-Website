@@ -102,7 +102,21 @@ export function nextOpening(now: Date, tomorrow: boolean): Date {
   return new Date(now.getTime() + 24 * HOUR);
 }
 
-export type ListPick = { handles: string[]; names: string[] };
+/**
+ * goAlong: names on the list that pay ONLY when the agent goes with the client. betterAlong: names that pay either
+ * way and pay more when he goes. Names only; no number ever leaves the server in these.
+ */
+export type ListPick = { handles: string[]; names: string[]; goAlong?: string[]; betterAlong?: string[] };
+
+/** The note Peter gets the moment a list goes out (Dec 28 2026: "let me know if they're escorts and if I need to jump in"; a guest card for every complex on the list). */
+export function listNoteForPeter(renter: string, list: ListPick): string {
+  const parts = [`${renter}'s list: ${list.names.join(", ")}.`];
+  if (list.goAlong?.length) parts.push(`You have to go with them to: ${list.goAlong.join(", ")} (those pay only when you are there). Jump in on the texts when they pick one.`);
+  if (list.betterAlong?.length) parts.push(`Worth going along to: ${list.betterAlong.join(", ")}.`);
+  if (!list.goAlong?.length && !list.betterAlong?.length) parts.push("None of these needs you along.");
+  parts.push(`Guest cards: ${list.names.length === 1 ? "this complex needs" : `all ${list.names.length} need`} one before the client calls or walks in.`);
+  return parts.join(" ");
+}
 export type SettleInput = {
   /** "clock": the robot's own turn. "reply": the renter wrote (or tapped a heart). */
   from: "clock" | "reply";
@@ -134,6 +148,7 @@ export function settleStep(row: DeskRow, step: RobotStep, now: Date, input: Sett
         change.listPicks = JSON.stringify(list.handles);
         lines.push({ direction: "out", kind: "text", body: robotTexts.list({ name: row.name }, { url: ROBOT_PRACTICE_LINK, count: list.handles.length }), why: `They said yes to a list. Paying complexes first: ${list.names.join(", ")}.`, status: "practice", counts: false });
         wroteText = true;
+        lines.push({ direction: "note", kind: "tell_peter", body: listNoteForPeter(row.name, list), why: "A list went out: who needs you along, and the guest cards.", status: "open", counts: false });
       } else {
         stage = "with_peter";
         lines.push({ direction: "note", kind: "tell_peter", body: `${row.name} said yes to a list, but the robot found no live community to put on it. Send them one by hand.`, why: "Nothing to put on a list.", status: "open", counts: false });
@@ -217,8 +232,10 @@ export function robotListFor(wants: DeskWants, communities: readonly DeskCommuni
   const rest = robotPickList(pool.filter((c) => c.id !== asked?.id), size);
   const handles = [...(asked ? [asked.handle] : []), ...rest].slice(0, Math.max(1, size));
   if (!communities.length) return { handles: [], names: [] };
-  const nameOf = new Map(communities.map((c) => [c.handle, c.name]));
-  return { handles, names: handles.map((handle) => nameOf.get(handle) ?? handle) };
+  const byHandle = new Map(communities.map((c) => [c.handle, c]));
+  const picked = handles.map((handle) => byHandle.get(handle)).filter((c): c is DeskCommunity => Boolean(c));
+  const paysMoreAlong = (c: DeskCommunity) => !escortOnly(c) && (c.sendPercent ?? 0) > 0 && (c.escortPercent ?? 0) > (c.sendPercent ?? 0);
+  return { handles, names: handles.map((handle) => byHandle.get(handle)?.name ?? handle), goAlong: picked.filter((c) => escortOnly(c)).map((c) => c.name), betterAlong: picked.filter(paysMoreAlong).map((c) => c.name) };
 }
 export { escortOnly };
 

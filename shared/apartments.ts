@@ -126,9 +126,11 @@ export type PublicApartment = {
   petPolicy: string | null;
   specials: string | null;
   secondChance: { brokenLease: boolean; eviction: boolean; felony: boolean; misdemeanor: boolean; foreclosure: boolean; bankruptcy: boolean; lowCredit: boolean; incomeRestricted: boolean };
-  /** Map position: exact once named, rounded to about a kilometre while hidden. */
+  /** Map position: exact once named; while hidden, the centre of the general area (shared by every community in it), never the community's own. */
   lat: number | null;
   lng: number | null;
+  /** While hidden: the size of the general area to shade around lat/lng, in miles. Null once named (the position is then the community's own). */
+  areaMiles: number | null;
   named: { name: string; managementCompany: string | null; address: string; zip: string | null; websiteUrl: string | null; phone: string | null } | null;
   floorplans: PublicFloorplan[];
   photos: PublicPhoto[];
@@ -202,9 +204,34 @@ function toNumber(value: string | null | undefined): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/** Two decimals is roughly a kilometre: enough to place a pin in the right part of town, not on the building. */
-function roughCoordinate(value: number | null): number | null {
-  return value === null ? null : Math.round(value * 100) / 100;
+/*
+ * A general area, never a spot (Peter, Dec 28 2026: like the builder site, "it just shows a radius to the
+ * clients ... we aren't free information"; Steven agreed). While names are hidden, a renter's browser is
+ * sent the centre of the map square the community sits in, not a rounded copy of its own position, and
+ * the page draws a shaded circle there with no pin. Every community in a square shares one centre, so
+ * nothing about where it sits inside the circle can be worked out from what is sent.
+ *
+ * The square is 0.04 degrees a side: in Texas at most 1.9 miles from its centre to a corner, so a 2-mile
+ * circle always holds the community (a test checks the whole state).
+ */
+export const AREA_SQUARE_DEGREES = 0.04;
+export const AREA_RADIUS_MILES = 2;
+
+/** The centre of the map square a position falls in. Null when there is no position. */
+export function areaCentre(lat: number | null, lng: number | null): { lat: number; lng: number } | null {
+  if (lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const centre = (value: number) => Math.round((Math.floor(value / AREA_SQUARE_DEGREES) + 0.5) * AREA_SQUARE_DEGREES * 10_000) / 10_000;
+  return { lat: centre(lat), lng: centre(lng) };
+}
+
+/** A community's own name taken out of words a renter reads while names are hidden (a special that says "Welcome to Elm Row", a floor plan called "Elm Row A1"). */
+export function withoutName(text: string | null, name: string): string | null {
+  if (!text) return text;
+  const kind = "(?:apartments?|apartment homes|residences|lofts|flats|townhomes)";
+  const core = name.trim().replace(new RegExp(`\\s+${kind}$`, "i"), "");
+  if (core.length < 3) return text;
+  const escaped = core.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+  return text.replace(new RegExp(`(?:\\bthe\\s+)?${escaped}(?:\\s+${kind})?`, "gi"), "this community").replace(/\s{2,}/g, " ").trim();
 }
 
 export function hiddenTitle(row: Pick<ApartmentCommunity, "areaLabel" | "city">): string {
@@ -242,6 +269,7 @@ export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, e
   const lat = toNumber(row.lat);
   const lng = toNumber(row.lng);
   const named = reveal === "named";
+  const area = named ? null : areaCentre(lat, lng);
   return {
     handle: row.handle,
     title: named ? row.name : hiddenTitle(row),
@@ -258,7 +286,7 @@ export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, e
     sqftMax: row.sqftMax ?? null,
     amenities: parseStringArray(row.amenities),
     petPolicy: row.petPolicy ?? null,
-    specials: row.specials ?? null,
+    specials: named ? row.specials ?? null : withoutName(row.specials ?? null, row.name),
     secondChance: {
       brokenLease: row.acceptsBrokenLease,
       eviction: row.acceptsEviction,
@@ -269,13 +297,15 @@ export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, e
       lowCredit: row.acceptsLowCredit,
       incomeRestricted: row.incomeRestricted,
     },
-    lat: named ? lat : roughCoordinate(lat),
-    lng: named ? lng : roughCoordinate(lng),
+    lat: named ? lat : area?.lat ?? null,
+    lng: named ? lng : area?.lng ?? null,
+    areaMiles: named || !area ? null : AREA_RADIUS_MILES,
     named: named
       ? { name: row.name, managementCompany: row.managementCompany ?? null, address: row.address, zip: row.zip ?? null, websiteUrl: row.websiteUrl ?? null, phone: row.phone ?? null }
       : null,
-    floorplans: (extras.floorplans ?? []).map(presentFloorplan),
-    photos: [...(extras.photos ?? [])],
+    floorplans: (extras.floorplans ?? []).map(presentFloorplan).map((plan) => (named ? plan : { ...plan, name: withoutName(plan.name, row.name) ?? plan.name })),
+    // A photo's caption often carries the community's name ("Elm Row pool deck"): not sent while names are hidden.
+    photos: (extras.photos ?? []).map((photo) => (named ? photo : { ...photo, caption: null })),
     moveInPerk: qualifiesForMoveInPerk(row),
     plansCheckedOn: plansCheckedOn(extras.floorplans ?? extras.summaryFloorplans ?? []),
     rentByBeds: rentByBeds(extras.floorplans ?? extras.summaryFloorplans ?? []),

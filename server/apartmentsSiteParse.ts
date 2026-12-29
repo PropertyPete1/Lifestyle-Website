@@ -654,6 +654,7 @@ const PAGE_WORDS: Array<[string, RegExp[]]> = [
   ["photos", [/(gallery|photos?|pictures)/i, /tour/i]],
   ["specials", [/(specials?|offers?|promotions?|deals?)/i]],
   ["amenities", [/(amenit|features)/i]],
+  ["contact", [/(contact|get[-_ ]?in[-_ ]?touch)/i]],
 ];
 /** A page for booking a visit is not a photos page. */
 const BOOKING_PAGE = /(schedul|book|request|appointment|self[-_ ]?guided|in[-_ ]?person|contact)/i;
@@ -661,11 +662,19 @@ const BOOKING_PAGE = /(schedul|book|request|appointment|self[-_ ]?guided|in[-_ ]
 /**
  * Up to three more pages on the same site worth reading: floor plans, the gallery, specials, one of each,
  * and the amenities page (it is mostly photos) when one of those three is missing.
+ *
+ * The contact page (Dec 29 2026): read only to find the leasing office's email, so only when the home page
+ * offers none, only in a page that is to spare (never in place of floor plans, the gallery or specials), and
+ * only when it is the community's OWN contact page: on a manager's page for one community
+ * ("/property/elm-row/") the menu's "Contact" is the company's, and its address is not the leasing office's.
+ * It goes ahead of the amenities page when a gallery was found (the photos are covered), after it otherwise.
  */
 export function findPages(html: string, pageUrl: string): string[] {
   const base = safeSiteUrl(pageUrl);
   if (!base) return [];
   const picked = new Map<string, { url: string; rank: number }>();
+  const wantContact = findLeasingEmail(html, pageUrl) === null;
+  const ownPath = base.pathname.endsWith("/") ? base.pathname : `${base.pathname}/`;
   for (const tag of html.match(/<a\b[^>]*>[\s\S]{0,400}?<\/a>/gi) ?? []) {
     const href = attr(tag, "href");
     if (!href || /^(mailto|tel|javascript|sms):/i.test(href) || href.startsWith("#")) continue;
@@ -677,12 +686,14 @@ export function findPages(html: string, pageUrl: string): string[] {
       const rank = ranks.findIndex((words) => words.test(label));
       if (rank < 0) continue;
       if (kind === "photos" && rank > 0 && BOOKING_PAGE.test(label)) continue;
+      if (kind === "contact" && !(wantContact && url.pathname.startsWith(ownPath))) continue;
       const held = picked.get(kind);
       if (!held || rank < held.rank) { url.search = ""; picked.set(kind, { url: url.toString(), rank }); }
       break;
     }
   }
-  return Array.from(new Set(["floorplans", "photos", "specials", "amenities"].map((kind) => picked.get(kind)?.url).filter((value): value is string => Boolean(value)))).slice(0, SITE_PAGE_BUDGET - 1);
+  const order = picked.has("photos") ? ["floorplans", "photos", "specials", "contact", "amenities"] : ["floorplans", "photos", "specials", "amenities", "contact"];
+  return Array.from(new Set(order.map((kind) => picked.get(kind)?.url).filter((value): value is string => Boolean(value)))).slice(0, SITE_PAGE_BUDGET - 1);
 }
 
 /* ── the leasing office's own email ────────────────────────────────── */

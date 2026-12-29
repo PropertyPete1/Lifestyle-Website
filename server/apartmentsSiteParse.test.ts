@@ -141,7 +141,7 @@ describe("reading a page", () => {
 
   it("picks one floor plan page, one gallery and one specials page on the same site", () => {
     expect(findPages(HOME, "https://www.elmrow-sample.com/")).toEqual(["https://www.elmrow-sample.com/floor-plans/", "https://www.elmrow-sample.com/gallery", "https://www.elmrow-sample.com/specials"]);
-    expect(findPages(`<a href="/">Home</a><a href="/contact">Contact</a>`, "https://www.elmrow-sample.com/")).toEqual([]);
+    expect(findPages(`<a href="/">Home</a><a href="/about">About</a>`, "https://www.elmrow-sample.com/")).toEqual([]);
     expect(findPages(HOME, "http://not-safe-sample.com/")).toEqual([]);
   });
 });
@@ -358,6 +358,46 @@ describe("photos: the shapes a gallery page takes", () => {
   });
 });
 
+describe("the contact page, read only to find the leasing email", () => {
+  const menu = (links: string) => `<nav>${links}</nav>`;
+  const at = "https://www.elmrow-sample.com/";
+  const site = (path: string) => `https://www.elmrow-sample.com${path}`;
+
+  it("is read when the home page offers no email and a page is to spare", () => {
+    expect(findPages(menu(`<a href="/floorplans">Floor Plans</a><a href="/contact">Contact</a>`), at)).toEqual([site("/floorplans"), site("/contact")]);
+    expect(findPages(menu(`<a href="/floorplans">Floor Plans</a><a href="/get-in-touch">Say hello</a>`), at)).toEqual([site("/floorplans"), site("/get-in-touch")]);
+  });
+
+  it("is not read when the home page already offers the leasing email", () => {
+    expect(findPages(menu(`<a href="/floorplans">Floor Plans</a><a href="/contact">Contact</a><a href="mailto:leasing@elmrow-sample.com">Email us</a>`), at)).toEqual([site("/floorplans")]);
+  });
+
+  it("never takes the place of floor plans, the gallery or specials: still four pages a visit at most", () => {
+    expect(findPages(menu(`<a href="/contact">Contact</a><a href="/floorplans">Floor Plans</a><a href="/gallery">Gallery</a><a href="/specials">Specials</a><a href="/amenities">Amenities</a>`), at)).toEqual([site("/floorplans"), site("/gallery"), site("/specials")]);
+  });
+
+  it("goes ahead of the amenities page when a gallery was found, and after it when there is none", () => {
+    expect(findPages(menu(`<a href="/amenities">Amenities</a><a href="/contact">Contact</a><a href="/floorplans">Floor Plans</a><a href="/gallery">Gallery</a>`), at)).toEqual([site("/floorplans"), site("/gallery"), site("/contact")]);
+    expect(findPages(menu(`<a href="/contact">Contact</a><a href="/floorplans">Floor Plans</a><a href="/specials">Specials</a><a href="/amenities">Amenities</a>`), at)).toEqual([site("/floorplans"), site("/specials"), site("/amenities")]);
+    expect(findPages(menu(`<a href="/contact">Contact</a><a href="/floorplans">Floor Plans</a><a href="/amenities">Amenities</a>`), at)).toEqual([site("/floorplans"), site("/amenities"), site("/contact")]);
+  });
+
+  it("is never a manager's company-wide contact page: only a contact page under the community's own page", () => {
+    const manager = "https://www.manager-sample.com/property/elm-row/";
+    expect(findPages(menu(`<a href="/contact">Contact</a><a href="/property/elm-row/floorplans">Floor Plans</a>`), manager)).toEqual(["https://www.manager-sample.com/property/elm-row/floorplans"]);
+    expect(findPages(menu(`<a href="/property/elm-row/contact">Contact</a><a href="/property/elm-row/floorplans">Floor Plans</a>`), manager)).toEqual(["https://www.manager-sample.com/property/elm-row/floorplans", "https://www.manager-sample.com/property/elm-row/contact"]);
+    expect(findPages(menu(`<a href="/property/elm-row-two/contact">Contact</a>`), "https://www.manager-sample.com/property/elm-row")).toEqual([]);
+    expect(findPages(menu(`<a href="https://other-site-sample.com/contact">Contact</a>`), at)).toEqual([]);
+  });
+
+  it("gives the leasing email to the visit when only the contact page offers it", () => {
+    const home = readPage(menu(`<a href="/contact">Contact</a>`), at);
+    const contact = readPage(`<a href="mailto:leasing@elmrow-sample.com">Email the office</a>`, site("/contact"));
+    expect(home.email).toBeUndefined();
+    expect(mergeReadings([home, contact]).email).toBe("leasing@elmrow-sample.com");
+  });
+});
+
 describe("which page is the photos page", () => {
   const menu = (links: string) => `<nav>${links}</nav>`;
   const at = "https://www.elmrow-sample.com/";
@@ -368,7 +408,9 @@ describe("which page is the photos page", () => {
   });
 
   it("never spends the photos page on a page for booking a visit, and falls back to a tour page only when there is no gallery", () => {
-    expect(findPages(menu(`<a href="/scheduletour">Schedule a Tour</a><a href="/contactus">Request a tour</a><a href="/book-a-tour">Book</a>`), at)).toEqual([]);
+    // The contact page is read for the leasing email (the home page offers none here), never as the photos page.
+    expect(findPages(menu(`<a href="/scheduletour">Schedule a Tour</a><a href="/contactus">Request a tour</a><a href="/book-a-tour">Book</a>`), at)).toEqual(["https://www.elmrow-sample.com/contactus"]);
+    expect(findPages(menu(`<a href="/scheduletour">Schedule a Tour</a><a href="/book-a-tour">Book</a>`), at)).toEqual([]);
     expect(findPages(menu(`<a href="/scheduletour">Schedule a Tour</a><a href="/virtual-tour">Virtual Tour</a>`), at)).toEqual(["https://www.elmrow-sample.com/virtual-tour"]);
   });
 

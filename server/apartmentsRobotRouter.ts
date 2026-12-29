@@ -11,6 +11,7 @@ import { approveLine, dropLine, takeBackLine } from "./apartmentsRobotMac";
 import { approveLive, dropLive, takeBackLive } from "./apartmentsRobotSend";
 import { currentSendMode } from "./apartmentsRobotSendLive";
 import { macDbStore, macKeyStatus } from "./apartmentsRobotMacLive";
+import { macWatch } from "../shared/apartmentsRobotWatch";
 import { CARD_LABELS } from "../shared/apartmentsRobotCards";
 import { approveCard, cardView, dropCard, takeBackCard } from "./apartmentsRobotCards";
 import { cardDbStore, cardsForThreads, currentCardMode } from "./apartmentsRobotCardsLive";
@@ -57,12 +58,16 @@ export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
       // Guest cards the robot wrote (none exist while the cards switch is off, so the table is not read then).
       const cards = cardMode === "off" ? new Map<number, never[]>() : await cardsForThreads(db, rows.map((row) => row.id));
       const threads = rows.map((row) => ({ ...deskView(row, lines.get(row.id) ?? [], names), cards: (cards.get(row.id) ?? []).map((card) => ({ ...cardView(card), label: CARD_LABELS[card.status] })) }));
+      const mac = await macKeyStatus();
+      const send = mode === "live" ? await currentSendMode() : ("off" as const);
       return {
         mode,
         /** Whether a key for Peter's Mac is on file and when the Mac last asked. Never the key. */
-        mac: await macKeyStatus(),
+        mac,
         /** Live only: how texts go (each waits for a tap, or on their own). Off in every other mode. */
-        send: mode === "live" ? await currentSendMode() : ("off" as const),
+        send,
+        /** Live only: texts are ready and the Mac is not taking them, or replies are not being read. One plain line; no name, no number. */
+        watch: macWatch({ mode, send, mac, threads: rows, lines: rows.flatMap((row) => (lines.get(row.id) ?? []).map((line) => ({ ...line, threadId: row.id }))), now: new Date() }),
         /** Guest cards that go out by themselves: off (and locked) until Peter's go. */
         cardMode,
         rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES },

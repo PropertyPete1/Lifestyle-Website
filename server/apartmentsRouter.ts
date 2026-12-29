@@ -67,6 +67,7 @@ import { switchRobot } from "./apartmentsRobotSend";
 import { currentSendMode } from "./apartmentsRobotSendLive";
 import { currentRobotMode, openRobotThreadFor, robotHeartFor } from "./apartmentsRobotLive";
 import { makeRobotRouter } from "./apartmentsRobotRouter";
+import { robotNoticeFor } from "./apartmentsRobotWatchLive";
 import { ROBOT_OPEN_HOURS_SETTING, TOUR_HOURS, WEEK_DAYS, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { macKeyStatus, makeMacKey, removeMacKey, wipeRealPractice } from "./apartmentsRobotMacLive";
 import { photoGapStatus, refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
@@ -826,6 +827,8 @@ export const apartmentsRouter = router({
         ...officeSummary({ lists: lists.map((row) => ({ ...row, picks: parseHandles(row.picks).length, loved: parseHandles(row.loved).length })), leads, leases }),
         /** For the owner only: the daily read of his commission sheet was held or keeps failing. No figure, no name. */
         sheetNotice: await sheetNoticeFor(agent.email),
+        /** For Peter and team leads only: the robot is live and the Mac that sends its texts has gone quiet. No name, no number. */
+        robotNotice: await robotNoticeFor({ email: agent.email, teamLead }),
       };
     }),
 

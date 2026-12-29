@@ -223,6 +223,8 @@ export function Robot() {
       </div>
     </div>
 
+    {data.watch?.notice && <p role="status" className="mt-3 flex items-start gap-2 rounded-2xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-foreground" data-robot-watch={data.watch.state}><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" /><span className="min-w-0 break-words">{data.watch.notice}</span></p>}
+
     {!off && <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); if (name.trim().length >= 2) add.mutate({ name: name.trim() }); }} data-robot-add="true">
       <label className="min-w-0 flex-1 text-xs font-semibold uppercase tracking-widest text-muted-foreground" htmlFor="robot-practice-name">Try it on a made-up renter
         <Input id="robot-practice-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} placeholder="A name, like Test Renter" className="mt-1 min-h-11 text-base font-normal normal-case tracking-normal" /></label>

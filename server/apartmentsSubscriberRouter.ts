@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import { parse as parseCookie } from "cookie";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { apartmentSubscriberSessions, apartmentSubscribers } from "../drizzle/schema";
@@ -22,6 +22,7 @@ import {
   type SubscriberRow,
   type SubscriberStore,
 } from "./apartmentsSubscribers";
+import { ensurePageSlug, presentAgentPage, type PageStore } from "./apartmentsAgentPage";
 import { connectSubscriberCrm, disconnectSubscriberCrm, liveCrmDeps, searchSubscriberClients } from "./apartmentsSubscriberCrm";
 import { loadBillingKeys, openBillingPortal, openCheckout, paymentsOpen } from "./apartmentsBillingDoor";
 import { billingSettingsStore } from "./apartmentsRoutes";
@@ -61,6 +62,26 @@ function storeFor(db: Db): SubscriberStore {
     sessionByHash: async (tokenHash) => (await db.select({ subscriberId: apartmentSubscriberSessions.subscriberId, expiresAt: apartmentSubscriberSessions.expiresAt, revokedAt: apartmentSubscriberSessions.revokedAt }).from(apartmentSubscriberSessions).where(eq(apartmentSubscriberSessions.tokenHash, tokenHash)).limit(1))[0] ?? null,
     revokeSession: async (tokenHash) => { await db.update(apartmentSubscriberSessions).set({ revokedAt: new Date() }).where(eq(apartmentSubscriberSessions.tokenHash, tokenHash)); },
   };
+}
+
+/** The database side of an agent's own search page: whose page a name is, and giving a page its name once. */
+export function agentPageStore(db: Db): PageStore {
+  const bySlug = async (slug: string) => (await db.select().from(apartmentSubscribers).where(eq(apartmentSubscribers.pageSlug, slug)).limit(1))[0] ?? null;
+  return {
+    bySlug,
+    claimSlug: async (subscriberId, slug) => {
+      // Only a row with no name yet is written, and the column is unique: two people asking for one name in the same moment cannot both get it.
+      await db.update(apartmentSubscribers).set({ pageSlug: slug }).where(and(eq(apartmentSubscribers.id, subscriberId), isNull(apartmentSubscribers.pageSlug))).catch(() => undefined);
+      return (await bySlug(slug))?.id === subscriberId;
+    },
+  };
+}
+
+/** The account as its own browser sees it, with their own search link. The link's name is made here the first time the page may open. */
+async function accountFor(row: SubscriberRow) {
+  const db = await getDb();
+  const named = db ? await ensurePageSlug(agentPageStore(db), row).catch(() => row) : row;
+  return { ...presentSubscriber(named), page: presentAgentPage(named, siteOrigin()) };
 }
 
 async function requireStore(): Promise<SubscriberStore> {
@@ -154,7 +175,7 @@ export const apartmentsSubscriberRouter = router({
     const signedIn = await subscriberFromRequest(ctx.req);
     if (!signedIn) return { signedIn: false as const, account: null, paymentsOpen: false, hasBilling: false };
     const row = await licenseLookedAt(signedIn, true);
-    return { signedIn: true as const, account: presentSubscriber(row), paymentsOpen: paymentsOpen(await loadBillingKeys(billingSettingsStore)), hasBilling: Boolean(row.billingCustomerId) };
+    return { signedIn: true as const, account: await accountFor(row), paymentsOpen: paymentsOpen(await loadBillingKeys(billingSettingsStore)), hasBilling: Boolean(row.billingCustomerId) };
   }),
 
   /** "Start my free trial" / "Subscribe": opens the payment company's own checkout page. The card is typed there, never here. */
@@ -193,7 +214,7 @@ export const apartmentsSubscriberRouter = router({
     if (!result.ok) return refuse(result);
     ctx.res.cookie(SUBSCRIBER_COOKIE, result.sessionToken, cookieOptions(result.expiresAt.getTime() - Date.now()));
     const row = await store.byId(result.subscriberId);
-    return { ok: true as const, created: result.created, account: row ? presentSubscriber(row) : null };
+    return { ok: true as const, created: result.created, account: row ? await accountFor(row) : null };
   }),
 
   /**

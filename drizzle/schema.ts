@@ -1147,6 +1147,12 @@ export const apartmentSubscribers = mysqlTable(
     /** When the site last said "send this person's monthly email", and which of the two emails it was. */
     campaignPulseAt: timestamp("campaign_pulse_at"),
     campaignPulseTag: varchar("campaign_pulse_tag", { length: 60 }),
+    /**
+     * Their own apartment search link, /apartments/with/<page_slug> (Dec 28, 2026). Made from their name the first time
+     * their page may open. It is only an address: whether the page is open is decided fresh on every visit
+     * (server/apartmentsAgentPage.ts).
+     */
+    pageSlug: varchar("page_slug", { length: 60 }),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
   },
@@ -1154,6 +1160,7 @@ export const apartmentSubscribers = mysqlTable(
     uniqueIndex("idx_apartment_subscribers_phone").on(t.phoneE164), uniqueIndex("idx_apartment_subscribers_email").on(t.email), index("idx_apartment_subscribers_billing").on(t.billingCustomerId),
     // One account, and so one free trial, per license number.
     uniqueIndex("idx_apartment_subscribers_license").on(t.licenseNumber), uniqueIndex("idx_apartment_subscribers_email_token").on(t.emailToken), index("idx_apartment_subscribers_license_state").on(t.licenseState),
+    uniqueIndex("idx_apartment_subscribers_page_slug").on(t.pageSlug),
   ]
 );
 

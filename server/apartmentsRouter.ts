@@ -37,6 +37,7 @@ import {
 } from "../shared/apartments";
 import { cleanFields, formPath, labeledAnswers, parseAnswers, parseFields, validateAnswers, STARTER_FIELDS } from "../shared/apartmentsForms";
 import { officeSummary } from "../shared/apartmentsOffice";
+import { AGENT_PAGE_CLOSED } from "../shared/apartmentsAgentPage";
 import { pipelineReport } from "../shared/apartmentsBroker";
 import { centralToday, payReportProblems, planPayReport } from "../shared/apartmentsPayReport";
 import { LEASE_NEXT_STEP, LEASE_STAGE_FUB_NAMES, LEASE_STAGE_LABELS, isBrokerEmail, isIsoDay, leaseMissing, leaseStage, toCents } from "../shared/apartmentsLeaseFlow";
@@ -56,6 +57,8 @@ import { apartmentsSubscriberRouter } from "./apartmentsSubscriberRouter";
 import { SUBSCRIBER_TEAM_PAY_SETTING, forSubscriberClient, subscriberConsentText, subscriberNotices, subscriberOwner } from "./apartmentsSubscriberOffice";
 import { apartmentsOfficeRouter, openSubscriberById, subscriberTeamPay } from "./apartmentsSubscriberOfficeRouter";
 import { sendSubscriberLead, sendSubscriberNote } from "./apartmentsSubscriberLeads";
+import { subscriberForPage } from "./apartmentsAgentPage";
+import { agentPageStore } from "./apartmentsSubscriberRouter";
 import { ROBOT_LIVE_BUILT, ROBOT_MODES, ROBOT_SETTING, seesRobotDesk } from "../shared/apartmentsRobotDesk";
 import { ROBOT_SEND_SETTING, SEND_MODES } from "../shared/apartmentsRobotSend";
 import { switchRobot } from "./apartmentsRobotSend";
@@ -177,6 +180,8 @@ const filtersInput = z.object({
 
 const slugInput = z.string().trim().max(80).optional();
 const tokenInput = z.string().trim().regex(/^[a-f0-9]{48}$/).optional();
+/** An outside agent's own search page (`?p=`). Taken as typed: a name nobody has reads as a closed page, never as our own page. */
+const pageInput = z.string().max(120).optional();
 const handleInput = z.string().regex(/^[a-f0-9]{16}$/);
 
 /**
@@ -184,7 +189,7 @@ const handleInput = z.string().regex(/^[a-f0-9]{16}$/);
  * A list or form made by an outside agent on the subscription belongs to that agent (`subscriber`), never to anyone on the
  * team, and only while their office is open; after that its link is closed.
  */
-async function attribution(db: Db, req: Parameters<typeof isLiveDealSession>[0], input: { a?: string; form?: string; list?: string }) {
+async function attribution(db: Db, req: Parameters<typeof isLiveDealSession>[0], input: { a?: string; form?: string; list?: string; p?: string }) {
   if (input.list) {
     const [list] = await db.select().from(apartmentClientLists).where(eq(apartmentClientLists.token, input.list)).limit(1);
     if (list && !list.revokedAt && (!list.expiresAt || list.expiresAt.getTime() > Date.now())) {
@@ -208,6 +213,12 @@ async function attribution(db: Db, req: Parameters<typeof isLiveDealSession>[0],
       const agent = await agentForTeamId(form.ownerTeamId);
       if (agent?.active) return { agent, subscriber: null, via: "lead-form" as const, leadFormId: form.id, clientListId: null, list: null };
     }
+  }
+  if (input.p !== undefined) {
+    // An outside agent's own search page: the renter is theirs, or the page is closed. It never falls through to a team
+    // member's link or to the link this browser remembers, so their renter is never taken as ours.
+    const subscriber = await subscriberForPage(agentPageStore(db), input.p);
+    return { agent: null, subscriber, via: "agent-page" as const, leadFormId: null, clientListId: null, list: null };
   }
   const { agentForPageSlug, agentPageSlugFromRequest } = await import("./dealsAgentPages");
   const slug = agentPageSlugFromRequest(req, input.a);
@@ -296,10 +307,12 @@ const communityInput = z.object({
 
 export const apartmentsRouter = router({
   /** The renter's list: every live community, paying or not (Trey, Dec 21 2026). Names hidden unless the site setting says otherwise or the renter came through a locator's sent list. */
-  catalog: publicProcedure.input(z.object({ filters: filtersInput.optional(), a: slugInput, list: tokenInput }).optional()).query(async ({ input, ctx }) => {
+  catalog: publicProcedure.input(z.object({ filters: filtersInput.optional(), a: slugInput, list: tokenInput, p: pageInput }).optional()).query(async ({ input, ctx }) => {
     dealsPublicHeaders(ctx.res);
     const db = await requireDb();
-    const who = await attribution(db, ctx.req, { a: input?.a, list: input?.list });
+    const who = await attribution(db, ctx.req, { a: input?.a, list: input?.list, p: input?.p });
+    // An outside agent's page that is not open: nothing is listed and nobody is named, ours included.
+    if (who.via === "agent-page" && !who.subscriber) return { closed: true as const, apartments: [], reveal: "hidden" as RevealMode, locator: null, list: null, consentText: "", notices: null };
     if (who.via === "locator-link" && input?.a) {
       const { rememberAgentPage, validAgentPageSlug } = await import("./dealsAgentPages");
       const slug = validAgentPageSlug(input.a);
@@ -321,6 +334,7 @@ export const apartmentsRouter = router({
       await db.update(apartmentClientLists).set({ openedAt: who.list.openedAt ?? new Date(), openCount: sql`${apartmentClientLists.openCount} + 1` }).where(eq(apartmentClientLists.id, who.list.id));
     }
     return {
+      closed: false as const,
       // A sent list keeps the order the locator chose; the open catalog leads with the free movers offer, then photos.
       apartments: picks ? apartments : renterOrder(apartments),
       reveal,
@@ -333,12 +347,13 @@ export const apartmentsRouter = router({
     };
   }),
 
-  community: publicProcedure.input(z.object({ handle: handleInput, list: tokenInput })).query(async ({ input, ctx }) => {
+  community: publicProcedure.input(z.object({ handle: handleInput, list: tokenInput, p: pageInput })).query(async ({ input, ctx }) => {
     dealsPublicHeaders(ctx.res);
     const db = await requireDb();
     const [row] = await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.handle, input.handle)).limit(1);
     if (!row || !shownToRenters(row)) throw new TRPCError({ code: "NOT_FOUND", message: "That apartment is no longer listed." });
-    const who = input.list ? await attribution(db, ctx.req, { list: input.list }) : null;
+    const who = input.list || input.p !== undefined ? await attribution(db, ctx.req, { list: input.list, p: input.p }) : null;
+    if (who?.via === "agent-page" && !who.subscriber) throw new TRPCError({ code: "NOT_FOUND", message: AGENT_PAGE_CLOSED.sub });
     const reveal: RevealMode = who?.list ? "named" : await revealMode();
     const extras = await extrasFor(db, [row.id]);
     const apartment = toPublicApartment(row, reveal, { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) });
@@ -402,6 +417,7 @@ export const apartmentsRouter = router({
     a: slugInput,
     form: tokenInput,
     list: tokenInput,
+    p: pageInput,
     src: z.string().max(120).optional(),
   })).mutation(async ({ input, ctx }) => {
     dealsPublicHeaders(ctx.res);
@@ -413,6 +429,8 @@ export const apartmentsRouter = router({
     if (input.handle && (!community || !shownToRenters(community))) throw new TRPCError({ code: "NOT_FOUND", message: "That apartment is no longer listed." });
     const who = await attribution(db, ctx.req, input);
     if (input.form && who.via === "lead-form" && !who.leadFormId) throw new TRPCError({ code: "NOT_FOUND", message: "This form is closed. Ask your locator for a new link." });
+    // An outside agent's page that has closed takes nothing: the renter is not saved and is never handed to us instead.
+    if (who.via === "agent-page" && !who.subscriber) throw new TRPCError({ code: "NOT_FOUND", message: AGENT_PAGE_CLOSED.sub });
     // A lead form: the answers are checked against the form's own questions, and a paused form takes nothing.
     let formTitle: string | null = null;
     let formAnswers: Array<{ label: string; answer: string }> = [];

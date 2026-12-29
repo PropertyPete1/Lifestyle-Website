@@ -361,6 +361,26 @@ describe("the order renters see by default", () => {
   });
 });
 
+/* An outside agent's own apartment search link (Dec 28, 2026; queue item 14). A renter on it gets the renter's view and nothing more. */
+describe("what a renter on an outside agent's own search page receives", () => {
+  it("no pay field, no pay number, no free movers offer, no complex website or phone, on the card and on the full view", async () => {
+    const { forSubscriberClient } = await import("./apartmentsSubscriberOffice");
+    const plans = [{ id: 1, communityId: 9173, name: "A1", beds: 1, baths: "1", sqft: 700, rentMin: 1200, rentMax: 1300, availableOn: null, unitsOpen: 2, noneOpen: false, lastSeenAt: new Date("2026-12-28T12:00:00Z"), createdAt: new Date(), updatedAt: new Date() }] as never;
+    for (const reveal of ["hidden", "named"] as const) for (const extras of [{ summaryFloorplans: plans }, { floorplans: plans }]) {
+      // fullRow pays 137 send, 151 escort and a 263 bonus: enough for the brokerage's own offer to be on.
+      const ours = forRenter(toPublicApartment(fullRow(), reveal, extras));
+      const theirs = forRenter(forSubscriberClient(toPublicApartment(fullRow(), reveal, extras)));
+      expect(ours.moveInPerk).toBe(true);
+      expect(theirs.moveInPerk).toBe(false);
+      const json = JSON.stringify(theirs);
+      for (const secret of ["137", "151", "263", "net_effective", SECRET.commissionNotes, SECRET.commissionSetByName, SECRET.leasingContactName, SECRET.leasingContactEmail, SECRET.leasingContactPhone, SECRET.websiteUrl, SECRET.phone, SECRET.sourceUrl, SECRET.secondChanceNotes]) expect(json, `${reveal}: ${secret}`).not.toContain(secret);
+      expect(Object.keys(theirs).filter((key) => /commission|bonus|percent|flat|escort|pay|website|phone/i.test(key))).toEqual([]);
+      // Apart from the offer, an agent's renter sees exactly what ours does.
+      expect({ ...theirs, moveInPerk: true }).toEqual(ours);
+    }
+  });
+});
+
 /* An outside agent on the subscription (Dec 24, 2026). The pay the team gathered goes only to an outside agent with a verified active license and an open office, and only while the owner's switch is on (on by default since Dec 24). */
 describe("what a subscriber receives", () => {
   /** fullRow's pay: 137 send, 151 escort, 263 bonus, paid on net effective, confirmed Dec 21, set by ZZSETTER. */

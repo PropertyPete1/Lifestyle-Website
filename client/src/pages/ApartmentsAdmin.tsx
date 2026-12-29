@@ -283,9 +283,9 @@ export default function ApartmentsAdmin() {
 
     <section className="mt-12 border-t border-border pt-8" data-photo-gaps={gaps.data ? String(gaps.data.without) : "loading"}>
       <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">Photos</h2>
-      <p className="mt-2 text-base text-muted-foreground">Each paying community's own page is read once a day and its photos are copied here. This lists the paying communities that still have no photo, and why. A page that checks its visitors are people is never worked around: it is listed so a person can add the photos.</p>
+      <p className="mt-2 text-base text-muted-foreground">Each paying community's own page is read once a day and its photos are copied here. This lists the paying communities that still have no photo, and why. A page that checks its visitors are people is never worked around: it is listed, and another page of theirs is looked for.</p>
       <p className="mt-4 break-words text-lg font-semibold text-foreground" data-photo-gaps-count="true">{gaps.data ? `${gaps.data.withPhotos} of ${gaps.data.paying} paying communities have photos. ${gaps.data.without} have none.` : gaps.isError ? "This list could not be loaded. Reload the page." : "Loading…"}</p>
-      {gaps.data && gaps.data.byHand > 0 && <p className="mt-1 break-words text-sm text-foreground">{gaps.data.byHand} of those need a person. In the agent office, open the community, tap Edit, then Add photos.</p>}
+      {gaps.data && gaps.data.byHand > 0 && <p className="mt-1 break-words text-sm text-foreground">{gaps.data.byHand} of those cannot be filled by the daily read as things stand. Nothing for you to do: the daily build works through them, and each group below says how.</p>}
       {gaps.data?.groups.map((group) => <div key={group.key} className="mt-5 rounded-2xl border border-border bg-card p-4" data-photo-gap-group={group.key}>
         <p className="break-words text-base font-semibold text-foreground">{group.title} · {group.names.length}</p>
         <p className="mt-1 break-words text-sm text-muted-foreground">{group.help}</p>

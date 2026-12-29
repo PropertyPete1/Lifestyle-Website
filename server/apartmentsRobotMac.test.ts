@@ -379,7 +379,7 @@ describe("the helper script for the Mac (practice)", () => {
     expect(hello.status).toBe("rehearsed");
     expect((await helper(site, made.key)).text).toContain("Nothing is waiting.");
     // A pretend reply from the practice renter reaches the robot's rules.
-    const reply = await helper(site, made.key, ["reply", SANDBOX_PHONES[0], "yes"]);
+    const reply = await helper(site, made.key, ["reply", SANDBOX_PHONES[0], "next month. 2 bed downtown, under 1500"]);
     expect(reply.text).toContain("Look at the Robot tab");
     expect(w.row(id).stage).toBe("list_sent");
     expect(w.out(id).at(-1)!.status).toBe("practice");

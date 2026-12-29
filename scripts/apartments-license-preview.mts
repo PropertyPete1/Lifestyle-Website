@@ -5,6 +5,7 @@
  * Run: npx vite --port 5199 &  then  npx tsx scripts/apartments-license-preview.mts <out dir>
  */
 import { chromium } from "playwright";
+import { agentPageProblems } from "../shared/apartmentsAgentPage";
 import superjson from "superjson";
 
 const out = process.argv[2] ?? ".";
@@ -21,6 +22,7 @@ const account = (state: keyof typeof LINES, open: boolean, monthlyEmail: boolean
   access: open ? { open: true, reason: "active", line: "Your subscription is on: $19.99 a month.", daysLeft: null } : { open: false, reason: "not_subscribed", line: "Subscribe for $19.99 a month to open your office.", daysLeft: null },
   plan: { priceLabel: "$19.99", every: "month", trialDays: 7 }, trialAvailable: !open, license: { state, verified: state === "active", line: LINES[state] }, monthlyEmail,
   crm: { kind: "none", connected: false, last4: null }, memberSince: new Date().toISOString(),
+  page: { open: false, problems: agentPageProblems({ officeOpen: open, licenseVerified: state === "active", brokerageComplete: false }), url: null, embedCode: null },
 });
 const waiting = [
   { id: 1, name: "Jo Rivers", email: "jo@example.com", phoneDisplay: "(512) 555-0142", licenseNumber: "712345", state: "review", note: "The name is close to the one on the license, but not the same. On the license: JOANNA MARIE RIVERS. Status: Active. Expires 2028-01-31.", holderName: "JOANNA MARIE RIVERS", expiresOn: "2028-01-31", checkedAt: null, signedUpAt: new Date().toISOString(), subscription: "none" },

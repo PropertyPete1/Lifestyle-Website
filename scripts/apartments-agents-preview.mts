@@ -4,7 +4,8 @@
  */
 import { chromium } from "playwright";
 import superjson from "superjson";
-import { blankBrokerBilling, brokerBillingProblems, brokerBillingRefusals, cleanBrokerBilling, type BrokerBilling } from "../shared/apartmentsSubscription";
+import { blankBrokerBilling, brokerBillingProblems, brokerBillingRefusals, brokerProfileProblems, cleanBrokerBilling, type BrokerBilling } from "../shared/apartmentsSubscription";
+import { agentPageProblems } from "../shared/apartmentsAgentPage";
 
 const out = process.argv[2] ?? ".";
 const base = process.env.PREVIEW_URL ?? "http://localhost:5199";
@@ -16,6 +17,8 @@ const account = (broker = blank, billing: BrokerBilling = blankBrokerBilling) =>
   access: { open: false, reason: "not_subscribed", line: "Subscribe for $19.99 a month to open your office.", daysLeft: null }, plan: { priceLabel: "$19.99", every: "month", trialDays: 7 }, trialAvailable: true,
   license: { state: "active", verified: true, line: "License 712345 is active with the Texas Real Estate Commission." }, monthlyEmail: true,
   crm: { kind: "none", connected: false, last4: null }, memberSince: new Date().toISOString(),
+  // Their own search link: the real rule says what is still needed. Not subscribed here, so it stays closed.
+  page: { open: false, problems: agentPageProblems({ officeOpen: false, licenseVerified: true, brokerageComplete: brokerProfileProblems(broker).length === 0 }), url: null, embedCode: null },
 });
 
 const problems: string[] = [];

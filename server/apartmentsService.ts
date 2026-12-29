@@ -467,7 +467,7 @@ export type InquiryForNote = {
   message: string | null;
   secondChance: string[];
   locatorName: string | null;
-  via: "page" | "locator-link" | "lead-form" | "client-list";
+  via: "page" | "locator-link" | "lead-form" | "client-list" | "agent-page";
   /** A locator's lead form: its title and the renter's answers in the form's order. */
   formTitle?: string | null;
   formAnswers?: Array<{ label: string; answer: string }>;
@@ -475,7 +475,7 @@ export type InquiryForNote = {
 
 /** The note on the Follow Up Boss contact: what the renter asked for, in the order a locator reads it. */
 export function buildInquiryNote(input: InquiryForNote): string {
-  const via = { page: "Apartments page", "locator-link": "Locator's apartment link", "lead-form": "Locator's lead form", "client-list": "List sent by locator" }[input.via];
+  const via = { page: "Apartments page", "locator-link": "Locator's apartment link", "lead-form": "Locator's lead form", "client-list": "List sent by locator", "agent-page": "My apartment search link" }[input.via];
   const lines = [
     `Apartment inquiry (${via}${input.locatorName ? `: ${input.locatorName}` : ""})`,
     input.communityName ? `Asked about: ${input.communityName}` : null,

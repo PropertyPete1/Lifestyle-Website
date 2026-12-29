@@ -266,13 +266,15 @@ describe("a conversation in live, every text waiting for Peter's tap", () => {
     const id = await w.lead();
     const [first] = await w.macRound(at(10 * MINUTE));
     expect(first.body).toBe(robotTexts.hello({ name: "Jamie Rivera" }));
-    await w.hears(REAL, "yes please", at(12 * MINUTE));
+    await w.hears(REAL, "next month. 2 bed downtown, under 1500", at(12 * MINUTE));
     const list = w.out(id)[1];
     expect(list.status).toBe("approved");
     await w.hears(REAL, "actually can you call me", at(12 * MINUTE + 20 * SECOND), "ref-second");
     expect(list.status).toBe("dropped");
-    expect(w.out(id).map((line) => line.status)).toEqual(["sent", "dropped", "approved"]);
-    expect(w.out(id)[2].body).toBe(robotTexts.callComing());
+    // The list and the "how it works" text that follows it are both out of date now.
+    expect(w.out(id).map((line) => line.status)).toEqual(["sent", "dropped", "dropped", "approved"]);
+    expect(w.out(id)[2].body).toBe(robotTexts.howItWorks());
+    expect(w.out(id)[3].body).toBe(robotTexts.callComing());
     expect(w.row(id).stage).toBe("with_peter");
   });
 });
@@ -292,7 +294,7 @@ describe("a conversation in live, texts going on their own", () => {
 
     // They answer three minutes later: actively texting.
     const yesAt = at(3 * MINUTE, went);
-    expect(await w.hears(REAL, "Yes please", yesAt)).toMatchObject({ received: 1 });
+    expect(await w.hears(REAL, "next month. 2 bed downtown, under 1500", yesAt)).toMatchObject({ received: 1 });
     const list = w.out(id)[1];
     expect(list.status).toBe("approved");
     const listWait = list.notBefore!.getTime() - yesAt.getTime();
@@ -303,18 +305,23 @@ describe("a conversation in live, texts going on their own", () => {
     // The list is theirs at once; "list sent" only once it really went.
     expect(w.row(id)).toMatchObject({ stage: "hello_sent", listToken: "t".repeat(48) });
     expect(await w.macRound(at(59 * SECOND, yesAt))).toEqual([]);
-    expect(await w.macRound(list.notBefore!)).toHaveLength(1);
+    // The list goes first and "how it works" right behind it, in the same round and in that order.
+    expect((await w.macRound(list.notBefore!)).map((text) => text.body)).toEqual([list.body]);
+    expect((await w.macRound(at(15 * SECOND, list.notBefore!))).map((text) => text.body)).toEqual([robotTexts.howItWorks()]);
+    expect(list.body).toMatch(/:\n\nhttps:\/\/lifestyledesignrealty\.com\/apartments\?list=t+\n\nTell me which ones you like/);
     expect(w.row(id).stage).toBe("list_sent");
 
     // They answer an hour later: not active any more, so 5 to 10 minutes.
     const lateAt = at(HOUR, list.notBefore!);
     await w.hears(REAL, "is this a bot?", lateAt);
-    const bot = w.out(id)[2];
+    const bot = w.out(id)[3];
     expect(bot.body).toBe(robotTexts.bot());
     const botWait = bot.notBefore!.getTime() - lateAt.getTime();
     expect(botWait).toBeGreaterThanOrEqual(5 * MINUTE); expect(botWait).toBeLessThanOrEqual(10 * MINUTE);
     // No text holds a pay word or a number that could be one.
-    for (const line of w.out(id)) expect(line.body).not.toMatch(/commission|bonus|escort|%|\$|pays/i);
+    // ("How it works" says the apartment pays Peter, which he wants every renter told; it names no amount.)
+    for (const line of w.out(id).filter((item) => item.body !== robotTexts.howItWorks())) expect(line.body).not.toMatch(/commission|bonus|escort|%|\$|pays/i);
+    expect(robotTexts.howItWorks()).not.toMatch(/commission|bonus|escort|%|\$|\d{2,}/i);
   });
 
   it("two waits in a row are never the same, even with the same dice", async () => {
@@ -333,7 +340,7 @@ describe("a conversation in live, texts going on their own", () => {
     const w = world({ send: "auto", list: false });
     const id = await w.lead();
     await w.macRound(w.out(id)[0].notBefore!);
-    await w.hears(REAL, "yes", at(HOUR));
+    await w.hears(REAL, "next month. 2 bed downtown, under 1500", at(HOUR));
     expect(w.out(id)).toHaveLength(1);
     expect(w.notes(id).map((note) => note.why)).toContain("The list link could not be made.");
     expect(w.row(id).stage).toBe("with_peter");
@@ -342,7 +349,7 @@ describe("a conversation in live, texts going on their own", () => {
     const other = await tap.lead();
     await approveLive(tap.deps, tap.out(other)[0].id, NOON);
     await tap.macRound(tap.out(other)[0].notBefore!);
-    await tap.hears(REAL, "yes", at(HOUR));
+    await tap.hears(REAL, "next month. 2 bed downtown, under 1500", at(HOUR));
     const draft = tap.out(other)[1];
     expect(draft.body).toContain(ROBOT_PRACTICE_LINK);
     expect(await approveLive(tap.deps, draft.id, at(HOUR + MINUTE))).toMatchObject({ ok: false });
@@ -353,10 +360,11 @@ describe("a conversation in live, texts going on their own", () => {
     const w = world({ send: "auto" });
     const id = await w.lead();
     await w.macRound(w.out(id)[0].notBefore!);
-    await w.hears(REAL, "yes", at(HOUR));
+    await w.hears(REAL, "next month. 2 bed downtown, under 1500", at(HOUR));
     await w.macRound(w.out(id)[1].notBefore!);
+    await w.macRound(at(15 * SECOND, w.out(id)[1].notBefore!));
     expect(await robotHeart(w.desk, id, OAKS, at(2 * HOUR))).toEqual({ ok: true });
-    const ask = w.out(id)[2];
+    const ask = w.out(id)[3];
     expect(ask).toMatchObject({ status: "approved", body: robotTexts.askTourTime({ name: "Jamie Rivera" }, "The Oaks") });
     expect(w.notes(id).some((note) => note.kind === "guest_card" && note.status === "open")).toBe(true);
     await w.macRound(ask.notBefore!);
@@ -375,15 +383,16 @@ describe("every rule is checked again when a text is handed to the Mac", () => {
   it("stop: nothing more goes but the confirmation, which goes at any hour; a text already approved is thrown away", async () => {
     const { w, id, hello } = await approvedHello();
     await w.macRound(hello.notBefore!);
-    await w.hears(REAL, "yes", at(HOUR));
+    await w.hears(REAL, "next month. 2 bed downtown, under 1500", at(HOUR));
     const list = w.out(id)[1];
     const night = new Date("2026-12-29T05:00:00Z"); // 11 PM Central
     // The list text is in the Mac's hands when STOP arrives, so it cannot be recalled by the drop; the hand-out rule still stops it.
     list.handedAt = at(-MINUTE, night);
     expect(await w.hears(REAL, "STOP", night)).toMatchObject({ received: 1 });
     expect(w.row(id)).toMatchObject({ stage: "stopped", optedOutAt: night });
-    const confirmation = w.out(id)[2];
+    const confirmation = w.out(id)[3];
     expect(confirmation.body).toBe(robotTexts.stopped());
+    expect(w.out(id)[2]).toMatchObject({ body: robotTexts.howItWorks(), status: "dropped" });
     expect(confirmation.notBefore!.getTime() - night.getTime()).toBeLessThanOrEqual(10 * MINUTE);
     const handed = await handOutLive(w.deps, at(MAC_HAND_OUT_AGAIN_MS + MINUTE, night));
     expect(handed.texts.map((text) => text.id)).toEqual([]);
@@ -395,7 +404,7 @@ describe("every rule is checked again when a text is handed to the Mac", () => {
     // After that, nothing: not on the robot's own turn, not on anything else they write.
     await runRobotRound(w.desk, at(72 * HOUR));
     await w.hears(REAL, "hello?", at(73 * HOUR));
-    expect(w.out(id)).toHaveLength(3);
+    expect(w.out(id)).toHaveLength(4);
     expect((await handOutLive(w.deps, at(74 * HOUR))).texts).toEqual([]);
   });
 
@@ -504,7 +513,7 @@ describe("what the Mac reports in live", () => {
     const w = world({ send: "auto" });
     const id = await w.lead();
     await w.macRound(w.out(id)[0].notBefore!);
-    await w.hears(REAL, "yes", at(HOUR), "ref-yes");
+    await w.hears(REAL, "next month. 2 bed downtown, under 1500", at(HOUR), "ref-yes");
     const list = w.out(id)[1];
     await handOutLive(w.deps, list.notBefore!);
     const later = at(10 * SECOND, list.notBefore!);
@@ -568,7 +577,7 @@ describe("who live touches", () => {
     const made = await startSandbox(w.desk, "Test Renter", NOON);
     if (!made.ok) throw new Error(made.problem);
     expect(w.out(made.id)[0].status).toBe("practice");
-    await robotReceive(w.desk, made.id, "yes", at(MINUTE));
+    await robotReceive(w.desk, made.id, "next month. 2 bed downtown, under 1500", at(MINUTE));
     expect(w.out(made.id).every((line) => line.status === "practice")).toBe(true);
     expect(w.state.lists).toEqual([]);
     expect(await handOutLive(w.deps, at(HOUR))).toMatchObject({ texts: [], listen: [] });
@@ -670,7 +679,7 @@ describe("end to end: the real helper script against the real door, with stand-i
       // They answer three minutes later; the helper reads it from the stand-in store and passes it on.
       const yesAt = at(3 * MINUTE, hello.notBefore!);
       clock.now = yesAt;
-      writeFileSync(rowsFile, JSON.stringify([{ row: 101, guid: "E2E-YES-0001", phone: REAL, body: "Yes please" }]));
+      writeFileSync(rowsFile, JSON.stringify([{ row: 101, guid: "E2E-YES-0001", phone: REAL, body: "next month. 2 bed downtown, under 1500" }]));
       expect(await helper()).toContain("Passed 1 new text to the site.");
       writeFileSync(rowsFile, "[]");
       const list = w.out(id)[1];
@@ -686,10 +695,14 @@ describe("end to end: the real helper script against the real door, with stand-i
       expect(sends()[1][0]).toBe(REAL);
       expect(sends()[1][1]).toContain("https://lifestyledesignrealty.com/apartments?list=");
       expect(w.row(id).stage).toBe("list_sent");
-      // Asking again sends nothing more.
+      // The next ask, seconds later, sends "how it works" right behind the list. After that, nothing more.
+      clock.now = at(15 * SECOND, list.notBefore!);
+      await helper();
+      expect(sends()).toHaveLength(3);
+      expect(sends()[2]).toEqual([REAL, robotTexts.howItWorks()]);
       clock.now = at(5 * MINUTE, list.notBefore!);
       await helper();
-      expect(sends()).toHaveLength(2);
+      expect(sends()).toHaveLength(3);
       expect(w.messages.filter((line) => line.direction === "in")).toHaveLength(1);
     } finally {
       await new Promise((resolve) => server.close(resolve));

@@ -28,6 +28,7 @@ const SIGNUP_GETS = [
   "Second-chance filters: broken lease, eviction, low credit and more",
   "Send a client a list in one tap. They tap a heart on the ones they like.",
   "Guest cards, lease confirmations and invoices with your brokerage on them",
+  "Your own apartment search link for your socials and your website, with your brokerage on it",
   "Your own lead form and link. Every lead is yours.",
   "A lease tracker that shows what you are owed",
   "Connects to your Follow Up Boss",
@@ -224,6 +225,32 @@ function MyBrokerage({ account, onSaved }: { account: NonNullable<Account>; onSa
   </section>;
 }
 
+/** Their own apartment search link: the address to post, and the search for their own website. */
+function MyLink({ account }: { account: NonNullable<Account> }) {
+  const [copied, setCopied] = useState<"link" | "code" | null>(null);
+  const { page } = account;
+  const copy = (what: "link" | "code", text: string) => {
+    void navigator.clipboard?.writeText(text).then(() => { setCopied(what); window.setTimeout(() => setCopied(null), 2500); }).catch(() => toast.error("That did not copy. Press and hold the link to copy it."));
+  };
+  return <section className="mt-8 rounded-2xl border border-border bg-card p-5" data-my-link={page.open ? "open" : "closed"}>
+    <h2 className="font-serif text-2xl font-semibold text-foreground">My apartment search link</h2>
+    <p className="mt-1 text-sm text-muted-foreground">Your own apartment search, with your name and your brokerage on it. Post it on your socials or put it on your website. Everyone who asks about a place through it is your lead{account.crm.connected ? " and goes into your Follow Up Boss" : ""}.</p>
+    {page.open && page.url && page.embedCode ? <>
+      <p className="mt-4 break-all rounded-xl border border-border bg-background px-4 py-3 text-base font-medium text-foreground" data-my-link-url="true">{page.url.replace(/^https?:\/\//, "")}</p>
+      <div className="mt-3 flex flex-wrap gap-3">
+        <Button type="button" onClick={() => copy("link", page.url!)} className="min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" data-my-link-copy="true">{copied === "link" ? "Copied" : "Copy my link"}</Button>
+        <Button type="button" variant="outline" onClick={() => copy("code", page.embedCode!)} className="min-h-12 px-6 text-base" data-my-link-embed="true">{copied === "code" ? "Copied" : "Copy search for my website"}</Button>
+        <a href={page.url} target="_blank" rel="noreferrer" className="inline-flex min-h-12 items-center px-2 text-sm text-gold underline" data-my-link-open="true">See my page</a>
+      </div>
+      {!account.crm.connected && <p className="mt-3 text-xs text-muted-foreground">Your leads show on the Leads tab in your office. Connect your Follow Up Boss below and they go there too.</p>}
+      {!account.iabsUrl && <p className="mt-1 text-xs text-muted-foreground">Add your brokerage's IABS link under My brokerage and it shows at the foot of your page.</p>}
+    </> : <div className="mt-4" data-my-link-needs={page.problems.length}>
+      <p className="text-sm font-medium text-foreground">Your link opens once:</p>
+      <ul className="mt-1 list-disc pl-5 text-sm text-muted-foreground">{page.problems.map((line) => <li key={line}>{line}</li>)}</ul>
+    </div>}
+  </section>;
+}
+
 function MyCrm({ account, onChanged }: { account: NonNullable<Account>; onChanged: () => void }) {
   const [key, setKey] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -298,6 +325,7 @@ function AccountHome({ account, paymentsOpen, hasBilling, refresh }: { account: 
       {problem && <div className="mt-3"><Problems lines={[problem]} /></div>}
     </section>
 
+    <MyLink account={account} />
     <MyBrokerage account={account} onSaved={refresh} />
     <MyCrm account={account} onChanged={refresh} />
     <MonthlyEmail account={account} onChanged={refresh} />

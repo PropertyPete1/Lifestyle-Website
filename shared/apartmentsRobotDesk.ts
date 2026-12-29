@@ -2,8 +2,8 @@ import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/sch
 import { APARTMENTS_CONSENT_TEXT } from "./apartments";
 import { centralToday } from "./apartmentsPayReport";
 import {
-  ROBOT_LIST_SIZE, ROBOT_MAX_STARTS_PER_DAY, escortOnly, robotPickList, robotTexts, withinRobotHours,
-  type RobotCandidate, type RobotLead, type RobotStage, type RobotStep, type RobotThread,
+  ASKED_WANTS_WHY, NOTHING_KNOWN, ROBOT_LIST_SIZE, ROBOT_MAX_STARTS_PER_DAY, escortOnly, mergeKnown, readWants, robotPickList, robotTexts, withinRobotHours,
+  type RobotCandidate, type RobotKnown, type RobotLead, type RobotStage, type RobotStep, type RobotThread,
 } from "./apartmentsRobot";
 
 /**
@@ -66,7 +66,21 @@ export type DeskChange = Partial<Pick<ApartmentRobotThread,
   "inquiryId" | "locatorTeamId" | "name" | "stage" | "paused" | "optedOutAt" | "lastInAt" | "lastOutAt" | "nudges" | "listPicks" | "listToken" | "tourCommunityId" | "tourCommunity" | "tourEscortOnly" | "tourGuestCardSent" | "tourWhen" | "tourAt" | "waitingOn" | "nextCheckAt">>;
 
 /** What the rules need to know about the person behind a conversation. Read fresh from the lead each time. */
-export type DeskLead = Pick<RobotLead, "consentText" | "source" | "subscriberId" | "needs">;
+export type DeskLead = Pick<RobotLead, "consentText" | "source" | "subscriberId" | "needs"> & {
+  /** What the form itself asked: the robot does not ask again for what they already gave. */
+  form?: { moveInDate: string | null; budget: number | null; beds: string | null; areas: string | null } | null;
+};
+
+/** What the form said, as the rules know it. A move date more than about seven months out is "far out". */
+export function knownFromForm(form: DeskLead["form"], now: Date): RobotKnown {
+  if (!form) return NOTHING_KNOWN;
+  const date = form.moveInDate && /^\d{4}-\d{2}-\d{2}/.test(form.moveInDate) ? new Date(`${form.moveInDate.slice(0, 10)}T12:00:00Z`) : null;
+  const move = date && !Number.isNaN(date.getTime()) ? form.moveInDate!.slice(0, 10) : null;
+  return {
+    move, farOut: Boolean(move && date && date.getTime() - now.getTime() > 210 * 24 * HOUR),
+    beds: form.beds?.trim() || null, baths: null, area: form.areas?.trim() || null, budget: form.budget && form.budget > 0 ? form.budget : null,
+  };
+}
 /** A made-up practice renter stands in for someone who filled in our form. */
 export const SANDBOX_LEAD: DeskLead = { consentText: APARTMENTS_CONSENT_TEXT, source: "form", subscriberId: null };
 
@@ -81,6 +95,12 @@ export function startsToday(lines: readonly Pick<ApartmentRobotMessage, "directi
 }
 export const hasOpenGuestCard = (lines: readonly Pick<ApartmentRobotMessage, "kind" | "status">[]) => lines.some((line) => line.kind === "guest_card" && line.status === "open");
 
+/** What they have told us: the form's answers, with what they said in their own texts (newest first) on top. */
+export function knownOf(lead: DeskLead, lines: readonly Pick<DeskSavedLine, "direction" | "kind" | "body">[], now: Date): RobotKnown {
+  const theirs = lines.filter((line) => line.direction === "in" && line.kind === "text").map((line) => line.body).reverse();
+  return mergeKnown(knownFromForm(lead.form, now), readWants(theirs));
+}
+
 /** The conversation as the rules see it. */
 export function toRobotThread(row: DeskRow, lead: DeskLead, lines: readonly DeskSavedLine[], now: Date): RobotThread {
   const picks = parsePicks(row.listPicks);
@@ -88,6 +108,8 @@ export function toRobotThread(row: DeskRow, lead: DeskLead, lines: readonly Desk
     lead: { name: row.name, phoneE164: row.phoneE164, consentText: lead.consentText, source: lead.source, subscriberId: lead.subscriberId, optedOutAt: row.optedOutAt, needs: lead.needs ?? [] },
     stage: row.stage, lastOutAt: row.lastOutAt, lastInAt: row.lastInAt, nudges: row.nudges, startsToday: startsToday(lines, now),
     listUrl: picks.length ? ROBOT_PRACTICE_LINK : null, listCount: picks.length,
+    known: knownOf(lead, lines, now),
+    askedWants: lines.some((line) => line.direction === "out" && line.kind === "text" && line.status !== "dropped" && (line.why ?? "").startsWith(ASKED_WANTS_WHY)),
     tour: row.tourCommunity ? { community: row.tourCommunity, escortOnly: row.tourEscortOnly, guestCardSent: row.tourGuestCardSent, when: row.tourWhen, at: row.tourAt } : null,
   };
 }
@@ -102,7 +124,21 @@ export function nextOpening(now: Date, tomorrow: boolean): Date {
   return new Date(now.getTime() + 24 * HOUR);
 }
 
-export type ListPick = { handles: string[]; names: string[] };
+/**
+ * goAlong: names on the list that pay ONLY when the agent goes with the client. betterAlong: names that pay either
+ * way and pay more when he goes. Names only; no number ever leaves the server in these.
+ */
+export type ListPick = { handles: string[]; names: string[]; goAlong?: string[]; betterAlong?: string[]; /** True when the list was narrowed by something they said. */ fits?: boolean; /** What it was built from, in plain words, for Peter. */ summary?: string };
+
+/** The note Peter gets the moment a list goes out (Dec 28 2026: "let me know if they're escorts and if I need to jump in"; a guest card for every complex on the list). */
+export function listNoteForPeter(renter: string, list: ListPick): string {
+  const parts = [`${renter}'s list: ${list.names.join(", ")}.`];
+  if (list.goAlong?.length) parts.push(`You have to go with them to: ${list.goAlong.join(", ")} (those pay only when you are there). Jump in on the texts when they pick one.`);
+  if (list.betterAlong?.length) parts.push(`Worth going along to: ${list.betterAlong.join(", ")}.`);
+  if (!list.goAlong?.length && !list.betterAlong?.length) parts.push("None of these needs you along.");
+  parts.push(`Guest cards: ${list.names.length === 1 ? "this complex needs" : `all ${list.names.length} need`} one before the client calls or walks in.`);
+  return parts.join(" ");
+}
 export type SettleInput = {
   /** "clock": the robot's own turn. "reply": the renter wrote (or tapped a heart). */
   from: "clock" | "reply";
@@ -132,11 +168,15 @@ export function settleStep(row: DeskRow, step: RobotStep, now: Date, input: Sett
       const list = input.list ?? null;
       if (list && list.handles.length) {
         change.listPicks = JSON.stringify(list.handles);
-        lines.push({ direction: "out", kind: "text", body: robotTexts.list({ name: row.name }, { url: ROBOT_PRACTICE_LINK, count: list.handles.length }), why: `They said yes to a list. Paying complexes first: ${list.names.join(", ")}.`, status: "practice", counts: false });
+        const first = parsePicks(row.listPicks).length === 0;
+        lines.push({ direction: "out", kind: "text", body: robotTexts.list({ name: row.name }, { url: ROBOT_PRACTICE_LINK, count: list.handles.length, fits: Boolean(list.fits) }), why: `${list.summary ? `Built from what they said: ${list.summary}.` : "They did not say what they want, so this is the robot's best pick."} Paying complexes first: ${list.names.join(", ")}.`, status: "practice", counts: false });
+        // Right after their first list: how it works and how Peter is paid, so the expectation is set before a tour.
+        if (first) lines.push({ direction: "out", kind: "text", body: robotTexts.howItWorks(), why: "How it works, right after their first list: free to them, the complex pays Peter, his name on the application, and the movers or cleaning.", status: "practice", counts: false });
         wroteText = true;
+        lines.push({ direction: "note", kind: "tell_peter", body: listNoteForPeter(row.name, list), why: "A list went out: who needs you along, and the guest cards.", status: "open", counts: false });
       } else {
         stage = "with_peter";
-        lines.push({ direction: "note", kind: "tell_peter", body: `${row.name} said yes to a list, but the robot found no live community to put on it. Send them one by hand.`, why: "Nothing to put on a list.", status: "open", counts: false });
+        lines.push({ direction: "note", kind: "tell_peter", body: `${row.name} is ready for a list, but the robot found no live community to put on it. Send them one by hand.`, why: "Nothing to put on a list.", status: "open", counts: false });
       }
     } else if (action.kind === "wait") wait = { why: action.why, until: action.until };
   }
@@ -159,8 +199,8 @@ export function settleStep(row: DeskRow, step: RobotStep, now: Date, input: Sett
 
 /* ── the list ──────────────────────────────────────────────────────── */
 
-export type DeskCommunity = RobotCandidate & { id: number; rentMin: number | null; bedsMax: number | null };
-export type DeskWants = { communityId: number | null; budget: number | null; beds: string | null };
+export type DeskCommunity = RobotCandidate & { id: number; rentMin: number | null; bedsMax: number | null; city?: string | null; zip?: string | null; areaLabel?: string | null; lat?: number | null; lng?: number | null };
+export type DeskWants = { communityId: number | null; budget: number | null; beds: string | null; /** Their own words about where they want to be. */ area?: string | null; /** For Peter's eyes only: baths and timing, which the list cannot filter on. */ baths?: string | null; move?: string | null; farOut?: boolean };
 
 const bedsWanted = (beds: string | null): number | null => {
   if (!beds) return null;
@@ -169,39 +209,74 @@ const bedsWanted = (beds: string | null): number | null => {
   return found ? Number(found[0]) : null;
 };
 
-const BED_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4 };
 /**
- * What a renter said they want, read out of their own texts, newest first: "2 bed", "two bedroom", "studio",
- * "under 1500", "$1,400", "1.5k max", "1500 a month". Only a plain, unmistakable phrase counts; anything else gives
- * null and the form's answer (or no limit) stands. Peter, Dec 28 2026: the robot has to act like him, and he would
- * not send a one-bedroom place to someone who just asked for two bedrooms under 1500.
+ * What a renter said they want, read out of their own texts, newest first (the reader itself is
+ * `readWants` in ./apartmentsRobot.ts). Kept under this name for the list picker.
  */
 export function wantsFromWords(texts: readonly string[]): { beds: string | null; budget: number | null } {
-  let beds: string | null = null;
-  let budget: number | null = null;
-  for (const raw of texts) {
-    const text = String(raw ?? "").slice(0, 1000);
-    if (beds === null) {
-      const digit = text.match(/\b([1-4])\s*-?\s*(?:bed(?:room)?s?|br|bd|bdrm)\b/i);
-      const word = text.match(/\b(one|two|three|four)\s*-?\s*(?:bed(?:room)?s?)\b/i);
-      if (digit) beds = digit[1];
-      else if (word) beds = String(BED_WORDS[word[1].toLowerCase()]);
-      else if (/\bstudio\b/i.test(text)) beds = "studio";
-    }
-    if (budget === null) {
-      const amount = "(\\d{1,2},\\d{3}|\\d{3,5}|\\d(?:\\.\\d)?\\s*k)";
-      const found =
-        text.match(new RegExp(`(?:under|below|max(?:imum)?(?: of)?|up to|budget(?: is| of|:)?|around|about|no more than|less than|at most)\\s*\\$?\\s*${amount}\\b`, "i")) ??
-        text.match(new RegExp(`\\$\\s*${amount}\\b`, "i")) ??
-        text.match(new RegExp(`\\b${amount}\\s*(?:max\\b|a month|per month|\\/\\s*mo|monthly|or less|or under)`, "i"));
-      if (found) {
-        const said = found[1].toLowerCase().replace(/,/g, "").replace(/\s/g, "");
-        const dollars = said.endsWith("k") ? Math.round(Number(said.slice(0, -1)) * 1000) : Number(said);
-        if (Number.isFinite(dollars) && dollars >= 400 && dollars <= 15000) budget = dollars;
-      }
-    }
+  const known = readWants(texts);
+  return { beds: known.beds, budget: known.budget };
+}
+
+/* ── where they want to be ─────────────────────────────────────────── */
+
+/** The middle of each main city, for "north side", "downtown" and the like. */
+const CITY_CENTERS: Record<string, { lat: number; lng: number }> = {
+  "san antonio": { lat: 29.4246, lng: -98.4951 }, austin: { lat: 30.2672, lng: -97.7431 }, "new braunfels": { lat: 29.703, lng: -98.1245 },
+  dallas: { lat: 32.7767, lng: -96.797 }, "fort worth": { lat: 32.7555, lng: -97.3308 }, houston: { lat: 29.7604, lng: -95.3698 },
+};
+type Side = "north" | "south" | "east" | "west" | "northwest" | "northeast" | "southwest" | "southeast" | "central";
+const plainWords = (text: string) => ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `;
+const sideSaid = (words: string): Side | null => {
+  const found = words.match(/ (north ?west|north ?east|south ?west|south ?east|north|south|east|west|downtown|central|midtown) /);
+  if (!found) return null;
+  const said = found[1].replace(" ", "");
+  return said === "downtown" || said === "midtown" ? "central" : (said as Side);
+};
+/** Words that are never a neighborhood: without these a phrase like "bed in" could match a community's name. */
+const AREA_STOP = new Set(["bed", "beds", "bedroom", "bedrooms", "bath", "baths", "bathroom", "bathrooms", "under", "about", "around", "month", "months", "week", "weeks", "moving", "move", "looking", "need", "want", "would", "like", "please", "apartment", "apartments", "place", "places", "rent", "budget", "max", "the", "and", "for", "with", "near", "close", "side", "area", "town", "that", "this", "next", "soon", "have", "from", "into", "something", "anything", "anywhere"]);
+
+/**
+ * Which communities are where they said they want to be: a zip code, a city on our own list, a side of town
+ * (worked out from the map pin), or a neighborhood named in a community's own name or area label ("Stone Oak",
+ * "Medical Center"). Returns null when they did not say where in a way that can be matched; nothing is guessed.
+ */
+export function inTheirArea(areaText: string | null | undefined, communities: readonly DeskCommunity[]): DeskCommunity[] | null {
+  const words = plainWords(areaText ?? "");
+  if (!words.trim()) return null;
+  const tests: ((c: DeskCommunity) => boolean)[] = [];
+  const zip = words.match(/ (7\d{4}) /);
+  if (zip) tests.push((c) => (c.zip ?? "").startsWith(zip[1]));
+  // The city most of this market's communities are in is the market itself, so naming it narrows nothing.
+  const counts = new Map<string, number>();
+  for (const c of communities) { const city = (c.city ?? "").trim().toLowerCase(); if (city) counts.set(city, (counts.get(city) ?? 0) + 1); }
+  const main = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const cities = Array.from(counts.keys()).filter((city) => city !== main && words.includes(` ${city} `));
+  if (cities.length) tests.push((c) => cities.includes((c.city ?? "").trim().toLowerCase()));
+  const side = sideSaid(words);
+  const center = main ? CITY_CENTERS[main] : undefined;
+  if (side && center && !cities.length) {
+    const near = 0.035; // about 2.5 miles: closer than this to the middle is not a "side"
+    tests.push((c) => {
+      if (c.lat === null || c.lng === null || c.lat === undefined || c.lng === undefined) return false;
+      const up = c.lat - center.lat; const right = c.lng - center.lng;
+      if (side === "central") return Math.abs(up) < 0.05 && Math.abs(right) < 0.05;
+      const north = up > near; const south = up < -near; const east = right > near; const west = right < -near;
+      return side === "north" ? north : side === "south" ? south : side === "east" ? east : side === "west" ? west
+        : side === "northwest" ? up > near / 2 && right < -near / 2 : side === "northeast" ? up > near / 2 && right > near / 2
+          : side === "southwest" ? up < -near / 2 && right < -near / 2 : up < -near / 2 && right > near / 2;
+    });
   }
-  return { beds, budget };
+  // A neighborhood by name: two words in a row from their text that are also in the community's name or area label.
+  const list = words.trim().split(" ");
+  const pairs: string[] = [];
+  for (let index = 0; index < list.length - 1; index += 1) {
+    const [one, two] = [list[index], list[index + 1]];
+    if (one.length >= 3 && two.length >= 3 && !AREA_STOP.has(one) && !AREA_STOP.has(two) && !/^\d+$/.test(one) && !/^\d+$/.test(two) && `${one} ${two}` !== main) pairs.push(` ${one} ${two} `);
+  }
+  if (pairs.length) tests.push((c) => { const label = plainWords(`${c.areaLabel ?? ""} ${c.name}`); return pairs.some((pair) => label.includes(pair)); });
+  if (!tests.length) return null;
+  return communities.filter((c) => tests.some((test) => test(c)));
 }
 
 /**
@@ -210,15 +285,37 @@ export function wantsFromWords(texts: readonly string[]): { beds: string | null;
  * fewer than three fit, the whole market is used rather than a list of one. Only handles and names come out.
  */
 export function robotListFor(wants: DeskWants, communities: readonly DeskCommunity[], size: number = ROBOT_LIST_SIZE): ListPick {
+  if (!communities.length) return { handles: [], names: [] };
   const beds = bedsWanted(wants.beds);
-  const fits = communities.filter((c) => (wants.budget === null || c.rentMin === null || c.rentMin <= wants.budget) && (beds === null || c.bedsMax === null || c.bedsMax >= beds));
-  const pool = fits.length >= 3 ? fits : communities;
+  const sized = wants.budget !== null || beds !== null;
+  const bySize = communities.filter((c) => (wants.budget === null || c.rentMin === null || c.rentMin <= wants.budget) && (beds === null || c.bedsMax === null || c.bedsMax >= beds));
+  const byArea = inTheirArea(wants.area, communities);
+  const both = byArea ? bySize.filter((c) => byArea.includes(c)) : null;
+  // The narrowest group that still makes a real list (three or more): where AND size, then size, then where, then everything.
+  let pool: readonly DeskCommunity[] = communities;
+  let used: ("where" | "size")[] = [];
+  if (both && both.length >= 3) { pool = both; used = sized ? ["where", "size"] : ["where"]; }
+  else if (sized && bySize.length >= 3) { pool = bySize; used = ["size"]; }
+  else if (byArea && byArea.length >= 3) { pool = byArea; used = ["where"]; }
   const asked = pool.find((c) => c.id === wants.communityId) ?? communities.find((c) => c.id === wants.communityId) ?? null;
   const rest = robotPickList(pool.filter((c) => c.id !== asked?.id), size);
   const handles = [...(asked ? [asked.handle] : []), ...rest].slice(0, Math.max(1, size));
-  if (!communities.length) return { handles: [], names: [] };
-  const nameOf = new Map(communities.map((c) => [c.handle, c.name]));
-  return { handles, names: handles.map((handle) => nameOf.get(handle) ?? handle) };
+  const byHandle = new Map(communities.map((c) => [c.handle, c]));
+  const picked = handles.map((handle) => byHandle.get(handle)).filter((c): c is DeskCommunity => Boolean(c));
+  const paysMoreAlong = (c: DeskCommunity) => !escortOnly(c) && (c.sendPercent ?? 0) > 0 && (c.escortPercent ?? 0) > (c.sendPercent ?? 0);
+  // For Peter: what they said, and what the list could and could not be narrowed by.
+  const said = [
+    wants.beds ? (/studio/i.test(wants.beds) ? "studio" : `${wants.beds.replace(/[^0-9]/g, "").slice(0, 1) || wants.beds} bed`) : null,
+    wants.baths ? `${wants.baths} bath (not on file, so not filtered)` : null,
+    wants.budget !== null ? `up to ${wants.budget.toLocaleString("en-US")} a month` : null,
+    wants.area ? `where: "${wants.area.slice(0, 80)}"${used.includes("where") ? "" : " (could not be matched to a part of town, so not filtered)"}` : null,
+    wants.move ? `moving: ${wants.move}${wants.farOut ? " (far out, low priority)" : ""}` : null,
+  ].filter((part): part is string => Boolean(part));
+  return {
+    handles, names: handles.map((handle) => byHandle.get(handle)?.name ?? handle),
+    goAlong: picked.filter((c) => escortOnly(c)).map((c) => c.name), betterAlong: picked.filter(paysMoreAlong).map((c) => c.name),
+    fits: used.length > 0, summary: said.join("; "),
+  };
 }
 export { escortOnly };
 

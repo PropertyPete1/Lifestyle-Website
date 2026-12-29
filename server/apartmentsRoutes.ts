@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "crypto";
+import { AGENT_PAGE_PREFIX, agentSearchPath, validAgentSlug } from "../shared/apartmentsAgentPage";
 import express, { type Express, type Request, type RequestHandler, type Response } from "express";
 import { and, eq, isNull } from "drizzle-orm";
 import { apartmentCommunities, apartmentImportKeys, apartmentPhotos, apartmentSubscribers } from "../drizzle/schema";
@@ -185,8 +186,19 @@ async function locatorLinkHandler(req: Request, res: Response) {
   }
 }
 
+/**
+ * An outside agent's own apartment search link: /apartments/with/<name>. It lands on the renter's search told whose
+ * page it is. Nothing is looked up or remembered here: the search itself decides, on every visit, whether that
+ * page is open, and a name nobody has shows "This page is closed" rather than our own page.
+ */
+export function agentPageRedirect(typed: unknown): string {
+  const slug = validAgentSlug(typed);
+  return agentSearchPath(slug ?? "closed");
+}
+
 export function registerApartmentsRoutes(app: Express) {
   app.get("/apartments/u/:slug", locatorLinkHandler);
+  app.get(`${AGENT_PAGE_PREFIX}:slug`, (req, res) => res.redirect(302, agentPageRedirect(req.params.slug)));
   app.post(COMMISSIONS_IMPORT_PATH, commissionsImportHandler);
   app.post(BILLING_WEBHOOK_PATH, billingWebhookHandler(billingDoorDeps));
   app.get("/api/apartments/photo/:id", photoHandler);

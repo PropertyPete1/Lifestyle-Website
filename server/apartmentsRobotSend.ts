@@ -68,7 +68,9 @@ export async function writeLive(
       const linked = await withListLink(store, row, line.body, parsePicks(live.change.listPicks ?? row.listPicks));
       if (linked) { line.body = linked.body; if (linked.token) live.change.listToken = linked.token; continue; }
       // No list, no text: it goes to Peter instead.
-      live.lines = [...live.lines.filter((item) => item !== line), { direction: "note", kind: "tell_peter", body: `${row.name} said yes to a list, but the list could not be made. Send them one by hand.`, why: "The list link could not be made.", status: "open", counts: false, notBefore: null, waitMs: null, onSent: null, settledAt: null }];
+      // The list text goes, and so does any text written to follow it ("how it works" means nothing without a list).
+      const at = live.lines.indexOf(line);
+      live.lines = [...live.lines.filter((item, index) => item !== line && !(index > at && item.direction === "out" && item.kind === "text")), { direction: "note", kind: "tell_peter", body: `${row.name} is ready for a list, but the list could not be made. Send them one by hand.`, why: "The list link could not be made.", status: "open", counts: false, notBefore: null, waitMs: null, onSent: null, settledAt: null }];
       live.change.stage = "with_peter";
       live.change.waitingOn = null;
     }

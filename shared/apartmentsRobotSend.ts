@@ -1,7 +1,7 @@
 import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/schema";
 import { ROBOT_HOURS, ROBOT_MAX_STARTS_PER_DAY, centralHour, robotMayText, withinRobotHours, type RobotStage } from "./apartmentsRobot";
 import { centralToday } from "./apartmentsPayReport";
-import { isSandboxPhone, type DeskChange, type DeskLead, type DeskLine, type RobotMode } from "./apartmentsRobotDesk";
+import { ROBOT_PRACTICE_LINK, isSandboxPhone, type DeskChange, type DeskLead, type DeskLine, type RobotMode } from "./apartmentsRobotDesk";
 import { MAC_APPROVAL_GOOD_FOR_MS, MAC_HAND_OUT_AGAIN_MS, MAC_REPORT_LIMIT, type MacReceived } from "./apartmentsRobotMac";
 
 /**
@@ -139,7 +139,8 @@ export function settleLive(
   change.waitingOn = auto ? "A text is on its way." : input.send === "approve" ? "A text is waiting for your tap." : "A text is written. Nothing goes out until you pick how texts go.";
   // Nothing more is written on this conversation while a text waits; the desk looks again a day on in case it never goes.
   change.nextCheckAt = new Date(input.now.getTime() + 24 * 60 * MINUTE);
-  const last = texts[texts.length - 1];
+  // The list text carries the move when there is one ("how it works" follows it and is only an extra); otherwise the last text does.
+  const last = texts.find((line) => line.body.includes(ROBOT_PRACTICE_LINK)) ?? texts[texts.length - 1];
   const lines = settled.lines.map((line): LiveLine => {
     if (!texts.includes(line)) return plain(line);
     return {

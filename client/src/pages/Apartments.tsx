@@ -12,6 +12,7 @@ import { APARTMENT_MARKETS, APARTMENT_MARKET_LABELS, centralDate, matchesFilters
 import { APARTMENTS_COPY, bedName, bedsLabel, checkedLabel, distanceMiles, openingLabel, rentLabel, secondChanceChips, type SecondChanceKey } from "@/lib/apartments";
 import { SITE } from "@shared/site";
 import { TREC_CONSUMER_NOTICE_URL, renterNoticeLine, type RenterNotices } from "@shared/apartmentsSubscription";
+import { AGENT_PAGE_CLOSED } from "@shared/apartmentsAgentPage";
 
 /**
  * Apartments (Dec 21, 2026). The renter's page: every live community, on the
@@ -27,7 +28,10 @@ function readParams() {
   const slug = params.get("a")?.trim().toLowerCase() ?? "";
   const token = (name: string) => { const value = params.get(name)?.trim() ?? ""; return /^[a-f0-9]{48}$/.test(value) ? value : undefined; };
   // embed=1 is a locator's search inside their own website: our header is hidden, the brokerage notices stay.
-  return { a: /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) && slug.length <= 80 ? slug : undefined, list: token("list"), embed: params.get("embed") === "1", src: params.get("src")?.slice(0, 120) ?? undefined };
+  // p is an outside agent's own search page (/apartments/with/<name>). It is passed on as typed: the server says whether that
+  // page is open, and a name nobody has shows "This page is closed", never our own page.
+  const page = params.has("p") ? (params.get("p") ?? "").trim().toLowerCase().slice(0, 60) || "closed" : undefined;
+  return { p: page, a: page === undefined && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) && slug.length <= 80 ? slug : undefined, list: page === undefined ? token("list") : undefined, embed: params.get("embed") === "1", src: params.get("src")?.slice(0, 120) ?? undefined };
 }
 
 function ApartmentsHeader() {
@@ -129,7 +133,7 @@ function Card({ apartment, miles, onOpen, onAsk, loved, onLove }: { apartment: P
         {apartment.moveInPerk && <Perk />}
         {apartment.openPlans !== null && <p className={`mt-2 text-sm ${apartment.openPlans > 0 ? "font-medium text-foreground" : "text-muted-foreground"}`} data-apartment-open-plans={apartment.openPlans}>{APARTMENTS_COPY.plansOpen(apartment.openPlans)}</p>}
         {chips.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{chips.map((chip) => <span key={chip} className="rounded-full border border-gold/60 px-2.5 py-0.5 text-[11px] font-medium text-gold">{chip}</span>)}</div>}
-        <div className="mt-auto flex gap-2 pt-4">
+        <div className="mt-auto flex flex-wrap gap-2 pt-4">
           <Button type="button" variant="outline" className="min-h-11 flex-1" onClick={onOpen}>{APARTMENTS_COPY.details}</Button>
           <Button type="button" className="min-h-11 flex-1 bg-gold text-primary-foreground hover:bg-gold/90" onClick={onAsk}>{APARTMENTS_COPY.ask}</Button>
         </div>
@@ -138,8 +142,8 @@ function Card({ apartment, miles, onOpen, onAsk, loved, onLove }: { apartment: P
   </article>;
 }
 
-function DetailSheet({ handle, list, fallback, onClose, onAsk }: { handle: string; list?: string; fallback: PublicApartment; onClose: () => void; onAsk: () => void }) {
-  const query = trpc.apartments.community.useQuery({ handle, list }, { staleTime: 60_000 });
+function DetailSheet({ handle, list, page, fallback, onClose, onAsk }: { handle: string; list?: string; page?: string; fallback: PublicApartment; onClose: () => void; onAsk: () => void }) {
+  const query = trpc.apartments.community.useQuery({ handle, list, p: page }, { staleTime: 60_000 });
   const apartment = (query.data as PublicApartment | undefined) ?? fallback;
   const chips = secondChanceChips(apartment.secondChance);
   const today = centralDate();
@@ -222,7 +226,7 @@ function InquireSheet({ apartment, consentText, params, needs, onClose }: { apar
       submit.mutate({
         handle: apartment?.handle, name: form.name.trim(), phone: form.phone.trim(), email: form.email.trim() || undefined, moveInDate: form.moveInDate || undefined,
         budget: budget >= 200 && budget <= 20000 ? budget : undefined, beds: form.beds || undefined, areas: form.areas.trim() || undefined, message: form.message.trim() || undefined,
-        needs: NEED_KEYS.filter((key) => wants[key]), consent: true, website: form.website || undefined, a: params.a, list: params.list, src: params.src,
+        needs: NEED_KEYS.filter((key) => wants[key]), consent: true, website: form.website || undefined, a: params.a, list: params.list, p: params.p, src: params.src,
       });
     }}>
       <div><Label htmlFor="apt-name">{APARTMENTS_COPY.name}</Label><Input id="apt-name" required minLength={2} maxLength={190} autoComplete="name" value={form.name} onChange={set("name")} className="mt-1 min-h-12 text-base" /></div>
@@ -248,32 +252,76 @@ function InquireSheet({ apartment, consentText, params, needs, onClose }: { apar
   </Sheet>;
 }
 
-/** Pins for the communities in view. If the map cannot load, the list stays as it was and a line says so. */
-function ApartmentsMap({ apartments, onOpen, tall = false }: { apartments: PublicApartment[]; onOpen: (handle: string) => void; tall?: boolean }) {
+/** One general area on the map: every hidden community that shares a centre. */
+export type MapArea = { key: string; lat: number; lng: number; miles: number; handles: string[]; place: string };
+const areaKeyOf = (apartment: Pick<PublicApartment, "lat" | "lng">) => `${apartment.lat},${apartment.lng}`;
+
+/**
+ * The map. While names are hidden (Peter, Dec 28 2026: a radius, like the builder site, never a spot) it shows
+ * shaded circles, one per general area with how many apartments are in it, and no pin anywhere; a tap on a
+ * circle shows that area's apartments in the list. Once names are shown (a list a locator sent) it shows pins.
+ * If the map cannot load, the list stays as it was and a line says so.
+ */
+function ApartmentsMap({ apartments, onOpen, onArea, picked = null, tall = false }: { apartments: PublicApartment[]; onOpen: (handle: string) => void; onArea?: (area: MapArea) => void; picked?: string | null; tall?: boolean }) {
   const [unavailable, setUnavailable] = useState(false);
   const mapRef = useRef<google.maps.Map | null>(null);
   const markers = useRef<google.maps.marker.AdvancedMarkerElement[]>([]);
-  const placed = useMemo(() => apartments.filter((apartment) => apartment.lat !== null && apartment.lng !== null).slice(0, 600), [apartments]);
+  const circles = useRef<google.maps.Circle[]>([]);
+  const placed = useMemo(() => apartments.filter((apartment) => apartment.lat !== null && apartment.lng !== null).slice(0, 4000), [apartments]);
+  const pins = useMemo(() => placed.filter((apartment) => apartment.areaMiles === null).slice(0, 600), [placed]);
+  const areas = useMemo(() => {
+    const byKey = new Map<string, MapArea>();
+    for (const apartment of placed) {
+      if (apartment.areaMiles === null) continue;
+      const key = areaKeyOf(apartment);
+      const area = byKey.get(key) ?? { key, lat: apartment.lat!, lng: apartment.lng!, miles: apartment.areaMiles, handles: [], place: apartment.areaLabel?.trim() || apartment.city };
+      area.handles.push(apartment.handle);
+      byKey.set(key, area);
+    }
+    return Array.from(byKey.values());
+  }, [placed]);
   const draw = () => {
     const map = mapRef.current;
     if (!map || !window.google?.maps?.marker) return;
     markers.current.forEach((marker) => { marker.map = null; });
+    circles.current.forEach((circle) => circle.setMap(null));
     markers.current = [];
-    if (!placed.length) return;
+    circles.current = [];
+    if (!pins.length && !areas.length) return;
     const bounds = new window.google.maps.LatLngBounds();
-    for (const apartment of placed) {
+    for (const area of areas) {
+      const centre = { lat: area.lat, lng: area.lng };
+      const chosen = picked === area.key;
+      const open = () => (area.handles.length === 1 && !onArea ? onOpen(area.handles[0]) : onArea ? onArea(area) : onOpen(area.handles[0]));
+      const circle = new window.google.maps.Circle({ map, center: centre, radius: area.miles * 1609.344, fillColor: "#d3a63e", fillOpacity: chosen ? 0.34 : 0.18, strokeColor: "#836324", strokeOpacity: 0.9, strokeWeight: chosen ? 3 : 1.5, clickable: true });
+      circle.addListener("click", open);
+      circles.current.push(circle);
+      // The number in the middle is a count, not a place: it sits on the centre every apartment in the area shares.
+      const count = document.createElement("div");
+      count.textContent = String(area.handles.length);
+      count.setAttribute("data-area-count", String(area.handles.length));
+      count.style.cssText = "min-width:30px;height:30px;padding:0 8px;border-radius:999px;background:#836324;color:#fff;font:600 13px/30px system-ui,sans-serif;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.25);cursor:pointer;transform:translateY(50%)";
+      const marker = new window.google.maps.marker.AdvancedMarkerElement({ map, position: centre, content: count, title: `${area.handles.length} in this area, near ${area.place}` });
+      marker.addListener("click", open);
+      markers.current.push(marker);
+      const reach = area.miles / 69;
+      bounds.extend({ lat: area.lat + reach, lng: area.lng + reach });
+      bounds.extend({ lat: area.lat - reach, lng: area.lng - reach });
+    }
+    for (const apartment of pins) {
       const position = { lat: apartment.lat!, lng: apartment.lng! };
       const marker = new window.google.maps.marker.AdvancedMarkerElement({ map, position, title: apartment.title });
       marker.addListener("click", () => onOpen(apartment.handle));
       markers.current.push(marker);
       bounds.extend(position);
     }
-    if (placed.length === 1) { map.setCenter(bounds.getCenter()); map.setZoom(13); } else map.fitBounds(bounds, 48);
+    if (pins.length === 1 && !areas.length) { map.setCenter(bounds.getCenter()); map.setZoom(13); } else map.fitBounds(bounds, 48);
   };
-  useEffect(draw, [placed]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(draw, [pins, areas, picked]); // eslint-disable-line react-hooks/exhaustive-deps
   if (unavailable) return <p className="rounded-xl border border-border bg-card px-4 py-6 text-center text-sm text-muted-foreground" data-apartments-map="unavailable">{APARTMENTS_COPY.mapUnavailable}</p>;
   return <div className="overflow-hidden rounded-2xl border border-border" data-apartments-map="true">
     <MapView className={tall ? "h-[calc(100dvh-2rem)] min-h-[420px]" : "h-[60dvh] min-h-[360px]"} initialCenter={{ lat: 29.4252, lng: -98.4946 }} initialZoom={10} onMapReady={(map) => { mapRef.current = map; draw(); }} onUnavailable={() => setUnavailable(true)} />
+    {areas.length > 0 && <p className="border-t border-border bg-card px-4 py-2 text-xs text-gold" data-apartments-area-note="true">{APARTMENTS_COPY.areaOnly(areas[0].miles)}</p>}
     {placed.length < apartments.length && <p className="border-t border-border bg-card px-4 py-2 text-xs text-muted-foreground">{APARTMENTS_COPY.mapPartial(placed.length, apartments.length)}</p>}
   </div>;
 }
@@ -295,7 +343,7 @@ const PAGE = 24;
 
 export default function Apartments() {
   const [params] = useState(readParams);
-  const query = trpc.apartments.catalog.useQuery({ a: params.a, list: params.list }, { staleTime: 60_000, refetchOnWindowFocus: false });
+  const query = trpc.apartments.catalog.useQuery({ a: params.a, list: params.list, p: params.p }, { staleTime: 60_000, refetchOnWindowFocus: false });
   const [filters, setFilters] = useState<ApartmentFilters>({});
   const [view, setView] = useState<"list" | "map">("list");
   const [shown, setShown] = useState(PAGE);
@@ -303,17 +351,22 @@ export default function Apartments() {
   const [asking, setAsking] = useState<{ handle: string | null } | null>(null);
   const [here, setHere] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
+  /** The general area picked on the map: the list then shows only the apartments in it. */
+  const [area, setArea] = useState<MapArea | null>(null);
   const wide = useWide();
 
   const all = (query.data?.apartments ?? []) as PublicApartment[];
   const needs = Object.fromEntries(NEED_KEYS.map((key) => [key, Boolean(filters[key])])) as Needs;
   const matches = useMemo(() => {
-    const kept = all.filter((apartment) => matchesFilters(apartment, filters));
+    const kept = all.filter((apartment) => matchesFilters(apartment, filters) && (!area || area.handles.includes(apartment.handle)));
     if (!here) return kept.map((apartment) => ({ apartment, miles: null as number | null }));
     return kept.map((apartment) => ({ apartment, miles: apartment.lat !== null && apartment.lng !== null ? distanceMiles(here, { lat: apartment.lat, lng: apartment.lng }) : null }))
       .sort((a, b) => (a.miles ?? Number.POSITIVE_INFINITY) - (b.miles ?? Number.POSITIVE_INFINITY));
-  }, [all, filters, here]);
-  useEffect(() => setShown(PAGE), [filters, here]);
+  }, [all, filters, here, area]);
+  useEffect(() => setShown(PAGE), [filters, here, area]);
+  // A filter change can empty the picked area: the pick is dropped rather than leaving the renter on an empty list.
+  useEffect(() => { if (area && !all.some((apartment) => area.handles.includes(apartment.handle) && matchesFilters(apartment, filters))) setArea(null); }, [filters, all]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mapApartments = useMemo(() => all.filter((apartment) => matchesFilters(apartment, filters)), [all, filters]);
 
   const markets = useMemo(() => APARTMENT_MARKETS.filter((market) => all.some((apartment) => apartment.market === market)), [all]);
   const byHandle = (handle: string | null) => (handle ? all.find((apartment) => apartment.handle === handle) ?? null : null);
@@ -341,8 +394,20 @@ export default function Apartments() {
   const openApartment = byHandle(open);
   const consentText = query.data?.consentText ?? "";
 
-  return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-page="true">
-    {notices ? <BrokerHeader notices={notices} /> : !params.embed && <ApartmentsHeader />}
+  // An outside agent's page that is not open (they stopped the subscription, or the name is nobody's): one plain line. Nothing is
+  // listed and no brokerage is named, ours included, so the renter is not passed to someone they did not choose.
+  if (params.p && query.data?.closed) return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background px-5" data-apartments-page="true" data-agent-page="closed">
+    <div className="mx-auto max-w-md pt-[22vh] text-center">
+      <Building2 className="mx-auto h-10 w-10 text-gold" />
+      <h1 className="mt-3 font-serif text-3xl font-semibold text-foreground">{AGENT_PAGE_CLOSED.title}</h1>
+      <p className="mt-2 text-base text-muted-foreground">{AGENT_PAGE_CLOSED.sub}</p>
+    </div>
+  </main>;
+  // On an outside agent's page our own header and footer never show, not even while it loads.
+  const ours = !params.p;
+
+  return <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-page="true" data-agent-page={params.p ? "open" : undefined}>
+    {notices ? <BrokerHeader notices={notices} /> : ours && !params.embed && <ApartmentsHeader />}
     <section className={`mx-auto max-w-[1600px] px-4 pb-16 sm:px-6 ${params.embed ? "pt-4" : "pt-8"}`} data-apartments-embed={params.embed ? "true" : undefined}>
       {locator && <p className="eyebrow text-gold" data-apartments-locator="true">{list ? APARTMENTS_COPY.listFrom(locator.firstName, list.clientName) : APARTMENTS_COPY.sharedBy(locator.name)}{locator.brokerage ? ` · ${locator.brokerage}` : ""}</p>}
       <h1 className="mt-1 max-w-3xl font-serif text-3xl font-semibold leading-tight text-foreground sm:text-5xl">{list ? APARTMENTS_COPY.listTitle : APARTMENTS_COPY.title}</h1>
@@ -380,7 +445,8 @@ export default function Apartments() {
         </div>
 
         <div className="mt-3 flex flex-wrap gap-2" data-apartments-toggles="true">
-          <button type="button" aria-pressed={Boolean(filters.perk)} onClick={() => setFilters((current) => ({ ...current, perk: !current.perk }))} className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-medium ${filters.perk ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}><Truck className="h-4 w-4" />{APARTMENTS_COPY.perkOnly}</button>
+          {/* The free movers offer is this brokerage's own: no such filter on an outside agent's page. */}
+          {ours && !notices && <button type="button" aria-pressed={Boolean(filters.perk)} onClick={() => setFilters((current) => ({ ...current, perk: !current.perk }))} className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-medium ${filters.perk ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}><Truck className="h-4 w-4" />{APARTMENTS_COPY.perkOnly}</button>}
           <button type="button" aria-pressed={Boolean(filters.special)} onClick={() => setFilters((current) => ({ ...current, special: !current.special }))} className={`min-h-11 rounded-full border px-4 text-sm font-medium ${filters.special ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}>{APARTMENTS_COPY.specialOnly}</button>
         </div>
       </>}
@@ -404,8 +470,12 @@ export default function Apartments() {
 
       {/* Wide screens: the map stays put on the left and the list scrolls on the right. Phones: one at a time, by the List / Map switch. */}
       {matches.length > 0 && <div className={wide ? "mt-4 grid grid-cols-[minmax(0,52%)_minmax(0,1fr)] items-start gap-5" : "mt-4"} data-apartments-layout={wide ? "split" : "single"}>
-        {(wide || view === "map") && <div className={wide ? "sticky top-4" : ""}><ApartmentsMap apartments={matches.map((match) => match.apartment)} onOpen={setOpen} tall={wide} /></div>}
+        {(wide || view === "map") && <div className={wide ? "sticky top-4" : ""}><ApartmentsMap apartments={mapApartments} onOpen={setOpen} onArea={(next) => { setArea((current) => (current?.key === next.key ? null : next)); if (!wide) setView("list"); }} picked={area?.key ?? null} tall={wide} /></div>}
         {(wide || view === "list") && <div className="min-w-0">
+          {area && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gold/60 bg-card px-4 py-3" data-apartments-area-picked={String(matches.length)}>
+            <p className="min-w-0 break-words text-sm font-semibold text-foreground">{APARTMENTS_COPY.areaPicked(matches.length, area.place)}</p>
+            <button type="button" onClick={() => setArea(null)} className="min-h-11 shrink-0 text-sm font-semibold text-gold underline underline-offset-2" data-apartments-area-clear="true">{APARTMENTS_COPY.areaClear}</button>
+          </div>}
           <div className="grid gap-4" data-apartments-grid="true">
             {matches.slice(0, shown).map(({ apartment, miles }) => <Card key={apartment.handle} apartment={apartment} miles={miles} onOpen={() => setOpen(apartment.handle)} onAsk={() => setAsking({ handle: apartment.handle })} loved={lovedNow.includes(apartment.handle)} onLove={onLove ? (value) => onLove(apartment.handle, value) : undefined} />)}
           </div>
@@ -419,9 +489,9 @@ export default function Apartments() {
         <Button type="button" className="mt-4 min-h-12 bg-gold px-6 text-base font-semibold text-primary-foreground hover:bg-gold/90" onClick={() => setAsking({ handle: null })}>{APARTMENTS_COPY.generalCta}</Button>
       </div>}
     </section>
-    {notices ? <BrokerFooter notices={notices} /> : <ApartmentsFooter />}
+    {notices ? <BrokerFooter notices={notices} /> : ours && <ApartmentsFooter />}
 
-    {openApartment && !asking && <DetailSheet handle={openApartment.handle} list={params.list} fallback={openApartment} onClose={() => setOpen(null)} onAsk={() => setAsking({ handle: openApartment.handle })} />}
+    {openApartment && !asking && <DetailSheet handle={openApartment.handle} list={params.list} page={params.p} fallback={openApartment} onClose={() => setOpen(null)} onAsk={() => setAsking({ handle: openApartment.handle })} />}
     {asking && <InquireSheet key={asking.handle ?? "general"} apartment={byHandle(asking.handle)} consentText={consentText} params={params} needs={needs} onClose={() => setAsking(null)} />}
   </main>;
 }

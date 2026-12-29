@@ -2,8 +2,8 @@
  * Paying communities with no photos, and why (queue item 12, Dec 28 2026).
  *
  * The site reader notes what happened the last time it read a community's own page, but only when it
- * came away with no photo. The owner's page turns those notes into one list, so a person knows which
- * communities need photos added by hand. Nothing here reads a website: these are the rules only.
+ * came away with no photo. The owner's page turns those notes into one list, so it is plain which communities
+ * still need another page found (Peter, Dec 28 2026: nobody adds photos by hand). Nothing here reads a website: these are the rules only.
  *
  * A site that checks its visitors are people ("Just a moment...") is never worked around. It is listed.
  */
@@ -53,12 +53,12 @@ export type PhotoGapKey = "no_website" | "bot_check" | "asked_not_to" | "no_answ
 export type PhotoGapGroup = { key: PhotoGapKey; title: string; help: string; byHand: boolean; names: string[] };
 
 const GROUPS: Array<{ key: PhotoGapKey; title: string; help: string; byHand: boolean }> = [
-  { key: "bot_check", title: "Their page checks that a visitor is a person", help: "A program may not read these, and this site never gets around that check. A person adds their photos: in the agent office open the community, tap Edit, then Add photos.", byHand: true },
-  { key: "asked_not_to", title: "Their page asks programs not to read it", help: "Nothing was taken. A person adds their photos: in the agent office open the community, tap Edit, then Add photos.", byHand: true },
-  { key: "no_website", title: "No page on file", help: "There is nothing to read. In the agent office open the community, tap Edit, and add its own web address or its photos.", byHand: true },
-  { key: "wrong_address", title: "The address on file does not work", help: "It sends visitors somewhere else, or it is not a web page. Fix the address in the agent office.", byHand: true },
-  { key: "none_found", title: "Read, and no pictures were found", help: "The page draws its pictures in a way the reader does not understand yet. Add photos by hand for now (agent office, Edit, Add photos).", byHand: true },
-  { key: "none_usable", title: "Read, but every picture was too small or the wrong shape", help: "Only whole pictures at least 800 wide are kept. Add photos by hand for now (agent office, Edit, Add photos).", byHand: true },
+  { key: "bot_check", title: "Their page checks that a visitor is a person", help: "A program may not read these, and this site never gets around that check. Nothing for you to do: the daily build looks for another page of theirs that a program may read.", byHand: true },
+  { key: "asked_not_to", title: "Their page asks programs not to read it", help: "Nothing was taken. Nothing for you to do: the daily build looks for another page of theirs that a program may read.", byHand: true },
+  { key: "no_website", title: "No page on file", help: "There is nothing to read yet. Nothing for you to do: the daily build looks for the community's own page.", byHand: true },
+  { key: "wrong_address", title: "The address on file does not work", help: "It sends visitors somewhere else, or it is not a web page. Nothing for you to do: the daily build looks for the right address.", byHand: true },
+  { key: "none_found", title: "Read, and no pictures were found", help: "The page draws its pictures in a way the reader does not understand yet. Nothing for you to do: the daily build teaches the reader that page.", byHand: true },
+  { key: "none_usable", title: "Read, but every picture was too small or the wrong shape", help: "Only whole pictures at least 800 wide are kept. Nothing for you to do: the daily build fixes how the reader asks that site for its big pictures.", byHand: true },
   { key: "no_answer", title: "Their page did not answer", help: "It is tried again every day. Nothing to do unless it stays here for a week.", byHand: false },
   { key: "not_read_yet", title: "Waiting for the next daily read", help: "Each page is read once a day. These have not been read since the reader learned the new picture shapes.", byHand: false },
 ];

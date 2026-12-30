@@ -20,7 +20,9 @@ import type { MacStore } from "../server/apartmentsRobotMac";
 import { approveLive, dropLive, handOutLive, takeBackLive, takeReportLive } from "../server/apartmentsRobotSend";
 import type { ApartmentRobotCard } from "../drizzle/schema";
 import { CARD_LABELS, CARD_MODES, type CardCommunity, type CardMode } from "../shared/apartmentsRobotCards";
-import { afterTextsSent, approveCard, cardView, dropCard, handOutCards, takeBackCard, takeCardsReport, type CardStore } from "../server/apartmentsRobotCards";
+import { afterTextsSent, approveCard, cardView, dropCard, takeBackCard, type CardStore } from "../server/apartmentsRobotCards";
+import { handleGmailCall, hashGmailKey } from "../server/apartmentsRobotGmail";
+import { gmailCardsNotice, gmailSenderLine, readPairingLine, type GmailSender } from "../shared/apartmentsRobotGmail";
 
 const out = process.argv[2] ?? ".";
 const base = process.env.PREVIEW_URL ?? "http://localhost:5199";
@@ -36,7 +38,11 @@ function world() {
   const noon = new Date(); noon.setUTCHours(18, 0, 0, 0);
   const clock = { at: noon.getTime() };
   const now = () => new Date(clock.at);
-  const state = { mode: "live" as RobotMode, send: "approve" as SendMode, cards: "approve" as CardMode, ready: false };
+  const state = { mode: "live" as RobotMode, send: "approve" as SendMode, cards: "approve" as CardMode, ready: false, gmailHash: null as string | null, gmailSeenAt: null as string | null, gmailAs: null as string | null };
+  const OWNER = "peter@lifestyledesignrealty.com";
+  /** A made-up key for the made-up Gmail script. Nothing here reaches Google. */
+  const GMAIL_KEY = `ldr_gmail_${"7".repeat(64)}`;
+  const sender = (): GmailSender => ({ paired: Boolean(state.gmailHash), seenAt: state.gmailSeenAt, as: state.gmailAs });
   const store: RobotStore = {
     mode: async () => state.mode,
     thread: async (id) => threads.get(id) ?? null,
@@ -97,7 +103,7 @@ function world() {
   };
   const desk = () => {
     const list = [...threads.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).map((row) => ({ ...deskView(row, messages.filter((line) => line.threadId === row.id), NAMES), cards: cards.filter((card) => card.threadId === row.id).map((card) => ({ ...cardView(card), label: CARD_LABELS[card.status] })) }));
-    return { mode: state.mode, mac: { connected: true, seenAt: now().toISOString() }, send: state.mode === "live" ? state.send : ("off" as const), rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list, cardMode: state.ready ? state.cards : ("off" as const) };
+    return { mode: state.mode, mac: { connected: true, seenAt: now().toISOString() }, send: state.mode === "live" ? state.send : ("off" as const), rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list, cardMode: state.ready ? state.cards : ("off" as const), cardsNotice: state.ready ? gmailCardsNotice({ waiting: cards.filter((card) => card.status === "approved").length, sender: sender(), owner: OWNER, mac: { connected: true, seenAt: now() }, now: now() }) : null };
   };
   /** What the Mac would do: ask, and say every text it was handed went. Nothing is sent anywhere. */
   const deps = { desk: store, mac, cards: cardStore };
@@ -107,13 +113,16 @@ function world() {
     if (sent.length) { await takeReportLive({ desk: store, mac }, { do: "report", sent, failed: [], held: [], received: [] }, now(), robotReceive); await afterTextsSent(deps, sent, now()); }
     return handed.texts.length;
   };
-  /** What the Mac's Mail step would do: ask for cards and say each one went. No email is sent anywhere. */
+  /** What the script in his Gmail would do, through the site's real door: ask for cards and say each one went. No email is sent anywhere. */
+  const gmailDoor = (body: unknown) => handleGmailCall({ ...deps, keyHash: state.gmailHash, macStatus: async () => ({ connected: true, seenAt: now() }), seen: async (when, as) => { state.gmailSeenAt = when.toISOString(); state.gmailAs = as; } }, GMAIL_KEY, JSON.stringify(body), now());
   const mailRound = async () => {
-    const handed = await handOutCards(deps, now());
-    if (handed.length) await takeCardsReport(deps, { sent: handed.map((card) => card.id), failed: [] }, now());
+    const handed = ((await gmailDoor({ do: "next", as: OWNER })).json.cards ?? []) as { id: number; to: string; from: string }[];
+    if (handed.length) await gmailDoor({ do: "report", as: OWNER, sent: handed.map((card) => card.id) });
     return handed;
   };
-  return { store, mac, deps, state, clock, now, desk, messages, cards, macRound, mailRound };
+  const gmailStatus = () => ({ ...sender(), owner: OWNER, line: gmailSenderLine(sender(), OWNER, now()), doorPath: "/api/apartments/robot/cards" });
+  const pairLine = `ldr-gmail-pair-${hashGmailKey(GMAIL_KEY)}`;
+  return { store, mac, deps, state, clock, now, desk, messages, cards, macRound, mailRound, gmailStatus, pairLine, GMAIL_KEY };
 }
 
 const problems: string[] = [];
@@ -148,6 +157,14 @@ for (const width of [1440, 1024, 390]) {
         if (input.mode !== "off" && !w.state.ready) answers.push(refused("Guest cards cannot go out by themselves yet. This waits for Peter's go."));
         else { w.state.cards = input.mode; answers.push(ok({ mode: w.state.cards })); }
       }
+      else if (path === "apartments.admin.robotGmail") answers.push(ok(w.gmailStatus()));
+      else if (path === "apartments.admin.pairRobotGmail") {
+        // The real route's rule: only the pairing line is taken; the key itself is refused.
+        const read = readPairingLine(input.line);
+        if (!read.ok) answers.push(refused(read.problem));
+        else { Object.assign(w.state, { gmailHash: read.keyHash, gmailSeenAt: null, gmailAs: null }); answers.push(ok(w.gmailStatus())); }
+      }
+      else if (path === "apartments.admin.unpairRobotGmail") { Object.assign(w.state, { gmailHash: null, gmailSeenAt: null, gmailAs: null }); answers.push(ok(w.gmailStatus())); }
       else if (path === "apartments.admin.robotHours") answers.push(ok({ week: CLOSED_WEEK, limits: TOUR_HOURS, example: [] }));
       else if (path === "apartments.admin.robotMac") answers.push(ok({ connected: true, seenAt: w.now().toISOString() }));
       else if (path === "apartments.admin.billingKeys") answers.push(ok({ secretKey: null, webhookSecret: null, open: false, webhookPath: "/api/apartments/billing/webhook" }));
@@ -202,6 +219,23 @@ for (const width of [1440, 1024, 390]) {
   w.state.ready = true;
   await ownerSection("approve");
   expectThat((await page.locator('[data-robot-cards-mode="approve"][aria-pressed="true"]').count()) === 1, "once opened, the owner's section should show which way is picked");
+  // His Gmail: not connected yet; the key itself is refused; the pairing line connects it; "Disconnect" asks first.
+  const gmailBlock = page.locator("[data-robot-gmail]");
+  expectThat((await gmailBlock.innerText()).includes("Not connected yet"), "before pairing the owner's page should say his Gmail is not connected");
+  expectThat(!/Mail app|--cards/.test(await page.locator("[data-robot-cards-setting]").innerText()), "the owner's section must not name the Mail app or a helper flag");
+  await page.fill("#robot-gmail-line", w.GMAIL_KEY);
+  await page.click("[data-robot-gmail-pair]");
+  await page.waitForTimeout(300);
+  expectThat(w.state.gmailHash === null && (await page.locator('[data-robot-gmail="none"]').count()) === 1, "the key itself must be refused and nothing stored");
+  await page.fill("#robot-gmail-line", w.pairLine);
+  await page.click("[data-robot-gmail-pair]");
+  await page.waitForSelector('[data-robot-gmail="paired"]');
+  expectThat((await gmailBlock.innerText()).includes("has not asked yet"), "once paired the owner's page should say the script has not asked yet");
+  await page.click('[data-robot-gmail-unpair="ask"]');
+  await page.waitForSelector('[data-robot-gmail-unpair="sure"]');
+  await shot("owner-gmail-disconnect");
+  await page.click('[data-robot-gmail-unpair="yes"]');
+  await page.waitForSelector('[data-robot-gmail="none"]');
   await shot("owner-open");
   await page.click('[data-robot-cards-mode="auto"]');
   await page.waitForSelector('[data-robot-cards-mode="auto"][aria-pressed="true"]');
@@ -225,28 +259,36 @@ for (const width of [1440, 1024, 390]) {
   expectThat(text.includes("GUEST CARD") && text.includes("Jamie Rivera-Castellanos") && text.includes("Peter Allen"), "the card should open and read as Steven's guest card");
   await shot("waiting");
 
-  // "Send it", "Take it back", "Send it"; then the Mac's Mail step says it went.
+  // "Send it", "Take it back", "Send it"; then the script in his Gmail says it went.
   await page.click(`${t} [data-robot-card-send="${first}"]`);
   await page.waitForSelector(`${t} [data-robot-card-take-back="${first}"]`);
-  expectThat((await page.locator(`${t} [data-robot-card="${first}"]`).innerText()).includes("Approved. Going out from your Mac's Mail."), "an approved card should say it is going out");
+  expectThat((await page.locator(`${t} [data-robot-card="${first}"]`).innerText()).includes("Approved. Going out from your Gmail."), "an approved card should say it is going out");
+  // His Gmail is not connected yet: the Robot tab says the card is stuck, in one line.
+  await openTab();
+  await page.waitForSelector("[data-robot-cards-notice]");
+  expectThat((await page.locator("[data-robot-cards-notice]").innerText()).includes("1 guest card is approved and waiting. Your Gmail is not connected yet"), "an approved card with no Gmail connected should be called out");
+  expectThat((await w.mailRound()).length === 0, "an unpaired script must be handed nothing");
+  await shot("stuck");
+  Object.assign(w.state, { gmailHash: readPairingLine(w.pairLine).ok ? (readPairingLine(w.pairLine) as { keyHash: string }).keyHash : null });
   await page.click(`${t} [data-robot-card-take-back="${first}"]`);
   await page.waitForSelector(`${t} [data-robot-card-send="${first}"]`);
   await page.click(`${t} [data-robot-card-send="${first}"]`);
   await page.waitForSelector(`${t} [data-robot-card-take-back="${first}"]`);
   await shot("approved");
   const mailed = await w.mailRound();
-  expectThat(mailed.length === 1 && mailed[0].to === "leasing.office@thearborsatstoneoak-apartments.example" && mailed[0].from === "peter@lifestyledesignrealty.com", "the Mac should be handed the one approved card, to the one leasing address, from Peter's address");
+  expectThat(mailed.length === 1 && mailed[0].to === "leasing.office@thearborsatstoneoak-apartments.example" && mailed[0].from === "peter@lifestyledesignrealty.com", "his Gmail should be handed the one approved card, to the one leasing address, from Peter's address");
   await openTab();
   await page.waitForSelector(`${t} [data-robot-card-status="sent"]`);
+  expectThat((await page.locator("[data-robot-cards-notice]").count()) === 0, "with nothing stuck the Robot tab should say nothing about waiting cards");
   expectThat((await page.locator(`${t} [data-robot-card="${first}"]`).innerText()).includes("Sent from your email"), "a card that went should say so");
   expectThat((await page.locator(`${t} [data-robot-card="${first}"] [data-robot-card-send], ${t} [data-robot-card="${first}"] [data-robot-card-drop]`).count()) === 0, "a card that went has nothing left to press but Read");
   await shot("sent");
-  expectThat((await w.mailRound()).length === 0, "a card is handed to the Mac once");
+  expectThat((await w.mailRound()).length === 0, "a card is handed to his Gmail once");
 
   for (const card of w.cards) if (/\d\s?%|bonus|escort/i.test(`${card.body} ${card.subject} ${card.why ?? ""}`)) problems.push(`${width}: a card holds a pay figure`);
   expectThat(w.cards.filter((card) => card.status === "sent").length === 1, "exactly one card should have 'gone' in this walkthrough");
   await page.close();
 }
 await browser.close();
-console.log(problems.length ? `PROBLEMS\n${problems.join("\n")}` : "OK: guest card screens show no page errors, nothing wider than the screen, no email sent (the Mac is this script)");
+console.log(problems.length ? `PROBLEMS\n${problems.join("\n")}` : "OK: guest card screens show no page errors, nothing wider than the screen, no email sent (his Gmail is this script)");
 process.exit(problems.length ? 1 : 0);

@@ -94,9 +94,10 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
    `shared/apartmentsRobotCards.ts` is false, so the switch reads "off" whatever is stored, no card is written and
    none is handed out). Peter, Dec 28: "when you send the list of apartments you need to send a guest card to every
    single one of those apartment complexes". No email has been sent; it has never run on a real Mac.
-   - **The site sends no email.** It writes the cards and keeps them. A card leaves only when the helper on his Mac
-     (started with `--live --cards`) asks for approved cards and hands each one to the Mail app on that Mac, which
-     sends it from his own work email. Same shape as texts: the Mac asks, the site answers, the site never calls out.
+   - **The site sends no email.** It writes the cards and keeps them. HOW A CARD LEAVES CHANGED on Dec 29 (Peter: "I
+     don't use mail. I use Gmail"): see part 7. The first design, kept here for the record and no longer the plan:
+     the helper on his Mac (started with `--live --cards`) hands each card to the Mail app on that Mac. That step is
+     still in the helper file, unused; with a Gmail sender connected the site hands the Mac no card at all.
    - **When a card is written:** the moment his Mac reports that a renter's LIST text really went (the text that
      holds their list link). One card for each live community on that list; never a second card for the same
      community in the same conversation; a later list only adds cards for the new communities. A hello, a nudge, a
@@ -134,9 +135,7 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
         `shared/apartmentsLeasingEmail.ts`). They can also come from the sheet's Contact columns or the Edit sheet.
         The owner's page shows the count ("N of 128 paying communities have a leasing email on file"); look at it
         the day after the next deploy.
-     2. His Mac: the Mail app signed in to peter@lifestyledesignrealty.com; the new helper file copied over the old
-        one; macOS will ask once to let the helper control Mail. NOT verified: the AppleScript lines for Mail
-        (`make new outgoing message`, `sender:`, `send`), written from Apple's Mail scripting terms and never run.
+     2. (REPLACED Dec 29 by part 7: cards leave from his Gmail. Nothing about the Mail app is his to do, ever.)
      3. The broker's word on the form's consent line (see below).
      4. His go in the main chat. Then: set `ROBOT_CARDS_READY` to true (and the first test in
         `server/apartmentsRobotCards.test.ts`), deploy with `drizzle-kit migrate`, pick "I approve each guest card",
@@ -148,6 +147,81 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
    - Calls made for Peter to overrule: every community on the list gets a card, paying or not; cards go 9 AM to
      8 PM Central like texts; 25 a day; a renter Peter took over himself still gets their cards; cards are written
      only for lists that go out AFTER the switch is on (earlier lists get none).
+
+7. **Guest cards leave from Peter's own Gmail (queue item 22).** BUILT Dec 29 2026 (6:37 PM daily run), not
+   deployed, nothing connected, no email sent. Peter, about 5 PM that day: "I don't use mail. I use Gmail". This
+   replaces only the LAST step of part 6. Everything else in part 6 stays: when a card is written, what it says,
+   his tap or "on their own", the owner's switch (still OFF), every rule checked again at the hand-over, never
+   twice, none after a stop, 25 a day, one plain leasing address.
+   - **What was picked, in one line:** a small script that lives in Peter's own Google account and runs as him
+     (Google Apps Script, on Google's side, on a five-minute timer) asks the site for approved cards and sends each
+     one from peter@lifestyledesignrealty.com. Replies from leasing offices come back to his Gmail.
+   - **Why this one and not the other two.** (a) A Claude scheduled task with his Gmail connection: it would have
+     to carry the door's key in its saved prompt (a key in plain words, which the rules forbid), a cloud run cannot
+     reach the site from its workspace, and it would spend credits every hour to move a few emails. (b) "Sign in
+     with Google" on the website so the SITE sends through Gmail: that is the site sending email, which his rule
+     forbids, and it needs a Google developer project with a send-mail permission that Google reviews. The script
+     needs neither: the site still only answers, nothing is added to the host, it costs nothing, and it keeps
+     working when his Mac sleeps (though see "a STOP is a text" below).
+   - **Nobody types a password, and nobody sees the key.** The script makes its own random key and keeps it in its
+     own properties. What it prints is a pairing line, `ldr-gmail-pair-` and 64 characters: a one-way print
+     (SHA-256) of the key. That line is pasted on `/apartments/admin` (Guest cards, "Your Gmail"). The site stores
+     only that print. The line opens nothing by itself, so the main chat may copy it; the key itself is refused
+     by the page in plain words if someone pastes it by mistake.
+   - **The door:** `POST /api/apartments/robot/cards` (`server/apartmentsRobotGmail.ts`, database side
+     `server/apartmentsRobotGmailLive.ts`, rules `shared/apartmentsRobotGmail.ts`). The script asks, the site
+     answers; the site never calls out. Its key opens this door only: no text, no phone number, no list. 16 KB
+     cap, 20 wrong keys an hour per address, 120 calls an hour. `{"do":"next","as":"<account>"}` hands out at most
+     five approved cards; `{"do":"report", sent, failed}` takes back what happened; `{"do":"hello"}` says where
+     things stand and hands out nothing (the script's `check`).
+   - **Two more rules at this door, on top of every rule a card already had:**
+     1. Only his own account. Every call says which Google account the script runs as; a script running as anyone
+        but Peter's work address (his own row on the team list) is handed nothing. The script checks the same thing
+        again on its side before it sends.
+     2. A STOP is a text. Only the helper on his Mac reads texts, so while the Mac has not asked for 30 minutes
+        (or has no key) every card waits. A card never goes for a renter whose stop is sitting unread.
+   - **Never twice.** The script remembers every card that went and never sends it again, even if the site hands
+     it out again. Before each send it writes "started"; if a run dies in the middle, the next run tells the site
+     "unfinished" and the card goes back to waiting for his tap with a note to look in Gmail's Sent folder. Until
+     the site has heard what happened, the script asks for nothing new. A failed card is never retried by itself.
+   - **What the script can do:** send mail as him, call the one door address, run on a timer. It uses Google's
+     send-only mail service, so it cannot read, search or delete his mail. A test fails if the file gains another
+     address, a mail-reading service, or a log line that could print the key, an address or a card.
+   - **The Mac's part in cards is over** once a script is connected: the site hands the Mac no card and does not
+     read its card reports. The Mac's report that a LIST text went is still what writes the cards.
+   - **What Peter sees:** on `/apartments/admin`, "Your Gmail": one sentence on where it stands (not connected;
+     connected and when it last asked; running under the wrong account; quiet for 30 minutes), a box for the
+     pairing line, and Disconnect (it asks on the page, no browser pop-up). On the Robot tab, one red line only
+     when an approved card is really stuck ("1 guest card is approved and waiting. Your Gmail is not connected
+     yet, so nothing can go."). No screen names the Mail app or a helper flag any more.
+   - Files: the script `scripts/apartments-guest-cards-gmail.gs`; tests `server/apartmentsRobotGmail.test.ts` (27:
+     the rules, the door, and the REAL script run on the build computer with stand-ins for Google's services
+     against the real door; "Gmail" is a list in memory); walkthrough `scripts/apartments-robot-cards-preview.mts`.
+     No migration (three site settings).
+   - **SET-UP, for the main chat with Peter's go (not a build run; about five minutes; Peter clicks one thing):**
+     1. Deploy this branch (no migration).
+     2. In his browser, signed in to Google as peter@lifestyledesignrealty.com: script.google.com, New project,
+        name it "LDR guest cards", paste the whole of `scripts/apartments-guest-cards-gmail.gs` over the sample
+        code, save.
+     3. Pick the function `setup` and press Run. Google shows its own permission screen ONCE: PETER clicks Allow
+        himself (send email as him, connect to an outside service, run when he is away). The main chat does not
+        click it for him and types no password.
+     4. The log shows the pairing line. Paste it on `/apartments/admin`, Guest cards, Your Gmail, Connect.
+     5. Run `check` in the script editor. It sends nothing; the log should say the site knows the script and that
+        it runs as the right account. The owner's page then reads "Connected. Sending as peter@...".
+     6. First real card: with "I approve each guest card" picked, send the first one to an address of HIS OWN (a
+        test community whose leasing email is his own address) and look for it in Gmail, before any leasing
+        office gets one. Then his call on "Guest cards go on their own".
+   - **NOT verified (none of it can be from a build run):** the script has never run on Google. Unknowns: that
+     the permission screen asks for exactly those three things; whether his Workspace admin settings allow Apps
+     Script and outside calls (if not, `check` says "refused" or the run stops with Google's own message); that
+     mail sent this way lands in his Sent folder and shows his usual sender name; Google's daily sending limit
+     for his account (the script reports "quota" and the card waits for his tap); the door on real MySQL. If
+     Google's timer ever stops, the owner's page says the script has not asked since a time, and the Robot tab
+     says cards are waiting.
+   - Calls made for Peter to overrule: cards wait while the Mac is not reading texts (30 minutes); a script under
+     any other Google account gets nothing, even one of his; the timer is every five minutes; a failed card always
+     comes back to his tap, even in "on their own"; Disconnect needs a second tap.
 
 ## What it texts, in Peter's voice (Dec 28, 2026; his to change)
 

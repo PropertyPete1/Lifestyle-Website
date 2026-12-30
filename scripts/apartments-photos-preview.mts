@@ -39,6 +39,7 @@ const small = await sharp({ create: { width: 320, height: 200, channels: 3, back
 const problems: string[] = [];
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined });
 for (const width of [1440, 1024, 390]) {
+  signsRead = 12;
   const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
   const seen = new Set<string>();
   let photos = [

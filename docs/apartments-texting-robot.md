@@ -223,6 +223,16 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
      any other Google account gets nothing, even one of his; the timer is every five minutes; a failed card always
      comes back to his tap, even in "on their own"; Disconnect needs a second tap.
 
+8. **The tour day and time, read from their own text (queue item 30).** BUILT Dec 30 2026, not deployed. Rules
+   `shared/apartmentsRobotTourTime.ts`, the step `tourTimeStep` in `shared/apartmentsRobot.ts`, tests
+   `server/apartmentsRobotTourTime.test.ts`. After "What day and time work for a tour?" the robot reads a plain
+   day and time (Central), asks once for a missing half, keeps the time, and says "You're set" only once the
+   guest card is out. It never sets a tour Peter goes along to, a Sunday, a start before 10 AM or after 5 PM, one
+   under two hours away, or "next Saturday": those reach Peter in a note and the renter is told it is being
+   checked. A plain "thanks" gets no answer. New texts: "What time Saturday?", "What day works for you?", "Got it,
+   Saturday, Jan 2, 2 PM. Let me get you registered with The Oaks and I'll confirm.", "Got it, Saturday, Jan 2,
+   2 PM. Let me make sure that works and I'll confirm."
+
 ## What it texts, in Peter's voice (Dec 28, 2026; his to change)
 
 Peter: the robot "needs to make sure it acts like me". These go from his own phone, so they are short and in the

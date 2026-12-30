@@ -1,6 +1,7 @@
 import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/schema";
 import { APARTMENTS_CONSENT_TEXT } from "./apartments";
 import { centralToday } from "./apartmentsPayReport";
+import { tourTalkSoFar, tourTimeText } from "./apartmentsRobotTourTime";
 import {
   NOTHING_KNOWN, ROBOT_LIST_SIZE, ROBOT_MAX_STARTS_PER_DAY, conversationSoFar, escortOnly, mergeKnown, readWants, robotPickList, robotTexts, withinRobotHours,
   type RobotCandidate, type RobotKnown, type RobotLead, type RobotStage, type RobotStep, type RobotThread, type TalkLine,
@@ -111,6 +112,7 @@ export function toRobotThread(row: DeskRow, lead: DeskLead, lines: readonly Desk
     known: knownOf(lead, lines, now),
     asked: conversationSoFar(lines).asked,
     tour: row.tourCommunity ? { community: row.tourCommunity, escortOnly: row.tourEscortOnly, guestCardSent: row.tourGuestCardSent, when: row.tourWhen, at: row.tourAt } : null,
+    tourTalk: row.tourCommunity ? tourTalkSoFar(lines) : undefined,
   };
 }
 
@@ -178,7 +180,8 @@ export function settleStep(row: DeskRow, step: RobotStep, now: Date, input: Sett
         stage = "with_peter";
         lines.push({ direction: "note", kind: "tell_peter", body: `${row.name} is ready for a list, but the robot found no live community to put on it. Send them one by hand.`, why: "Nothing to put on a list.", status: "open", counts: false });
       }
-    } else if (action.kind === "wait") wait = { why: action.why, until: action.until };
+    } else if (action.kind === "tour_time") { change.tourAt = action.at; change.tourWhen = action.when; }
+    else if (action.kind === "wait") wait = { why: action.why, until: action.until };
   }
   if (stage !== row.stage) change.stage = stage;
   if (step.optOut) change.optedOutAt = now;
@@ -327,10 +330,8 @@ export function handBack(row: DeskRow, now: Date): DeskChange {
   return { stage, nudges: 0, lastOutAt: now, waitingOn: null, nextCheckAt: new Date(now.getTime() + 30 * MINUTE) };
 }
 
-/** A time for the tour as Peter typed it. The time said in the text is written here, in Central time, never by the renter's phone. */
-export function tourTimeText(at: Date): string {
-  return new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(at).replace(/:00 /, " ");
-}
+/** A time for the tour as it is said in a text, in Central time, never by the renter's phone. (It lives with the tour-time reader.) */
+export { tourTimeText };
 
 /* ── what the Robot tab shows ──────────────────────────────────────── */
 

@@ -12,6 +12,8 @@
  * text: the functions that write texts are never handed one.
  */
 
+import { NO_TOUR_TALK, TOUR_OPEN_WHY, TOUR_SOONEST_MS, inOfficeHours, pickOffered, readTourTime, tourAskedWhy, tourTimeText, type TourTalk } from "./apartmentsRobotTourTime";
+
 /** Robot texts go out only between these hours, Central time. */
 export const ROBOT_HOURS = { from: 9, until: 20 } as const;
 /** The most texts the robot starts to one person in a day (answers to their own texts are not counted), and the most nudges after silence. */
@@ -389,6 +391,13 @@ export const robotTexts = {
   askTourTime: (lead: Pick<RobotLead, "name">, community: string) => `Good pick, ${firstName(lead.name)}. I'll let ${community} know you're coming through me. On the application, put my name where it asks who referred you. What day and time work for a tour?`,
   escortTimes: (lead: Pick<RobotLead, "name">, input: { community: string; times: string[] }, _voice: RobotVoice = PETER_VOICE) =>
     input.times.length ? `${firstName(lead.name)}, I'll take you through ${input.community} myself. Which works: ${joinNames(input.times)}?` : `${firstName(lead.name)}, I'll take you through ${input.community} myself. I'll text you a couple of times that work.`,
+  /** They gave a day and no time (or a time and no day): the one missing half is asked for, once. */
+  askTourClock: (dayLabel: string) => `What time ${dayLabel}?`,
+  askTourDay: () => `What day works for you?`,
+  /** They picked a time and the guest card is not out yet: heard, and confirmed once the community knows they are coming through Peter. */
+  tourHeard: (input: { community: string; when: string }) => `Got it, ${input.when}. Let me get you registered with ${input.community} and I'll confirm.`,
+  /** They picked a time a person has to look at first (Peter goes along, a Sunday, an early or late start, very soon). */
+  tourCheck: (input: { when: string }) => `Got it, ${input.when}. Let me make sure that works and I'll confirm.`,
   tourSet: (input: { community: string; when: string }) => `You're set: ${input.community}, ${input.when}. Bring a photo ID. Text me if anything changes.`,
   afterTour: (lead: Pick<RobotLead, "name">, community: string) => `Hey ${firstName(lead.name)}, how did ${community} go? If you liked it I can help with the application. If not I'll send a few more.`,
   passedToAgent: (_voice: RobotVoice = PETER_VOICE) => `Good question. Let me check and I'll text you back.`,
@@ -434,6 +443,8 @@ export type RobotThread = {
   asked?: readonly AskPart[];
   /** The community they want to see, once they said so or tapped a heart. */
   tour: { community: string; escortOnly: boolean; guestCardSent: boolean; when: string | null; at: Date | null } | null;
+  /** What the talk about the tour's day and time has settled so far (shared/apartmentsRobotTourTime.ts). Left out = nothing yet. */
+  tourTalk?: TourTalk;
 };
 
 export type RobotAction =
@@ -444,6 +455,8 @@ export type RobotAction =
   /** The guest card has to reach the community before a tour is confirmed. The agent sends it from Tools. */
   | { kind: "guest_card"; community: string }
   | { kind: "make_list" }
+  /** The day and time the renter picked for their tour, read from their own text. `when` is how it is said, in Central time. */
+  | { kind: "tour_time"; at: Date; when: string }
   | { kind: "wait"; why: string; until: Date | null };
 
 export type RobotStep = { stage: RobotStage; actions: RobotAction[]; optOut?: boolean; optIn?: boolean };
@@ -491,6 +504,8 @@ export function robotNextStep(thread: RobotThread, now: Date, voice: RobotVoice 
       const tour = thread.tour;
       if (!tour) return stay("No community picked yet.");
       if (tour.escortOnly) return stay(`${voice.agentFirstName} is taking them himself; waiting on a time.`);
+      // A time that came and went while the guest card was not out is never confirmed after the fact.
+      if (tour.at && tour.at.getTime() <= now.getTime()) return stay("The time they picked has passed. Set a new one, or text them.");
       if (!tour.guestCardSent) return { stage: "tour_wanted", actions: [{ kind: "guest_card", community: tour.community }, { kind: "wait", why: "The guest card goes to the community before a tour is confirmed.", until: null }] };
       if (tour.when) return { stage: "tour_set", actions: [draft(robotTexts.tourSet({ community: tour.community, when: tour.when }), "Guest card is out and a time is picked.")] };
       return stay("Waiting for the day and time they want.");
@@ -511,7 +526,7 @@ export function robotNextStep(thread: RobotThread, now: Date, voice: RobotVoice 
  * What the robot does when the renter texts. Stop always wins, at any stage, at any hour, and its confirmation
  * is the last text they get. A question it does not understand goes to Peter with one holding line.
  */
-export function robotOnReply(thread: RobotThread, text: string, openTimes: string[] = [], voice: RobotVoice = PETER_VOICE): RobotStep {
+export function robotOnReply(thread: RobotThread, text: string, openTimes: string[] = [], voice: RobotVoice = PETER_VOICE, now: Date | null = null): RobotStep {
   const intent = readReply(text);
   const answer = (body: string, why: string) => draft(body, why, false);
   if (intent === "stop") return { stage: "stopped", optOut: true, actions: [answer(robotTexts.stopped(voice), "They said stop. This is the last text.")] };
@@ -546,6 +561,16 @@ export function robotOnReply(thread: RobotThread, text: string, openTimes: strin
     }
     return { stage: "list_sent", actions: [{ kind: "make_list" }] };
   }
+  // They picked a community to see: a day and a time in their text is the answer to "what day and time work".
+  if (now && thread.tour && (thread.stage === "tour_wanted" || thread.stage === "list_sent") && (intent === "other" || intent === "yes" || intent === "tour")) {
+    const step = tourTimeStep(thread, text, now, voice);
+    if (step) return step;
+  }
+  // "Thanks!" or "ok" once a tour is being set up or is set: nothing to answer, and the conversation stays the robot's.
+  if (now && thread.tour && (thread.stage === "tour_wanted" || thread.stage === "tour_set") && (intent === "other" || intent === "yes") && isJustThanks(text)) {
+    const after = thread.stage === "tour_set" && thread.tour.at ? new Date(thread.tour.at.getTime() + ROBOT_FOLLOW_UP_AFTER_HOURS * HOUR) : null;
+    return { stage: thread.stage, actions: [{ kind: "wait", why: "They said thanks. Nothing to answer.", until: after }] };
+  }
   switch (intent) {
     case "start": return { stage: thread.stage, actions: [answer(robotTexts.restarted(voice), "They sent START.")] };
     case "help": return { stage: thread.stage, actions: [answer(robotTexts.help(voice), "They asked for help.")] };
@@ -556,10 +581,84 @@ export function robotOnReply(thread: RobotThread, text: string, openTimes: strin
     case "tour": {
       const tour = thread.tour;
       if (!tour) return toPeter("They want a tour but have not picked a community.");
-      if (tour.escortOnly) return { stage: "tour_wanted", actions: [answer(robotTexts.escortTimes(thread.lead, { community: tour.community, times: openTimes.slice(0, 3) }, voice), "This community pays only when the agent goes along."), { kind: "tell_peter", body: `${thread.lead.name} wants to tour ${tour.community}. It pays only if you go with them.${openTimes.length ? ` Times offered: ${openTimes.slice(0, 3).join("; ")}.` : " No open times were found; text them a time."}`, why: "Escort only." }] };
-      return { stage: "tour_wanted", actions: [answer(robotTexts.askTourTime(thread.lead, tour.community), "They want a tour."), ...(tour.guestCardSent ? [] : [{ kind: "guest_card" as const, community: tour.community }])] };
+      if (tour.escortOnly) return { stage: "tour_wanted", actions: [answer(robotTexts.escortTimes(thread.lead, { community: tour.community, times: openTimes.slice(0, 3) }, voice), TOUR_OPEN_WHY.escort), { kind: "tell_peter", body: `${thread.lead.name} wants to tour ${tour.community}. It pays only if you go with them.${openTimes.length ? ` Times offered: ${openTimes.slice(0, 3).join("; ")}.` : " No open times were found; text them a time."}`, why: "Escort only." }] };
+      return { stage: "tour_wanted", actions: [answer(robotTexts.askTourTime(thread.lead, tour.community), TOUR_OPEN_WHY.self), ...(tour.guestCardSent ? [] : [{ kind: "guest_card" as const, community: tour.community }])] };
     }
     case "no": return toPeter("They said no. A person should decide what to say next.");
     default: return toPeter("The robot did not understand this text.");
   }
+}
+
+const THANKS_WORDS = new Set(["ok", "okay", "k", "kk", "thanks", "thank", "you", "thx", "ty", "so", "much", "sounds", "good", "great", "perfect", "awesome", "cool", "got", "it", "will", "do", "see", "then", "there", "yes", "yep", "yeah", "sure", "alright", "appreciate", "that", "works", "bet", "peter"]);
+/** True for a text that only says thanks or ok: a few plain words, no question, nothing to act on. */
+export function isJustThanks(text: string): boolean {
+  if (text.includes("?")) return false;
+  const words = squash(text).split(" ").filter(Boolean);
+  // No words at all: a thumbs-up or a heart.
+  if (!words.length) return text.trim().length > 0 && text.trim().length <= 12;
+  return words.length <= 6 && words.every((word) => THANKS_WORDS.has(word));
+}
+
+/**
+ * Their text while a tour is being set up, read for a day and a time (queue item 23, Dec 30 2026). Null when the
+ * text holds no plain answer; the rules above then treat it as they always did (a person reads it).
+ *
+ * A plain time at a place they tour on their own is taken as the tour time: "You're set" follows at once when the
+ * guest card is out, and otherwise as soon as it is. The rule that no tour is confirmed before the guest card is
+ * out does not move. A time is never confirmed by the robot when Peter has to be there (his calendar is his), when
+ * the words could mean another day, when it is under two hours away, or outside the hours a leasing office is
+ * likely open: the renter is told it is being checked and Peter gets the time in a note. Each missing half (the
+ * day or the time) is asked for once. No pay figure is read or written here.
+ */
+function tourTimeStep(thread: RobotThread, text: string, now: Date, voice: RobotVoice): RobotStep | null {
+  const tour = thread.tour;
+  if (!tour) return null;
+  const answer = (body: string, why: string) => draft(body, why, false);
+  const talk = thread.tourTalk ?? NO_TOUR_TALK;
+  const expecting = talk.asked.length ? talk.asked[talk.asked.length - 1] : null;
+  const read = readTourTime(text, now, { have: talk, expecting });
+  if (read.kind === "none" || read.kind === "unclear") return null;
+  // Before "what day and time work" has reached them, only a whole answer (a day AND a time) is taken as one.
+  if (thread.stage !== "tour_wanted" && read.kind !== "set") return null;
+  const name = thread.lead.name;
+  const asks = text.includes("?");
+  if (read.kind === "day" || read.kind === "time") {
+    // "Saturday works" when Saturday at 11 AM was one of the times offered: that offer is their answer.
+    const offer = tour.escortOnly ? pickOffered(read, talk.offered) : null;
+    if (offer && offer.getTime() > now.getTime()) {
+      const when = tourTimeText(offer);
+      return { stage: "tour_wanted", actions: [
+        answer(robotTexts.tourCheck({ when }), "They picked one of the times offered. Peter goes along, so he confirms it."),
+        { kind: "tell_peter", body: `${name} picked ${when} to tour ${tour.community} with you. Set that as the tour time here to keep it, or text them another time.`, why: "Escort only: the time is yours to confirm." },
+      ] };
+    }
+    // A question of their own ("what time do they close Saturday?") is not an answer.
+    if (asks) return null;
+    const missing = read.kind === "day" ? "time" : "day";
+    if (talk.asked.includes(missing)) return null;
+    return { stage: "tour_wanted", actions: [answer(read.kind === "day" ? robotTexts.askTourClock(read.label) : robotTexts.askTourDay(), tourAskedWhy(missing))] };
+  }
+  // More in the text than a day and a time ("Saturday at 2, do they take big dogs?"): a person reads all of it.
+  if (read.extra > (asks ? 1 : 3)) return null;
+  const { at, when } = read;
+  const check = tour.escortOnly ? "It pays only if you go with them, so the time is yours to confirm."
+    : !read.sure ? "Their words could mean another day, so check which one they mean."
+      : at.getTime() - now.getTime() < TOUR_SOONEST_MS ? "That is less than two hours away."
+        : !inOfficeHours(at) ? "That is outside the usual leasing office hours (Monday to Saturday, 10 AM to 5 PM), so check the office is open then."
+          : null;
+  if (check) return { stage: "tour_wanted", actions: [
+    answer(robotTexts.tourCheck({ when }), "They picked a time a person has to look at first."),
+    { kind: "tell_peter", body: `${name} asked to tour ${tour.community} ${when}. ${check} Set the tour time here to confirm it, or text them another time.`, why: "A tour time to check." },
+  ] };
+  if (tour.guestCardSent) return { stage: "tour_set", actions: [
+    { kind: "tour_time", at, when },
+    answer(robotTexts.tourSet({ community: tour.community, when }), "They picked the time and the guest card is out."),
+    { kind: "tell_peter", body: `${name} is touring ${tour.community} ${when}. They picked the time and the robot confirmed it. If it does not work, set another time here and text them.`, why: "A tour was set." },
+  ] };
+  return { stage: "tour_wanted", actions: [
+    { kind: "tour_time", at, when },
+    answer(robotTexts.tourHeard({ community: tour.community, when }), "They picked the time. The guest card goes out before the tour is confirmed."),
+    { kind: "guest_card", community: tour.community },
+    { kind: "tell_peter", body: `${name} picked ${when} to tour ${tour.community}. The robot confirms it to them once the guest card is out. If the time does not work, set another one here.`, why: "A tour time was picked." },
+  ] };
 }

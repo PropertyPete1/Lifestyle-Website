@@ -25,7 +25,7 @@ type Line = Thread["lines"][number];
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
 const hourLabel = (hour: number) => `${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? "AM" : "PM"}`;
-const QUICK_REPLIES = ["Yes", "Who is this?", "Are you a bot?", "Call me", "STOP"] as const;
+const QUICK_REPLIES = ["Yes", "Saturday at 2", "Who is this?", "Are you a bot?", "Call me", "STOP"] as const;
 
 type LineDo = "approve" | "drop" | "take_back";
 function LineRow({ line, onDone, onLine, practiceRenter, live, busy }: { line: Line; onDone: (id: number) => void; onLine: (id: number, what: LineDo) => void; practiceRenter: boolean; live: boolean; busy: boolean }) {

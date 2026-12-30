@@ -13,6 +13,7 @@ import { APARTMENTS_COPY, bedName, bedsLabel, checkedLabel, distanceMiles, openi
 import { SITE } from "@shared/site";
 import { TREC_CONSUMER_NOTICE_URL, renterNoticeLine, type RenterNotices } from "@shared/apartmentsSubscription";
 import { AGENT_PAGE_CLOSED } from "@shared/apartmentsAgentPage";
+import { afterFormTick, formNeeds } from "@shared/apartmentsFormNeeds";
 
 /**
  * Apartments (Dec 21, 2026). The renter's page: every live community, on the
@@ -205,7 +206,7 @@ function DetailSheet({ handle, list, page, fallback, onClose, onAsk }: { handle:
   </Sheet>;
 }
 
-function InquireSheet({ apartment, consentText, params, needs, picked, policies, onClose }: { apartment: PublicApartment | null; consentText: string; params: ReturnType<typeof readParams>; needs: Needs; /** What they already picked in the search, so they are not asked twice. */ picked: { budget: number | null; beds: number | null; area: string | null }; /** Our own page links the privacy policy and terms; an outside agent's page shows nothing of ours. */ policies: boolean; onClose: () => void }) {
+function InquireSheet({ apartment, consentText, params, needs, onNeedTick, picked, policies, onClose }: { apartment: PublicApartment | null; consentText: string; params: ReturnType<typeof readParams>; needs: Needs; /** Told of every tick and untick of a second-chance box, so a box they unticked is never ticked for them again. */ onNeedTick: (key: SecondChanceKey, checked: boolean) => void; /** What they already picked in the search, so they are not asked twice. */ picked: { budget: number | null; beds: number | null; area: string | null }; /** Our own page links the privacy policy and terms; an outside agent's page shows nothing of ours. */ policies: boolean; onClose: () => void }) {
   const [form, setForm] = useState({ name: "", phone: "", email: "", moveInDate: "", budget: picked.budget ? `$${picked.budget.toLocaleString("en-US")}` : "", beds: picked.beds === null ? "" : picked.beds === 0 ? "Studio" : picked.beds >= 4 ? "4+" : String(picked.beds), areas: picked.area ?? "", message: "", website: "" });
   const [agreed, setAgreed] = useState(false);
   const [wants, setWants] = useState<Needs>(needs);
@@ -243,7 +244,7 @@ function InquireSheet({ apartment, consentText, params, needs, picked, policies,
       <fieldset className="rounded-xl border border-gold/50 p-3">
         <legend className="px-1 text-sm font-semibold text-foreground">{APARTMENTS_COPY.needsTitle}</legend>
         <p className="mb-1 text-xs text-muted-foreground">{APARTMENTS_COPY.needsOptional}</p>
-        <div className="grid grid-cols-2 gap-x-2">{NEED_KEYS.map((key) => <label key={key} className="flex min-h-[44px] items-center gap-2 py-3 text-sm leading-5 text-foreground"><input type="checkbox" checked={wants[key]} onChange={(event) => setWants((current) => ({ ...current, [key]: event.target.checked }))} className="h-5 w-5 accent-[var(--gold)]" />{APARTMENTS_COPY.needs[key]}</label>)}</div>
+        <div className="grid grid-cols-2 gap-x-2">{NEED_KEYS.map((key) => <label key={key} className="flex min-h-[44px] items-center gap-2 py-3 text-sm leading-5 text-foreground"><input type="checkbox" checked={wants[key]} onChange={(event) => { const checked = event.target.checked; setWants((current) => ({ ...current, [key]: checked })); onNeedTick(key, checked); }} className="h-5 w-5 accent-[var(--gold)]" />{APARTMENTS_COPY.needs[key]}</label>)}</div>
       </fieldset>
       <div><Label htmlFor="apt-message">{APARTMENTS_COPY.message}</Label><textarea id="apt-message" maxLength={2000} rows={3} value={form.message} onChange={set("message")} className="mt-1 w-full rounded-md border border-input bg-card px-3 py-2 text-base" /></div>
       {/* Left empty by people. */}
@@ -406,6 +407,8 @@ export default function Apartments() {
     );
   };
   const setNeed = (key: SecondChanceKey) => setFilters((current) => ({ ...current, [key]: !current[key] }));
+  // Second-chance boxes they unticked inside a request form: never ticked for them again this visit (the filter itself stays).
+  const [untickedNeeds, setUntickedNeeds] = useState<SecondChanceKey[]>([]);
   const [loved, setLoved] = useState<string[] | null>(null);
   const lovedNow = loved ?? list?.loved ?? [];
   const love = trpc.apartments.love.useMutation({ onSuccess: (result) => setLoved(result.loved), onError: (error) => toast.error(error.message) });
@@ -524,6 +527,6 @@ export default function Apartments() {
     {notices ? <BrokerFooter notices={notices} /> : ours && <ApartmentsFooter />}
 
     {openApartment && !asking && <DetailSheet handle={openApartment.handle} list={params.list} page={params.p} fallback={openApartment} onClose={() => setOpen(null)} onAsk={() => setAsking({ handle: openApartment.handle })} />}
-    {asking && <InquireSheet key={asking.handle ?? "general"} apartment={byHandle(asking.handle)} consentText={consentText} params={params} needs={needs} picked={{ budget: filters.maxRent ?? null, beds: filters.beds ?? null, area: filters.city ?? (filters.market ? APARTMENT_MARKET_LABELS[filters.market as ApartmentMarket] ?? null : null) }} policies={ours && !notices} onClose={() => setAsking(null)} />}
+    {asking && <InquireSheet key={asking.handle ?? "general"} apartment={byHandle(asking.handle)} consentText={consentText} params={params} needs={formNeeds(needs, untickedNeeds)} onNeedTick={(key, checked) => setUntickedNeeds((current) => afterFormTick(current, key, checked))} picked={{ budget: filters.maxRent ?? null, beds: filters.beds ?? null, area: filters.city ?? (filters.market ? APARTMENT_MARKET_LABELS[filters.market as ApartmentMarket] ?? null : null) }} policies={ours && !notices} onClose={() => setAsking(null)} />}
   </main>;
 }

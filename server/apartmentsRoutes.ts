@@ -3,7 +3,8 @@ import { AGENT_PAGE_PREFIX, agentSearchPath, validAgentSlug } from "../shared/ap
 import express, { type Express, type Request, type RequestHandler, type Response } from "express";
 import { and, eq, isNull } from "drizzle-orm";
 import { apartmentCommunities, apartmentImportKeys, apartmentPhotos, apartmentSubscribers } from "../drizzle/schema";
-import { APARTMENT_MARKETS, type ApartmentMarket } from "../shared/apartments";
+import { APARTMENTS_REVEAL_SETTING, APARTMENT_MARKETS, type ApartmentMarket } from "../shared/apartments";
+import { photoOkForRenters, type SignedPhoto } from "../shared/apartmentsPhotoSigns";
 import { commitBulkCommissions } from "./apartmentsBulk";
 import { shownToRenters } from "./apartmentsService";
 import { BILLING_WEBHOOK_PATH, billingWebhookHandler, loadBillingKeys, registerBillingBodyLimit, type BillingRowStore } from "./apartmentsBillingDoor";
@@ -130,19 +131,52 @@ export async function commissionsImportHandler(req: Request, res: Response) {
   }
 }
 
+/**
+ * Who one photo may be served to. "everyone": it has been read and gives nothing away (the setting and the
+ * sign-in are not even looked at), or the site shows names. "agents": it is held back from renters and this
+ * request is a signed-in agent's. "nobody": held back, and not an agent.
+ */
+export async function photoOpenTo(input: {
+  photo: SignedPhoto; community: { name: string | null; address?: string | null };
+  namesHidden: () => Promise<boolean>; isAgent: () => Promise<boolean>;
+}): Promise<"everyone" | "agents" | "nobody"> {
+  if (photoOkForRenters(true, input.photo, input.community)) return "everyone";
+  if (!(await input.namesHidden())) return "everyone";
+  return (await input.isAgent()) ? "agents" : "nobody";
+}
+
+/** True for someone signed in to an office: a team agent, or an outside agent whose office is open. They see every photo. */
+async function isAgentRequest(req: Request): Promise<boolean> {
+  try {
+    const { isLiveDealSession } = await import("./dealsService");
+    const { agentForLead } = await import("./dealsClientLinks");
+    const session = await isLiveDealSession(req);
+    if (session && session.lead.status === "team") { const agent = await agentForLead(session.lead); if (agent?.active) return true; }
+    const { subscriberFromRequest } = await import("./apartmentsSubscriberRouter");
+    const { officeOpen } = await import("./apartmentsSubscriberOffice");
+    const sub = await subscriberFromRequest(req);
+    return Boolean(sub && officeOpen(sub));
+  } catch { return false; }
+}
+
 async function photoHandler(req: Request, res: Response) {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return res.status(404).end();
     const db = await getDb();
     if (!db) return res.status(503).end();
-    const [photo] = await db.select({ storageKey: apartmentPhotos.storageKey, communityId: apartmentPhotos.communityId }).from(apartmentPhotos).where(and(eq(apartmentPhotos.id, id), eq(apartmentPhotos.active, true))).limit(1);
+    const [photo] = await db.select({ storageKey: apartmentPhotos.storageKey, communityId: apartmentPhotos.communityId, signWords: apartmentPhotos.signWords, signReadAt: apartmentPhotos.signReadAt }).from(apartmentPhotos).where(and(eq(apartmentPhotos.id, id), eq(apartmentPhotos.active, true))).limit(1);
     // A photo with no copy of our own is never fetched from, or redirected to, someone else's site.
     if (!photo?.storageKey) return res.status(404).end();
-    const [community] = await db.select({ status: apartmentCommunities.status }).from(apartmentCommunities).where(eq(apartmentCommunities.id, photo.communityId)).limit(1);
+    const [community] = await db.select({ status: apartmentCommunities.status, name: apartmentCommunities.name, address: apartmentCommunities.address }).from(apartmentCommunities).where(eq(apartmentCommunities.id, photo.communityId)).limit(1);
     if (!community || !shownToRenters(community)) return res.status(404).end();
+    // The sign check (queue item 23): a photo that has not been read, or that shows the name, the street number, a
+    // phone number or a web address, goes to nobody but a signed-in agent while renters see no names.
+    const open = await photoOpenTo({ photo, community, namesHidden: async () => (await getSiteSettings([APARTMENTS_REVEAL_SETTING]))[0]?.value !== "named", isAgent: () => isAgentRequest(req) });
+    if (open === "nobody") return res.status(404).end();
     const { url } = await storageGet(photo.storageKey);
-    res.setHeader("Cache-Control", "public, max-age=600");
+    // An agent-only photo is never kept by a shared cache, where a renter could be handed it.
+    res.setHeader("Cache-Control", open === "agents" ? "private, no-store" : "public, max-age=600");
     return res.redirect(302, url);
   } catch {
     return res.status(404).end();

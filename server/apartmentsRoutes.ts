@@ -8,6 +8,7 @@ import { commitBulkCommissions } from "./apartmentsBulk";
 import { shownToRenters } from "./apartmentsService";
 import { BILLING_WEBHOOK_PATH, billingWebhookHandler, loadBillingKeys, registerBillingBodyLimit, type BillingRowStore } from "./apartmentsBillingDoor";
 import { registerMacDoor, registerMacDoorBodyLimit } from "./apartmentsRobotMacLive";
+import { registerGmailDoor, registerGmailDoorBodyLimit } from "./apartmentsRobotGmailLive";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { storageGet } from "./storage";
 
@@ -153,6 +154,7 @@ export function registerApartmentsBodyLimit(app: Express) {
   app.use(COMMISSIONS_IMPORT_PATH, commissionsImportBodyLimit());
   registerBillingBodyLimit(app);
   registerMacDoorBodyLimit(app);
+  registerGmailDoorBodyLimit(app);
 }
 
 /** Where the two payment keys are kept: the site's settings, sealed. */
@@ -204,4 +206,6 @@ export function registerApartmentsRoutes(app: Express) {
   app.get("/api/apartments/photo/:id", photoHandler);
   // The texting robot's door for Peter's Mac. Practice only: it hands out made-up renters' approved texts and takes back "shown".
   registerMacDoor(app);
+  // Guest cards leave from Peter's own Gmail (queue item 22): a script in his Google account asks here for approved cards. The site sends nothing.
+  registerGmailDoor(app);
 }

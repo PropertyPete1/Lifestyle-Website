@@ -2,6 +2,7 @@ import express, { type Express } from "express";
 import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { apartmentRobotMessages, apartmentRobotThreads } from "../drizzle/schema";
 import { isSandboxPhone } from "../shared/apartmentsRobotDesk";
+import { GMAIL_KEY_SETTING } from "../shared/apartmentsRobotGmail";
 import { MAC_KEY_SETTING, MAC_SEEN_SETTING, wipedThread } from "../shared/apartmentsRobotMac";
 import { MAC_DOOR_MAX_BYTES, MAC_DOOR_PATH, macDoorHandler, newMacKey, type MacDoorDeps, type MacStore } from "./apartmentsRobotMac";
 import { currentRobotMode, robotDbStore } from "./apartmentsRobotLive";
@@ -74,13 +75,16 @@ let seenWrittenAt = 0;
 async function doorDeps(): Promise<MacDoorDeps | null> {
   const db = await getDb();
   if (!db) return null;
-  const [row] = await getSiteSettings([MAC_KEY_SETTING]);
+  const rows = await getSiteSettings([MAC_KEY_SETTING, GMAIL_KEY_SETTING]);
+  const value = (key: string) => rows.find((row) => row.key === key)?.value ?? "";
   return {
-    keyHash: row?.value || null,
+    keyHash: value(MAC_KEY_SETTING) || null,
     mac: macDbStore(db),
     desk: robotDbStore(db),
     // Guest cards (queue item 16): nothing is written or handed out unless the cards switch is on, and it is locked off.
     cards: cardDbStore(db),
+    // With a Gmail sender connected (queue item 22) cards leave from his Gmail: the Mac is handed none.
+    cardsElsewhere: /^[a-f0-9]{64}$/.test(value(GMAIL_KEY_SETTING)),
     // One write every five minutes at most, however often the Mac asks.
     seen: async (now) => { if (now.getTime() - seenWrittenAt < 5 * 60_000) return; seenWrittenAt = now.getTime(); await setSiteSetting(MAC_SEEN_SETTING, now.toISOString()); },
   };

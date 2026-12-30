@@ -55,6 +55,17 @@ export default function ApartmentsAdmin() {
     onSuccess: (result) => { toast.success(`Guest cards: ${CARD_MODE_LABELS[result.mode]}.`); void utils.apartments.admin.robotCards.invalidate(); },
     onError: (error) => toast.error(error.message || "That did not save."),
   });
+  const gmail = trpc.apartments.admin.robotGmail.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const [pairLine, setPairLine] = useState("");
+  const [askUnpair, setAskUnpair] = useState(false);
+  const pairGmail = trpc.apartments.admin.pairRobotGmail.useMutation({
+    onSuccess: () => { setPairLine(""); toast.success("Your Gmail is connected for guest cards."); void utils.apartments.admin.robotGmail.invalidate(); },
+    onError: (error) => toast.error(error.message || "That did not save."),
+  });
+  const unpairGmail = trpc.apartments.admin.unpairRobotGmail.useMutation({
+    onSuccess: () => { setAskUnpair(false); toast.success("Disconnected. No guest card can go."); void utils.apartments.admin.robotGmail.invalidate(); },
+    onError: (error) => toast.error(error.message || "That did not save."),
+  });
   const hours = trpc.apartments.admin.robotHours.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
   const [week, setWeek] = useState<OpenWeek | null>(null);
   useEffect(() => { if (hours.data && !week) setWeek(hours.data.week); }, [hours.data, week]);
@@ -230,7 +241,7 @@ export default function ApartmentsAdmin() {
 
       <div className="mt-8" data-robot-cards-setting={cards.data ? (cards.data.ready ? cards.data.mode : "locked") : "loading"}>
         <h3 className="font-serif text-xl font-semibold leading-tight text-foreground">Guest cards by themselves</h3>
-        <p className="mt-2 text-base text-muted-foreground">When the robot's list reaches a renter, it can write a guest card for every community on that list and send each one to that community's leasing office, so they know the client came through you before anyone calls or walks in. The card is the same one in Tools. This site emails nothing itself: the helper on your Mac hands each card to your Mail app and it goes from your work email.</p>
+        <p className="mt-2 text-base text-muted-foreground">When the robot's list reaches a renter, it can write a guest card for every community on that list and send each one to that community's leasing office, so they know the client came through you before anyone calls or walks in. The card is the same one in Tools. This site emails nothing itself: each card goes from your own Gmail, and the leasing office's reply comes back to your Gmail.</p>
         {cards.data && <p className="mt-3 text-sm text-foreground" data-robot-cards-count="true">{cards.data.withEmail} of {cards.data.paying} paying communities have a leasing email on file. A card can only go where there is one; the Robot tab lists the ones it could not send.</p>}
         {cards.data && !cards.data.ready && <p className="mt-3 rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground" data-robot-cards-locked="true">This is built and switched off. A guest card gives a client's name and number to a leasing office, so the first one waits for your go. Nothing goes out and no card is written until then.</p>}
         {cards.data && cards.data.ready && <>
@@ -238,8 +249,24 @@ export default function ApartmentsAdmin() {
           <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="How guest cards go">
             {cards.data.modes.map((mode) => <Button key={mode} type="button" variant={cards.data.mode === mode ? "default" : "outline"} disabled={setCards.isPending} className="min-h-12 px-4 text-base" onClick={() => setCards.mutate({ mode })} data-robot-cards-mode={mode} aria-pressed={cards.data.mode === mode}>{CARD_MODE_LABELS[mode]}</Button>)}
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">Cards only go while the robot is live, 9 AM to 8 PM Central, at most 25 a day, never for a renter who said stop. On your Mac the helper has to be started with <span className="font-mono text-foreground">--live --cards</span>, with the Mail app signed in to your work email.</p>
+          <p className="mt-2 text-xs text-muted-foreground">Cards only go while the robot is live, 9 AM to 8 PM Central, at most 25 a day, never for a renter who said stop, and only while your Mac is reading texts (a stop comes in as a text).</p>
         </>}
+        {gmail.data && <div className="mt-5 rounded-xl border border-border bg-card px-4 py-4" data-robot-gmail={gmail.data.paired ? "paired" : "none"}>
+          <p className="text-base font-semibold text-foreground">Your Gmail</p>
+          <p className="mt-1 text-sm text-muted-foreground">A small script in your own Google account asks this site for approved cards every five minutes and sends each one as you{gmail.data.owner ? ` (${gmail.data.owner})` : ""}. It can only send; it cannot read your mail. Nobody types a password. It makes its own key and keeps it; the line it prints is only a print of that key and opens nothing by itself.</p>
+          <p className="mt-3 text-sm text-foreground" data-robot-gmail-line="true">{gmail.data.line}</p>
+          <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); if (pairLine.trim()) pairGmail.mutate({ line: pairLine }); }}>
+            <div className="min-w-0 flex-1 basis-64"><Label htmlFor="robot-gmail-line">{gmail.data.paired ? "Connect a new script (the old one stops working)" : "The line the script printed"}</Label>
+              <Input id="robot-gmail-line" value={pairLine} onChange={(event) => setPairLine(event.target.value)} maxLength={200} autoComplete="off" spellCheck={false} placeholder="ldr-gmail-pair-…" className="mt-1 min-h-12 text-base" /></div>
+            <Button type="submit" variant="outline" disabled={pairGmail.isPending || !pairLine.trim()} className="min-h-12 px-6 text-base" data-robot-gmail-pair="true">{pairGmail.isPending ? "Connecting…" : "Connect"}</Button>
+          </form>
+          {gmail.data.paired && !askUnpair && <Button type="button" variant="outline" className="mt-3 min-h-12 px-6 text-base" onClick={() => setAskUnpair(true)} data-robot-gmail-unpair="ask">Disconnect</Button>}
+          {gmail.data.paired && askUnpair && <div className="mt-3 flex flex-wrap items-center gap-2" data-robot-gmail-unpair="sure">
+            <span className="text-sm text-foreground">Disconnect? No guest card can go until a script is connected again.</span>
+            <Button type="button" variant="destructive" disabled={unpairGmail.isPending} className="min-h-12 px-6 text-base" onClick={() => unpairGmail.mutate()} data-robot-gmail-unpair="yes">Yes, disconnect</Button>
+            <Button type="button" variant="outline" className="min-h-12 px-6 text-base" onClick={() => setAskUnpair(false)}>Keep it</Button>
+          </div>}
+        </div>}
       </div>
 
       <div className="mt-8" data-robot-hours={hours.data ? "ready" : "loading"}>

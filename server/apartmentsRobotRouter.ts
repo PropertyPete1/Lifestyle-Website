@@ -15,6 +15,7 @@ import { macWatch } from "../shared/apartmentsRobotWatch";
 import { CARD_LABELS } from "../shared/apartmentsRobotCards";
 import { approveCard, cardView, dropCard, takeBackCard } from "./apartmentsRobotCards";
 import { cardDbStore, cardsForThreads, currentCardMode } from "./apartmentsRobotCardsLive";
+import { gmailCardsNoticeNow } from "./apartmentsRobotGmailLive";
 import { getDb } from "./db";
 import { dealsPublicHeaders } from "./dealsService";
 
@@ -70,6 +71,8 @@ export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
         watch: macWatch({ mode, send, mac, threads: rows, lines: rows.flatMap((row) => (lines.get(row.id) ?? []).map((line) => ({ ...line, threadId: row.id }))), now: new Date() }),
         /** Guest cards that go out by themselves: off (and locked) until Peter's go. */
         cardMode,
+        /** Approved guest cards that are not going anywhere (his Gmail not connected or quiet, or the Mac not reading texts). One plain line or null. */
+        cardsNotice: cardMode === "off" ? null : await gmailCardsNoticeNow(db),
         rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES },
         needsYou: threads.reduce((sum, thread) => sum + thread.needsYou, 0),
         threads,
@@ -116,7 +119,7 @@ export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
 
     /**
      * A guest card the robot wrote for a real renter's list: send it, throw it away, or take an approval back. Nothing
-     * is emailed by the site; an approved card is picked up by the helper on Peter's Mac and sent from his Mail app.
+     * is emailed by the site; an approved card is picked up by the script in Peter's own Gmail and sent from there.
      */
     card: publicProcedure.input(z.object({ id: idInput, do: z.enum(["approve", "drop", "take_back"]) })).mutation(async ({ input, ctx }) => {
       const { db, store } = await open(ctx);

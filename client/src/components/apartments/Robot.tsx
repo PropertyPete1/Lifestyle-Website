@@ -72,7 +72,7 @@ function LineRow({ line, onDone, onLine, practiceRenter, live, busy }: { line: L
 
 /**
  * Guest cards the robot wrote for the communities on this renter's list (Dec 29, 2026). The site emails nothing:
- * "Send it" approves a card and the helper on Peter's Mac hands it to his Mail app. Shown only when cards exist,
+ * "Send it" approves a card and the script in Peter's own Gmail picks it up and sends it (queue item 22). Shown only when cards exist,
  * and none exist until the cards switch on the apartments admin page is turned on.
  */
 function GuestCards({ cards, busy, onCard }: { cards: Thread["cards"]; busy: boolean; onCard: (id: number, what: LineDo) => void }) {
@@ -219,9 +219,12 @@ export function Robot() {
         {!off && <p className="mt-1 text-muted-foreground" data-robot-mac={data.mac.connected ? (data.mac.seenAt ? "seen" : "key") : "none"}>{data.mac.connected
           ? (data.mac.seenAt ? `Your Mac's helper last asked ${when(data.mac.seenAt)}.` : "A key for your Mac is made, but the helper has not asked yet.")
           : "Your Mac is not connected. Peter can make its key on the apartments admin page."}{live ? "" : " On a practice renter you can approve a text for the Mac: the helper shows it there and still sends nothing."}</p>}
-        {live && data.cardMode !== "off" && <p className="mt-1 text-muted-foreground" data-robot-card-mode={data.cardMode}>Guest cards: {CARD_MODE_LABELS[data.cardMode]}. When a list goes out, each community on it gets a card from your work email, through the Mail app on your Mac. This site emails nothing itself.</p>}
+        {live && data.cardMode !== "off" && <p className="mt-1 text-muted-foreground" data-robot-card-mode={data.cardMode}>Guest cards: {CARD_MODE_LABELS[data.cardMode]}. When a list goes out, each community on it gets a card from your own Gmail. This site emails nothing itself.</p>}
+        {live && data.cardMode !== "off" && data.cardsNotice && <p role="status" className="mt-2 flex items-start gap-2 rounded-xl border border-destructive/40 bg-destructive/5 px-3 py-2 text-foreground" data-robot-cards-notice="true"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" /><span className="min-w-0 break-words">{data.cardsNotice}</span></p>}
       </div>
     </div>
+
+    {data.watch?.notice && <p role="status" className="mt-3 flex items-start gap-2 rounded-2xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-foreground" data-robot-watch={data.watch.state}><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" /><span className="min-w-0 break-words">{data.watch.notice}</span></p>}
 
     {!off && <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); if (name.trim().length >= 2) add.mutate({ name: name.trim() }); }} data-robot-add="true">
       <label className="min-w-0 flex-1 text-xs font-semibold uppercase tracking-widest text-muted-foreground" htmlFor="robot-practice-name">Try it on a made-up renter

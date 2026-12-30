@@ -15,7 +15,8 @@ import type { MacStore } from "./apartmentsRobotMac";
  *
  * THE SITE SENDS NO EMAIL, here or anywhere. This file writes a card for each community on a list the robot's
  * text really delivered, keeps it waiting for Peter's tap (or approved, when he picked "on their own"), and hands
- * approved cards to the helper on his Mac when the helper asks. The Mac's Mail app does the sending, from his own
+ * approved cards to whoever asks through a keyed door: since Dec 29 2026 (queue item 22) a script in Peter's own
+ * Gmail (server/apartmentsRobotGmail.ts); before that, the helper on his Mac. The sending is from his own
  * work address. Every rule is checked again at the moment a card is handed over. None of it runs unless the robot
  * is live AND the cards switch is on, and the switch reads "off" until `ROBOT_CARDS_READY` is true. This file
  * never calls out and runs no program; a test holds it to that.
@@ -93,7 +94,7 @@ async function cardAndThread(deps: CardDeps, cardId: number) {
   return card && thread ? { card, thread } : null;
 }
 
-/** "Send it": the card is approved. The Mac's Mail sends it the next time the helper asks. */
+/** "Send it": the card is approved. It goes from his Gmail the next time the sender asks. */
 export async function approveCard(deps: CardDeps, cardId: number, now: Date): Promise<DeskResult> {
   const found = await cardAndThread(deps, cardId);
   if (!found) return problem("That card is gone.");
@@ -164,10 +165,20 @@ export async function handOutCards(deps: CardDeps, now: Date): Promise<MacCard[]
 export type CardsReportResult = { sent: number; failed: number; ignored: number };
 
 /**
+ * What a card and Peter's note say after a report, by who did the sending. Since Dec 29 2026 (queue item 22) the
+ * sender is a script in his own Gmail; the Mac's words stay for the older path and never ask him about a mail app.
+ */
+export type CardReportWords = { took: string; failed: (community: string, cardId: number) => { card: string; note: string; why: string } };
+export const MAC_CARD_WORDS: CardReportWords = {
+  took: "It went from your work email.",
+  failed: (community) => ({ card: "Your Mac could not send it. It needs your tap.", note: `Your Mac could not send the guest card to ${community}. It is back to waiting for your tap.`, why: "The helper on the Mac reported a problem." }),
+};
+
+/**
  * What the Mac reports about cards. "Sent" is taken only for a card this site handed out and still holds as
  * approved. A card the Mac could not send goes back to waiting for a tap, with a note for Peter.
  */
-export async function takeCardsReport(deps: CardDeps, report: Pick<MacCardsCall, "sent" | "failed">, now: Date): Promise<CardsReportResult> {
+export async function takeCardsReport(deps: CardDeps, report: Pick<MacCardsCall, "sent" | "failed">, now: Date, words: CardReportWords = MAC_CARD_WORDS): Promise<CardsReportResult> {
   const result: CardsReportResult = { sent: 0, failed: 0, ignored: 0 };
   if ((await deps.mac.mode()) !== "live" || (await deps.cards.mode()) === "off") { result.ignored = report.sent.length + report.failed.length; return result; }
   const handed = async (id: number) => {
@@ -177,15 +188,16 @@ export async function takeCardsReport(deps: CardDeps, report: Pick<MacCardsCall,
   for (const id of report.sent) {
     const found = await handed(id);
     if (!found) { result.ignored += 1; continue; }
-    await deps.cards.set(id, { status: "sent", sentAt: now, why: "Your Mac's Mail took it." });
+    await deps.cards.set(id, { status: "sent", sentAt: now, why: words.took });
     if (found.thread.tourCommunityId === found.card.communityId && !found.thread.tourGuestCardSent) await markTourCard(deps, found.thread.id, now);
     result.sent += 1;
   }
   for (const id of report.failed) {
     const found = await handed(id);
     if (!found) { result.ignored += 1; continue; }
-    await deps.cards.set(id, { status: "draft", approvedAt: null, handedAt: null, why: "Your Mac could not send it. It needs your tap." });
-    await deps.mac.addNote(found.thread.id, `Your Mac could not send the guest card to ${found.card.community}. It is back to waiting for your tap. Check that Mail is open and signed in to your work email.`, "The helper on the Mac reported a problem.", now);
+    const told = words.failed(found.card.community, id);
+    await deps.cards.set(id, { status: "draft", approvedAt: null, handedAt: null, why: told.card });
+    await deps.mac.addNote(found.thread.id, told.note, told.why, now);
     result.failed += 1;
   }
   return result;

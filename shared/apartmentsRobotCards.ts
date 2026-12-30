@@ -211,7 +211,7 @@ export function readMacCardsCall(text: string): MacCardsCall | { error: string }
 /** How a card's state reads on the Robot tab. */
 export const CARD_LABELS: Record<ApartmentRobotCard["status"], string> = {
   draft: "Waiting for your tap. Not sent.",
-  approved: "Approved. Going out from your Mac's Mail.",
+  approved: "Approved. Going out from your Gmail.",
   sent: "Sent from your email",
   dropped: "Thrown away. Not sent.",
   no_address: "No leasing email on file. It cannot go.",

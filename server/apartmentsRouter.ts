@@ -63,10 +63,12 @@ import { ROBOT_LIVE_BUILT, ROBOT_MODES, ROBOT_SETTING, seesRobotDesk } from "../
 import { ROBOT_SEND_SETTING, SEND_MODES } from "../shared/apartmentsRobotSend";
 import { CARD_MODES, ROBOT_CARDS_READY, ROBOT_CARDS_SETTING } from "../shared/apartmentsRobotCards";
 import { currentCardMode, leasingEmailCounts } from "./apartmentsRobotCardsLive";
+import { gmailSenderStatus, pairGmailSender, unpairGmailSender } from "./apartmentsRobotGmailLive";
 import { switchRobot } from "./apartmentsRobotSend";
 import { currentSendMode } from "./apartmentsRobotSendLive";
 import { currentRobotMode, openRobotThreadFor, robotHeartFor } from "./apartmentsRobotLive";
 import { makeRobotRouter } from "./apartmentsRobotRouter";
+import { robotNoticeFor } from "./apartmentsRobotWatchLive";
 import { ROBOT_OPEN_HOURS_SETTING, TOUR_HOURS, WEEK_DAYS, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
 import { macKeyStatus, makeMacKey, removeMacKey, wipeRealPractice } from "./apartmentsRobotMacLive";
 import { photoGapStatus, refreshPayingCommunities, refreshState, startRefresh } from "./apartmentsSiteImport";
@@ -826,6 +828,8 @@ export const apartmentsRouter = router({
         ...officeSummary({ lists: lists.map((row) => ({ ...row, picks: parseHandles(row.picks).length, loved: parseHandles(row.loved).length })), leads, leases }),
         /** For the owner only: the daily read of his commission sheet was held or keeps failing. No figure, no name. */
         sheetNotice: await sheetNoticeFor(agent.email),
+        /** For Peter and team leads only: the robot is live and the Mac that sends its texts has gone quiet. No name, no number. */
+        robotNotice: await robotNoticeFor({ email: agent.email, teamLead }),
       };
     }),
 
@@ -1172,7 +1176,7 @@ export const apartmentsRouter = router({
     robot: adminProcedure.query(async () => ({ mode: await currentRobotMode(), modes: ROBOT_MODES, liveBuilt: ROBOT_LIVE_BUILT, send: await currentSendMode(), sendModes: SEND_MODES })),
     /**
      * Guest cards that go out by themselves (queue item 16): off, each waits for Peter's tap, or on their own. The site
-     * sends no email; a card leaves only from the helper on his Mac, through his Mail app. Locked off until his go.
+     * sends no email; a card leaves only from a script in his own Gmail that asks for approved cards (queue item 22).
      */
     robotCards: adminProcedure.query(async () => ({ mode: await currentCardMode(), modes: CARD_MODES, ready: ROBOT_CARDS_READY, ...(await leasingEmailCounts(await requireDb())) })),
     setRobotCards: adminProcedure.input(z.object({ mode: z.enum(CARD_MODES) })).mutation(async ({ input }) => {
@@ -1180,6 +1184,17 @@ export const apartmentsRouter = router({
       await setSiteSetting(ROBOT_CARDS_SETTING, input.mode);
       return { mode: await currentCardMode() };
     }),
+    /**
+     * The Gmail sender for guest cards (queue item 22). The script in Peter's Google account makes its own key and
+     * prints a one-way print of it; that line is pasted here. The key itself is never on the site and is refused.
+     */
+    robotGmail: adminProcedure.query(async () => gmailSenderStatus()),
+    pairRobotGmail: adminProcedure.input(z.object({ line: z.string().max(200) })).mutation(async ({ input }) => {
+      const result = await pairGmailSender(input.line);
+      if (!result.ok) throw new TRPCError({ code: "BAD_REQUEST", message: result.problem });
+      return gmailSenderStatus();
+    }),
+    unpairRobotGmail: adminProcedure.mutation(async () => { await unpairGmailSender(); return gmailSenderStatus(); }),
     /** How texts go once the robot is live: nothing goes, each waits for Peter's tap, or on their own. Changes nothing while the robot is off or practising. */
     setRobotSend: adminProcedure.input(z.object({ send: z.enum(SEND_MODES) })).mutation(async ({ input }) => { await setSiteSetting(ROBOT_SEND_SETTING, input.send); return { send: await currentSendMode() }; }),
     /** Live: refused until it is all built, then only with the word typed in. Turning it on clears the practice lines written to real renters first. Sends nothing. */

@@ -15,7 +15,7 @@ const money = (n: number) => `$${n.toLocaleString("en-US")}`;
 const pct = (n: number | null) => (n === null ? "" : `${n}%`);
 const shortDay = (iso: string | null) => (iso ? new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : "");
 
-type OfficeTab = "Lists" | "Leads" | "Leases";
+type OfficeTab = "Lists" | "Leads" | "Leases" | "Robot";
 
 const needKey = (need: OfficeNeed) => `${need.kind}-${"leaseId" in need ? need.leaseId : "listId" in need ? need.listId : need.leadId}`;
 const needTab = (need: OfficeNeed): OfficeTab => need.kind === "move_passed" || need.kind === "move_soon" ? "Leases" : need.kind === "new_lead" || need.kind === "lead_move" ? "Leads" : "Lists";
@@ -46,6 +46,7 @@ export function OfficeDashboard({ teamLead, everyone, onEveryone, onOpen, paying
       </div>}
     </div>
     {data?.sheetNotice && <a href="/apartments/admin" className="mt-2 flex min-h-11 items-start gap-2 rounded-2xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-foreground hover:border-destructive/70" data-office-sheet-notice="true"><BellRing className="mt-0.5 h-4 w-4 shrink-0 text-destructive" /><span className="min-w-0 break-words">{data.sheetNotice}</span></a>}
+    {data && "robotNotice" in data && data.robotNotice && <button type="button" onClick={() => onOpen("Robot")} className="mt-2 flex min-h-11 w-full items-start gap-2 rounded-2xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-left text-sm text-foreground hover:border-destructive/70" data-office-robot-notice="true"><BellRing className="mt-0.5 h-4 w-4 shrink-0 text-destructive" /><span className="min-w-0 break-words">{data.robotNotice}</span></button>}
     <div className="mt-2 grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile name="clients" icon={<Users className="h-3.5 w-3.5 text-gold" />} label={everyone ? "Clients" : "My clients"} value={data?.clients ?? null} sub="with a list" onClick={() => onOpen("Lists")} />

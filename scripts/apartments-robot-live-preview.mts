@@ -14,6 +14,7 @@ import { deskView, type RobotMode } from "../shared/apartmentsRobotDesk";
 import { officeSummary } from "../shared/apartmentsOffice";
 import { CLOSED_WEEK, TOUR_HOURS } from "../shared/apartmentsRobotTimes";
 import { SEND_MODES, type SendMode } from "../shared/apartmentsRobotSend";
+import { macWatch } from "../shared/apartmentsRobotWatch";
 import { deskAct, openRobotThread, robotReceive, runRobotRound, type RobotStore } from "../server/apartmentsRobotDesk";
 import type { MacStore } from "../server/apartmentsRobotMac";
 import { approveLive, dropLive, handOutLive, switchRobot, takeBackLive, takeReportLive } from "../server/apartmentsRobotSend";
@@ -71,9 +72,13 @@ function world() {
     listenTo: async () => [...threads.values()].map((row) => row.phoneE164),
     wipeReal: async () => 0,
   };
+  // How long ago "the Mac" last asked. 0 = just now; the walkthrough makes it go quiet to look at the notice.
+  const macQuiet = { minutes: 0 };
+  const macStatus = () => ({ connected: true, seenAt: new Date(clock.at - macQuiet.minutes * 60_000).toISOString() });
+  const watch = () => macWatch({ mode: state.mode, send: state.mode === "live" ? state.send : "off", mac: macStatus(), threads: [...threads.values()], lines: messages, now: now() });
   const desk = () => {
     const list = [...threads.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).map((row) => ({ ...deskView(row, messages.filter((line) => line.threadId === row.id), NAMES), cards: [] }));
-    return { mode: state.mode, mac: { connected: true, seenAt: now().toISOString() }, send: state.mode === "live" ? state.send : ("off" as const), rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list, cardMode: "off" as const };
+    return { mode: state.mode, mac: macStatus(), watch: watch(), send: state.mode === "live" ? state.send : ("off" as const), rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list, cardMode: "off" as const };
   };
   /** What the Mac would do: ask, and say every text it was handed went. Nothing is sent anywhere. */
   const macRound = async () => {
@@ -81,7 +86,7 @@ function world() {
     if (handed.texts.length) await takeReportLive({ desk: store, mac }, { do: "report", sent: handed.texts.map((text) => text.id), failed: [], held: [], received: [] }, now(), robotReceive);
     return handed.texts.length;
   };
-  return { store, mac, state, clock, now, desk, messages, macRound };
+  return { store, mac, state, clock, now, desk, messages, macRound, macQuiet, watch };
 }
 
 const problems: string[] = [];
@@ -103,7 +108,7 @@ for (const width of [1440, 1024, 390]) {
       const both = { desk: w.store, mac: w.mac };
       if (path === "apartments.locator.me") answers.push(ok({ name: "Peter Allen", firstName: "Peter", email: "peter@lifestyledesignrealty.com", phoneE164: "+12105550100", fubLinked: true, teamLead: false, broker: false, books: false, robot: true, linkPath: "/apartments/u/peter" }));
       else if (path === "apartments.locator.catalog") answers.push(ok({ apartments: [], total: 0, withoutPay: 0 }));
-      else if (path === "apartments.locator.office") answers.push(ok({ scope: "mine", ...officeSummary({ lists: [], leads: [], leases: [] }) }));
+      else if (path === "apartments.locator.office") answers.push(ok({ scope: "mine", ...officeSummary({ lists: [], leads: [], leases: [] }), sheetNotice: null, robotNotice: w.watch().notice }));
       else if (path === "apartments.robot.desk") answers.push(ok(w.desk()));
       else if (path === "apartments.robot.act") answers.push(result(await deskAct(w.store, input.id, input.action, w.now())));
       else if (path === "apartments.robot.line") answers.push(result(input.do === "approve" ? await approveLive(both, input.id, w.now()) : input.do === "drop" ? await dropLive(both, input.id, w.now()) : await takeBackLive(both, input.id, w.now())));
@@ -180,11 +185,38 @@ for (const width of [1440, 1024, 390]) {
 
   // The wait passes and the Mac reports it went: a solid bubble, no buttons left on it.
   w.clock.at += 11 * 60_000;
+
+  // The Mac goes quiet while that text is ready (queue item 20): Peter is told at the top of his office and on the Robot tab.
+  await page.goto(`${base}/apartments/team`, { waitUntil: "networkidle" });
+  await page.waitForSelector('[data-office-dashboard="ready"]');
+  expectThat((await page.locator("[data-office-robot-notice]").count()) === 0, "no notice while the Mac is asking");
+  w.macQuiet.minutes = 45;
+  await page.goto(`${base}/apartments/team`, { waitUntil: "networkidle" });
+  await page.waitForSelector("[data-office-robot-notice]");
+  const officeNotice = await page.locator("[data-office-robot-notice]").innerText();
+  expectThat(officeNotice.includes("1 text is waiting to go out, and your Mac has not asked since"), `the office should say a text is waiting on the Mac (it says: ${officeNotice})`);
+  expectThat(!/Jamie|Rivera|7771234|\$/.test(officeNotice), "the notice must not name the renter, their number or a figure");
+  await shot("mac-quiet-office");
+  await page.click("[data-office-robot-notice]");
+  await page.waitForSelector('[data-robot-watch="texts_waiting"]');
+  expectThat((await page.locator("[data-robot-watch]").innerText()) === officeNotice, "the Robot tab should say the same line");
+  await shot("mac-quiet-robot");
+  w.macQuiet.minutes = 0;
+  await openTab();
+  expectThat((await page.locator("[data-robot-watch]").count()) === 0, "the line goes away when the Mac asks again");
+
   expectThat((await w.macRound()) === 1, "after the wait the hello should be handed to the Mac once");
   await openTab();
   await page.waitForSelector(`${t} [data-robot-line-status="sent"]`);
   expectThat((await page.locator(t).innerText()).includes("Sent from your phone"), "a text that went should say so");
   expectThat((await page.locator(`${t} [data-robot-send], ${t} [data-robot-take-back], ${t} [data-robot-drop]`).count()) === 0, "a text that went has nothing left to press");
+  // Nothing is waiting now, but with the Mac quiet a reply would go unread: a second line says so in texting hours.
+  w.macQuiet.minutes = 45;
+  await openTab();
+  await page.waitForSelector('[data-robot-watch="not_listening"]');
+  expectThat((await page.locator("[data-robot-watch]").innerText()).includes("Replies from renters are not being read."), "a quiet Mac with nothing waiting should say replies are not being read");
+  await shot("mac-quiet-replies");
+  w.macQuiet.minutes = 0;
 
   // They answer; the list text is a new draft with the long community name. "Throw away" leaves the conversation where it was.
   w.clock.at += 2 * 60_000;

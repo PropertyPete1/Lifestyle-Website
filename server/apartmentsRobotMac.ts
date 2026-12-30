@@ -170,6 +170,11 @@ export type MacDoorDeps = {
   keyHash: string | null; mac: MacStore; desk: RobotStore; seen: (now: Date) => Promise<void>;
   /** Guest cards (queue item 16). Left out = the door knows nothing of cards, exactly as before. */
   cards?: CardStore;
+  /**
+   * True when a Gmail sender is connected (queue item 22): cards then leave from Peter's Gmail and the Mac is
+   * handed none and its card reports are not read. The Mac's report that a list text went still writes the cards.
+   */
+  cardsElsewhere?: boolean;
 };
 export type MacDoorAnswer = { status: number; json: Record<string, unknown> };
 
@@ -188,14 +193,17 @@ export async function handleMacCall(deps: MacDoorDeps | null, token: string | nu
     const cardCall = deps.cards ? readMacCardsCall(body) : null;
     if (cardCall && "error" in cardCall) return { status: 400, json: { ok: false, error: cardCall.error } };
     const withCards = deps.cards ? { ...both, cards: deps.cards } : null;
+    // With a Gmail sender connected, the Mac has no part in sending cards.
+    const sendsCards = Boolean(withCards) && !deps.cardsElsewhere;
     if (live.do === "next") {
       const texts = live.live ? await handOutLive(both, now) : { mode: "live", practice: false, texts: [], listen: [] };
-      return { status: 200, json: { ok: true, ...texts, ...(withCards && cardCall?.wants ? { cards: await handOutCards(withCards, now) } : {}) } };
+      return { status: 200, json: { ok: true, ...texts, ...(withCards && sendsCards && cardCall?.wants ? { cards: await handOutCards(withCards, now) } : {}) } };
     }
     const taken = await takeReportLive(both, live, now, robotReceive);
     if (!withCards || !cardCall) return { status: 200, json: { ok: true, practice: false, ...taken } };
-    // A list text that really went is what calls for its cards.
+    // A list text that really went is what calls for its cards, whoever sends them.
     await afterTextsSent(withCards, live.sent, now);
+    if (!sendsCards) return { status: 200, json: { ok: true, practice: false, ...taken } };
     return { status: 200, json: { ok: true, practice: false, ...taken, cards: await takeCardsReport(withCards, cardCall, now) } };
   }
   const call = readMacCall(body);

@@ -14,6 +14,7 @@ import {
   estimateCommission,
   hiddenTitle,
   confirmedFor,
+  planBeds,
   matchesFilters,
   moveInSpecial,
   openPlanCount,
@@ -353,6 +354,34 @@ describe("filters", () => {
     expect(confirmedFor({ rentMin: null, rentByBeds: [], photos: [] }, {})).toBe(false);
     expect(confirmedFor({ rentMin: null, rentByBeds: [], photos: [{ url: "https://example.com/a.jpg" } as never] }, {})).toBe(true);
     expect(matchesFilters(apartment, { maxRent: 1100 })).toBe(false);
+  });
+
+  it("\"confirmed\" means a floor plan of that size is on file, never a photo (queue item 24)", () => {
+    const photo = [{ url: "https://example.com/a.jpg" } as never];
+    // 4+ bedrooms: a photo and a rent for smaller homes confirm nothing.
+    expect(confirmedFor({ rentMin: 1200, rentByBeds: [{ beds: 1, from: 1200 }], planBeds: [1, 2], photos: photo }, { beds: 4 })).toBe(false);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], planBeds: [], photos: photo }, { beds: 4 })).toBe(false);
+    // A four-bedroom plan on file confirms the size, with a rent or not; a bigger one counts for "4+".
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], planBeds: [2, 4], photos: [] }, { beds: 4 })).toBe(true);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], planBeds: [5], photos: [] }, { beds: 4 })).toBe(true);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], planBeds: [0], photos: [] }, { beds: 0 })).toBe(true);
+    // With a budget too, the plan of that size needs a rent inside it: a plan with no rent is not enough.
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], planBeds: [4], photos: photo }, { beds: 4, maxRent: 3000 })).toBe(false);
+    expect(confirmedFor({ rentMin: 1000, rentByBeds: [{ beds: 1, from: 1000 }, { beds: 4, from: 3100 }], planBeds: [1, 4], photos: photo }, { beds: 4, maxRent: 3000 })).toBe(false);
+    expect(confirmedFor({ rentMin: 1000, rentByBeds: [{ beds: 1, from: 1000 }, { beds: 4, from: 2900 }], planBeds: [1, 4], photos: [] }, { beds: 4, maxRent: 3000 })).toBe(true);
+    // A budget alone: a rent on file inside it.
+    expect(confirmedFor({ rentMin: null, rentByBeds: [{ beds: 2, from: 1800 }], planBeds: [2], photos: photo }, { maxRent: 1500 })).toBe(false);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [{ beds: 2, from: 1400 }], planBeds: [2], photos: [] }, { maxRent: 1500 })).toBe(true);
+    // A second-chance box nobody is marked for yet: nothing is confirmed, whatever else is on file.
+    expect(confirmedFor({ rentMin: 1000, rentByBeds: [{ beds: 4, from: 2900 }], planBeds: [4], photos: photo }, { beds: 4, maxRent: 3000 }, true)).toBe(false);
+    expect(confirmedFor({ rentMin: 1000, rentByBeds: [], planBeds: [], photos: photo }, {}, true)).toBe(false);
+  });
+
+  it("the sizes on file come from the floor plans, each once, and reach the renter's card", () => {
+    const sizes = (list: number[]) => planBeds(list.map((beds) => ({ beds })));
+    expect(sizes([2, 1, 2, 0, 4, 1])).toEqual([0, 1, 2, 4]);
+    expect(sizes([])).toEqual([]);
+    expect(sizes([-1, 2.5, 12, 3])).toEqual([3]);
   });
 
   it("a reward for residents who refer a friend is not shown as a move-in special", () => {

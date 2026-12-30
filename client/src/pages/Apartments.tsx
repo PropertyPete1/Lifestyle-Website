@@ -368,14 +368,15 @@ export default function Apartments() {
   const matchFilters = useMemo<ApartmentFilters>(() => ({ ...filters, ...Object.fromEntries(openNeeds.map((key) => [key, false])) }), [filters, openNeeds]);
   const matches = useMemo(() => {
     const kept = all.filter((apartment) => matchesFilters(apartment, matchFilters) && (!area || area.handles.includes(apartment.handle)));
-    // Confirmed matches (a rent or photo on file for what they picked) come first; the rest sit under "more we can check".
-    if (!here) return kept.map((apartment) => ({ apartment, miles: null as number | null, confirmed: confirmedFor(apartment, matchFilters) })).sort((a, b) => Number(b.confirmed) - Number(a.confirmed));
+    // Confirmed matches (a floor plan of the size picked, a rent in the budget picked) come first; the rest sit under "more we
+    // can check". A second-chance box nobody is marked for yet confirms nothing.
+    if (!here) return kept.map((apartment) => ({ apartment, miles: null as number | null, confirmed: confirmedFor(apartment, matchFilters, openNeeds.length > 0) })).sort((a, b) => Number(b.confirmed) - Number(a.confirmed));
     return kept.map((apartment) => ({ apartment, miles: apartment.lat !== null && apartment.lng !== null ? distanceMiles(here, { lat: apartment.lat, lng: apartment.lng }) : null, confirmed: true }))
       .sort((a, b) => (a.miles ?? Number.POSITIVE_INFINITY) - (b.miles ?? Number.POSITIVE_INFINITY));
-  }, [all, matchFilters, here, area]);
-  // With a size or a budget picked, the count says how many are confirmed and how many are only "we can check".
+  }, [all, matchFilters, here, area, openNeeds]);
+  // With a size, a budget or an unanswered second-chance box picked, the count says how many are confirmed and how many are only "we can check".
   const confirmedCount = useMemo(() => matches.filter((match) => match.confirmed).length, [matches]);
-  const narrowed = Boolean(matchFilters.maxRent) || (matchFilters.beds !== null && matchFilters.beds !== undefined);
+  const narrowed = Boolean(matchFilters.maxRent) || (matchFilters.beds !== null && matchFilters.beds !== undefined) || openNeeds.length > 0;
   useEffect(() => setShown(PAGE), [filters, here, area]);
   // A filter change can empty the picked area: the pick is dropped rather than leaving the renter on an empty list.
   useEffect(() => { if (area && !all.some((apartment) => area.handles.includes(apartment.handle) && matchesFilters(apartment, matchFilters))) setArea(null); }, [matchFilters, all]); // eslint-disable-line react-hooks/exhaustive-deps

@@ -68,7 +68,7 @@ export const APARTMENTS_COPY = {
   needMatchCta: "Request my search",
   // Places with no rent or photo on file yet sit under their own heading, below the ones with details.
   moreTitle: "More communities we can check for you",
-  moreSub: "Current pricing or availability hasn't been confirmed for these yet. Ask about one and a locator gets you the details.",
+  moreSub: "We haven't confirmed the size, pricing or availability you picked for these yet. Ask about one and a locator gets you the details.",
   policies: { privacy: "Privacy Policy", terms: "Terms" },
   anyTitle: "Don't see the one you want?",
   anySub: "We can help with any apartment community in the area, not only the ones on this page. Tell us what you're after.",

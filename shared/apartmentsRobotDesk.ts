@@ -130,7 +130,7 @@ export function nextOpening(now: Date, tomorrow: boolean): Date {
  * goAlong: names on the list that pay ONLY when the agent goes with the client. betterAlong: names that pay either
  * way and pay more when he goes. Names only; no number ever leaves the server in these.
  */
-export type ListPick = { handles: string[]; names: string[]; goAlong?: string[]; betterAlong?: string[]; /** True when the list was narrowed by something they said. */ fits?: boolean; /** What it was built from, in plain words, for Peter. */ summary?: string };
+export type ListPick = { handles: string[]; names: string[]; goAlong?: string[]; betterAlong?: string[]; /** True when the list was narrowed by something they said (for a size or a rent: only when at least one place on it has that on file). */ fits?: boolean; /** How many on the list have the size and rent they gave on file. */ confirmed?: number; /** What it was built from, in plain words, for Peter. */ summary?: string };
 
 /** The note Peter gets the moment a list goes out (Dec 28 2026: "let me know if they're escorts and if I need to jump in"; a guest card for every complex on the list). */
 export function listNoteForPeter(renter: string, list: ListPick): string {
@@ -202,7 +202,7 @@ export function settleStep(row: DeskRow, step: RobotStep, now: Date, input: Sett
 
 /* ── the list ──────────────────────────────────────────────────────── */
 
-export type DeskCommunity = RobotCandidate & { id: number; rentMin: number | null; bedsMax: number | null; city?: string | null; zip?: string | null; areaLabel?: string | null; lat?: number | null; lng?: number | null };
+export type DeskCommunity = RobotCandidate & { id: number; rentMin: number | null; bedsMax: number | null; /** The floor plans on file (bedrooms and lowest rent only): what makes a size or a rent "confirmed". */ plans?: ReadonlyArray<{ beds: number; rentMin: number | null }>; city?: string | null; zip?: string | null; areaLabel?: string | null; lat?: number | null; lng?: number | null };
 export type DeskWants = { communityId: number | null; budget: number | null; beds: string | null; /** Their own words about where they want to be. */ area?: string | null; /** For Peter's eyes only: baths and timing, which the list cannot filter on. */ baths?: string | null; move?: string | null; farOut?: boolean };
 
 const bedsWanted = (beds: string | null): number | null => {
@@ -283,6 +283,19 @@ export function inTheirArea(areaText: string | null | undefined, communities: re
 }
 
 /**
+ * Whether a community is CONFIRMED for the size and rent a renter gave, by the same rule as the renter's page
+ * (`confirmedFor` in ./apartments.ts): a floor plan of that size or bigger is on file (with a rent inside the budget
+ * when they gave one); with a budget alone, a rent on file inside it. A place kept on the list because nothing is
+ * on file about it is not confirmed.
+ */
+export function deskConfirmed(community: Pick<DeskCommunity, "rentMin" | "plans">, beds: number | null, budget: number | null): boolean {
+  const plans = community.plans ?? [];
+  if (beds !== null) return plans.some((plan) => plan.beds >= beds && (budget === null || (plan.rentMin !== null && plan.rentMin > 0 && plan.rentMin <= budget)));
+  if (budget !== null) return (community.rentMin !== null && community.rentMin <= budget) || plans.some((plan) => plan.rentMin !== null && plan.rentMin > 0 && plan.rentMin <= budget);
+  return false;
+}
+
+/**
  * The robot's list for one renter: communities that fit the rent and bedrooms they gave (one whose rent or size
  * is not on file is kept, not guessed out), the one they asked about first, then paying complexes first. When
  * fewer than three fit, the whole market is used rather than a list of one. Only handles and names come out.
@@ -306,6 +319,9 @@ export function robotListFor(wants: DeskWants, communities: readonly DeskCommuni
   const byHandle = new Map(communities.map((c) => [c.handle, c]));
   const picked = handles.map((handle) => byHandle.get(handle)).filter((c): c is DeskCommunity => Boolean(c));
   const paysMoreAlong = (c: DeskCommunity) => !escortOnly(c) && (c.sendPercent ?? 0) > 0 && (c.escortPercent ?? 0) > (c.sendPercent ?? 0);
+  // How many on the list are confirmed for the size and rent they gave. The rest were kept because nothing is on file, not because they fit.
+  const onFile = sized ? picked.filter((c) => deskConfirmed(c, beds, wants.budget)).length : 0;
+  const sizeWords = [beds !== null ? "size" : null, wants.budget !== null ? "rent" : null].filter(Boolean).join(" and ");
   // For Peter: what they said, and what the list could and could not be narrowed by.
   const said = [
     wants.beds ? (/studio/i.test(wants.beds) ? "studio" : `${wants.beds.replace(/[^0-9]/g, "").slice(0, 1) || wants.beds} bed`) : null,
@@ -313,11 +329,13 @@ export function robotListFor(wants: DeskWants, communities: readonly DeskCommuni
     wants.budget !== null ? `up to ${wants.budget.toLocaleString("en-US")} a month` : null,
     wants.area ? `where: "${wants.area.slice(0, 80)}"${used.includes("where") ? "" : " (could not be matched to a part of town, so not filtered)"}` : null,
     wants.move ? `moving: ${wants.move}${wants.farOut ? " (far out, low priority)" : ""}` : null,
+    sized && picked.length ? (onFile === picked.length ? `that ${sizeWords} is on file for all ${picked.length}` : `that ${sizeWords} is on file for ${onFile} of ${picked.length} (not confirmed for the rest: check before you promise one)`) : null,
   ].filter((part): part is string => Boolean(part));
   return {
     handles, names: handles.map((handle) => byHandle.get(handle)?.name ?? handle),
     goAlong: picked.filter((c) => escortOnly(c)).map((c) => c.name), betterAlong: picked.filter(paysMoreAlong).map((c) => c.name),
-    fits: used.length > 0, summary: said.join("; "),
+    // "Based on what you told me" is said only when it is true: narrowed by where they want to be, or by a size or rent that is on file for at least one place on the list.
+    fits: used.includes("where") || (used.includes("size") && onFile > 0), confirmed: onFile, summary: said.join("; "),
   };
 }
 export { escortOnly };

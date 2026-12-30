@@ -143,6 +143,8 @@ export type PublicApartment = {
   plansCheckedOn: string | null;
   /** The lowest rent on file for each bedroom count (0 = studio), fewest bedrooms first. Empty when no plan has a rent. */
   rentByBeds: Array<{ beds: number; from: number }>;
+  /** Every bedroom count (0 = studio) that has a floor plan on file, with a rent or not, fewest first. A size is only "confirmed" when it is in here. */
+  planBeds: number[];
   /** Floor plans the community's site says are open; null when no plan says either way. */
   openPlans: number | null;
 };
@@ -325,6 +327,7 @@ export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, e
     moveInPerk: qualifiesForMoveInPerk(row),
     plansCheckedOn: plansCheckedOn(extras.floorplans ?? extras.summaryFloorplans ?? []),
     rentByBeds: rentByBeds(extras.floorplans ?? extras.summaryFloorplans ?? []),
+    planBeds: planBeds(extras.floorplans ?? extras.summaryFloorplans ?? []),
     openPlans: openPlanCount(extras.floorplans ?? extras.summaryFloorplans ?? []),
   };
 }
@@ -339,6 +342,11 @@ export function rentByBeds(plans: readonly Pick<ApartmentFloorplan, "beds" | "re
     if (seen === undefined || plan.rentMin < seen) lowest.set(plan.beds, plan.rentMin);
   }
   return Array.from(lowest.entries()).sort((a, b) => a[0] - b[0]).slice(0, RENT_BY_BEDS_MAX).map(([beds, from]) => ({ beds, from }));
+}
+
+/** The bedroom counts that have a floor plan on file (0 = studio), each once, fewest first. */
+export function planBeds(plans: readonly Pick<ApartmentFloorplan, "beds">[]): number[] {
+  return Array.from(new Set(plans.map((plan) => plan.beds).filter((beds) => Number.isInteger(beds) && beds >= 0 && beds <= 9))).sort((a, b) => a - b);
 }
 
 export function openPlanCount(plans: readonly Pick<ApartmentFloorplan, "availableCount" | "availableFrom">[], today: string = centralDate()): number | null {
@@ -392,16 +400,25 @@ export function qualifiesForMoveInPerk(row: Pick<ApartmentCommunity, "commission
 }
 
 /**
- * Whether a community is a confirmed match for what the renter picked, or only one "we can check": with a max rent
- * picked it needs a rent on file (for the bedrooms picked, when bedrooms are picked too); with nothing picked it
- * needs a photo or a rent. The page lists confirmed ones first and the rest under their own heading.
+ * Whether a community is a CONFIRMED match for what the renter picked, or only one "we can check". The word has to
+ * mean it (outside review, Dec 30 2026: "37 confirmed matches" for 4+ bedrooms while most cards said "Ask for floor
+ * plans"):
+ * - bedrooms picked: a floor plan of that size (or bigger, the filter is "4+") is on file;
+ * - bedrooms and a max rent: a floor plan of that size is on file with a rent inside the budget;
+ * - a max rent alone: a rent on file inside the budget;
+ * - a second-chance box ticked that no community is marked for yet (`unanswered`): nothing is confirmed, whatever else fits;
+ * - nothing picked: a photo or a rent on file.
+ * The page lists confirmed ones first and the rest under their own heading. A photo never confirms a size or a rent.
  */
-export function confirmedFor(apartment: Pick<PublicApartment, "rentMin" | "rentByBeds" | "photos">, filters: Pick<ApartmentFilters, "maxRent" | "beds">): boolean {
-  const beds = filters.beds;
-  if (filters.maxRent) {
-    if (beds !== null && beds !== undefined) return apartment.rentByBeds.some((entry) => entry.beds >= beds && entry.from <= filters.maxRent!);
-    return apartment.rentMin !== null || apartment.rentByBeds.length > 0;
+export function confirmedFor(apartment: Pick<PublicApartment, "rentMin" | "rentByBeds" | "photos"> & Partial<Pick<PublicApartment, "planBeds">>, filters: Pick<ApartmentFilters, "maxRent" | "beds">, unanswered: boolean = false): boolean {
+  if (unanswered) return false;
+  const beds = filters.beds ?? null;
+  const max = filters.maxRent || null;
+  if (beds !== null) {
+    if (max) return apartment.rentByBeds.some((entry) => entry.beds >= beds && entry.from <= max);
+    return (apartment.planBeds ?? apartment.rentByBeds.map((entry) => entry.beds)).some((size) => size >= beds);
   }
+  if (max) return (apartment.rentMin !== null && apartment.rentMin <= max) || apartment.rentByBeds.some((entry) => entry.from <= max);
   return apartment.photos.length > 0 || apartment.rentMin !== null || apartment.rentByBeds.length > 0;
 }
 

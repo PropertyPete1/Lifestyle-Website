@@ -1,4 +1,5 @@
 import type { ApartmentCommunity, ApartmentFloorplan, ApartmentPhoto } from "../drizzle/schema";
+import { refCode, sideOfTown, type SideOfTown } from "./apartmentsRef";
 
 /**
  * Apartments: the shapes each side is allowed to receive.
@@ -109,6 +110,10 @@ export type PublicPhoto = {
 
 export type PublicApartment = {
   handle: string;
+  /** "#A1274": a short reference a renter can quote, worked out from the handle alone. Never the name, the address or an id from a public source. */
+  ref: string;
+  /** "North", "Central" ...: the side of town, one word. Null when there is no position on file. */
+  side: SideOfTown | null;
   /** "Apartments in Stone Oak" while hidden, the real name once named. */
   title: string;
   city: string;
@@ -355,6 +360,8 @@ export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, e
   const area = named ? null : areaCentre(lat, lng);
   return {
     handle: row.handle,
+    ref: refCode(row.handle),
+    side: sideOfTown(row.market, lat, lng),
     title: named ? row.name : hiddenTitle(row),
     city: row.city,
     state: row.state,

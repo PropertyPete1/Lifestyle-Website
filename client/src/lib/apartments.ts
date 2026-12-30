@@ -38,6 +38,7 @@ export const APARTMENTS_COPY = {
   needsTitle: "Anything we should work around?",
   needsOptional: "Optional. Share only what you're comfortable with. Approval is up to each community.",
   view: "View",
+  sortBy: "Sort by",
   list: "List",
   map: "Map",
   loading: "Loading apartments…",

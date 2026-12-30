@@ -14,6 +14,7 @@ import { SITE } from "@shared/site";
 import { TREC_CONSUMER_NOTICE_URL, renterNoticeLine, type RenterNotices } from "@shared/apartmentsSubscription";
 import { AGENT_PAGE_CLOSED } from "@shared/apartmentsAgentPage";
 import { afterFormTick, formNeeds } from "@shared/apartmentsFormNeeds";
+import { RENTER_SORTS, RENTER_SORT_LABELS, cardRef, showsMap, sortMatches, type RenterSort } from "@shared/apartmentsBrowse";
 
 /**
  * Apartments (Dec 21, 2026). The renter's page: every live community, on the
@@ -120,6 +121,8 @@ function Card({ apartment, miles, onOpen, onAsk, loved, onLove }: { apartment: P
     <header className="flex items-start justify-between gap-3 px-4 pt-4">
       <button type="button" onClick={onOpen} className="min-w-0 text-left">
         <h3 className="break-words font-serif text-xl font-semibold leading-tight text-foreground">{apartment.title}</h3>
+        {/* Names are hidden, so many cards share a title: a short reference tells them apart and can be quoted to a locator. */}
+        {!apartment.named && apartment.ref && <p className="mt-0.5 break-words text-xs font-semibold uppercase tracking-wide text-gold" data-apartment-ref={apartment.ref}>{cardRef(apartment)}</p>}
         <p className="mt-1 flex items-center gap-1.5 text-sm text-muted-foreground"><MapPin className="h-3.5 w-3.5 shrink-0 text-gold" />{[apartment.areaLabel, apartment.city].filter(Boolean).join(", ")}{miles !== null && <span className="ml-1">· {miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi</span>}</p>
       </button>
       {onLove && <button type="button" aria-pressed={Boolean(loved)} onClick={() => onLove(!loved)} data-apartment-love={loved ? "on" : "off"} className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border px-4 text-sm font-semibold ${loved ? "border-gold bg-gold text-primary-foreground" : "border-border bg-card text-foreground"}`}><Heart className={`h-4 w-4 ${loved ? "fill-current" : ""}`} />{loved ? APARTMENTS_COPY.loved : APARTMENTS_COPY.love}</button>}
@@ -353,6 +356,7 @@ export default function Apartments() {
   const query = trpc.apartments.catalog.useQuery({ a: params.a, list: params.list, p: params.p }, { staleTime: 60_000, refetchOnWindowFocus: false });
   const [filters, setFilters] = useState<ApartmentFilters>({});
   const [view, setView] = useState<"list" | "map">("list");
+  const [sort, setSort] = useState<RenterSort>("best");
   const [shown, setShown] = useState(PAGE);
   const [open, setOpen] = useState<string | null>(null);
   const [asking, setAsking] = useState<{ handle: string | null } | null>(null);
@@ -371,20 +375,21 @@ export default function Apartments() {
     const kept = all.filter((apartment) => matchesFilters(apartment, matchFilters) && (!area || area.handles.includes(apartment.handle)));
     // Confirmed matches (a floor plan of the size picked, a rent in the budget picked) come first; the rest sit under "more we
     // can check". A second-chance box nobody is marked for yet confirms nothing.
-    if (!here) return kept.map((apartment) => ({ apartment, miles: null as number | null, confirmed: confirmedFor(apartment, matchFilters, openNeeds.length > 0) })).sort((a, b) => Number(b.confirmed) - Number(a.confirmed));
+    if (!here) return sortMatches(kept.map((apartment) => ({ apartment, miles: null as number | null, confirmed: confirmedFor(apartment, matchFilters, openNeeds.length > 0) })), sort, matchFilters.beds);
     return kept.map((apartment) => ({ apartment, miles: apartment.lat !== null && apartment.lng !== null ? distanceMiles(here, { lat: apartment.lat, lng: apartment.lng }) : null, confirmed: true }))
       .sort((a, b) => (a.miles ?? Number.POSITIVE_INFINITY) - (b.miles ?? Number.POSITIVE_INFINITY));
-  }, [all, matchFilters, here, area, openNeeds]);
+  }, [all, matchFilters, here, area, openNeeds, sort]);
   // With a size, a budget or an unanswered second-chance box picked, the count says how many are confirmed and how many are only "we can check".
   const confirmedCount = useMemo(() => matches.filter((match) => match.confirmed).length, [matches]);
   const narrowed = Boolean(matchFilters.maxRent) || (matchFilters.beds !== null && matchFilters.beds !== undefined) || openNeeds.length > 0;
-  useEffect(() => setShown(PAGE), [filters, here, area]);
+  useEffect(() => setShown(PAGE), [filters, here, area, sort]);
   // A filter change can empty the picked area: the pick is dropped rather than leaving the renter on an empty list.
   useEffect(() => { if (area && !all.some((apartment) => area.handles.includes(apartment.handle) && matchesFilters(apartment, matchFilters))) setArea(null); }, [matchFilters, all]); // eslint-disable-line react-hooks/exhaustive-deps
   const mapApartments = useMemo(() => all.filter((apartment) => matchesFilters(apartment, matchFilters)), [all, matchFilters]);
   // A map with nothing on it is worse than no map (Houston and Dallas have no spots on file yet): it is left out.
   const onMap = useMemo(() => mapApartments.filter((apartment) => apartment.lat !== null && apartment.lng !== null).length, [mapApartments]);
-  const hasMap = onMap > 0;
+  // Nor is a map with a handful of spots in one corner of a market (Austin had 5 of 904, all near one suburb).
+  const hasMap = showsMap(all, matchFilters.market, onMap);
   const showMap = hasMap && (wide || view === "map");
   const showList = !hasMap || wide || view === "list";
 
@@ -481,6 +486,12 @@ export default function Apartments() {
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
         {(query.isLoading || all.length > 0) && !needDeadEnd && <p className="text-sm font-medium text-foreground" data-apartments-count="true">{query.isLoading ? APARTMENTS_COPY.loading : narrowed && !here ? APARTMENTS_COPY.countSplit(confirmedCount, matches.length - confirmedCount) : APARTMENTS_COPY.count(matches.length)}</p>}
+        {/* Wide screens: a sort. Near me already orders by distance, and a sent list keeps the locator's order. */}
+        {matches.length > 1 && wide && !here && !list && <label className="flex items-center gap-2 text-sm text-muted-foreground" data-apartments-sort="true">{APARTMENTS_COPY.sortBy}
+          <select value={sort} onChange={(event) => setSort(event.target.value as RenterSort)} className="min-h-11 rounded-xl border border-input bg-card px-3 text-sm font-medium text-foreground">
+            {RENTER_SORTS.map((option) => <option key={option} value={option}>{RENTER_SORT_LABELS[option]}</option>)}
+          </select>
+        </label>}
         {matches.length > 0 && !wide && hasMap && <div className="inline-flex rounded-xl border border-border bg-card p-1" role="group" aria-label={APARTMENTS_COPY.view}>
           {(["list", "map"] as const).map((mode) => <button key={mode} type="button" aria-pressed={view === mode} onClick={() => setView(mode)} className={`min-h-10 rounded-lg px-4 text-sm font-medium ${view === mode ? "bg-gold text-primary-foreground" : "text-foreground"}`}>{mode === "list" ? APARTMENTS_COPY.list : APARTMENTS_COPY.map}</button>)}
         </div>}

@@ -97,6 +97,19 @@ describe("reading a page", () => {
     ]);
   });
 
+  it("never rounds bathrooms up, and a plan's own name wins over a count beside it (queue item 25)", () => {
+    // A total of 3 rooms where the name says 2.5 baths: 2.5. Two full and one half: 2.5. A lone total stays as stated.
+    const html = `<script type="application/ld+json">[
+      {"@type":"Apartment","name":"Loft 2 Bed 2.5 Bath","numberOfBedrooms":2,"numberOfBathroomsTotal":3},
+      {"@type":"Apartment","name":"Townhome","numberOfBedrooms":3,"numberOfBathroomsTotal":3,"numberOfFullBathrooms":2,"numberOfPartialBathrooms":1},
+      {"@type":"Apartment","name":"Flat","numberOfBedrooms":1,"numberOfBathroomsTotal":1.75},
+      {"@type":"Apartment","name":"Plain","numberOfBedrooms":2,"numberOfBathroomsTotal":2}]</script>`;
+    expect(findFloorplans(html).map((plan) => [plan.name, plan.baths])).toEqual([["Loft 2 Bed 2.5 Bath", "2.5"], ["Townhome", "2.5"], ["Flat", "1.75"], ["Plain", "2"]]);
+    // In a plain line the number is read whole: "2.75 bath" is not 5 baths.
+    const lines = `<ul><li>The Row: 2 bed 2.75 bath 1,300 sq ft $1,900</li></ul>`;
+    expect(findFloorplans(lines).map((plan) => plan.baths)).toEqual(["2.75"]);
+  });
+
   it("ignores numbers that cannot be a real rent, size or bedroom count", () => {
     const html = `<script type="application/ld+json">[{"@type":"Apartment","name":"Odd","numberOfBedrooms":14,"offers":{"price":5}},{"@type":"Apartment","name":"Loft","numberOfBedrooms":0,"floorSize":{"value":90000},"offers":{"price":"999999"}}]</script>`;
     expect(findFloorplans(html)).toEqual([{ name: "Loft", beds: 0, baths: null, sqft: null, rentMin: null, rentMax: null, availableFrom: null, availableCount: null, availableNow: false }]);

@@ -6,7 +6,7 @@ import {
   type SignRound,
 } from "../shared/apartmentsPhotoSigns";
 import {
-  SIGN_CALL_ANSWER_MS, SIGN_FIRST_MS, SIGN_IDLE_MS, SIGN_MIN_WINDOW_MS, SIGN_ROUND_LIMIT, SIGN_RSS_STOP_MB, SIGN_TYPICAL_MS, behindTheCutOff, emptySignNotes, pictureForReading, resetSignCheckForTests, runSignPass,
+  SIGN_CALL_ANSWER_MS, SIGN_FIRST_MS, SIGN_IDLE_MS, SIGN_MIN_WINDOW_MS, SIGN_READY_FIRST_CUTS, SIGN_ROUND_LIMIT, SIGN_RSS_STOP_MB, SIGN_TYPICAL_MS, behindTheCutOff, emptySignNotes, pictureForReading, readyPhotoFirst, resetSignCheckForTests, runSignPass,
   signCheckInCall, signStartBudget, typicalPhotoMs, type SignPassDeps, type SignPassOptions, type SignPhoto,
 } from "./apartmentsPhotoSigns";
 import { photoOpenTo } from "./apartmentsRoutes";
@@ -275,7 +275,18 @@ describe("the check inside a scheduler call", () => {
     expect(behindTheCutOff([7, 3, 9, 4], new Map([[7, 2], [9, 1]]))).toEqual([3, 4, 9, 7]);
     expect(behindTheCutOff([7, 3, 9], new Map())).toEqual([7, 3, 9]);
     const pass = readFileSync(new URL("./apartmentsPhotoSigns.ts", import.meta.url), "utf8");
-    expect(pass).toContain("behindTheCutOff(signReadOrder(rows, named)).slice(0, limit)");
+    expect(pass).toContain("readyPhotoFirst(behindTheCutOff(signReadOrder(rows, named)), readyId).slice(0, limit)");
+    // Queue item 37: the cut-off photo whose picture is still ready goes FIRST next round, so that picture is not thrown
+    // away by the next photo in line (which made every photo be cut off in turn on a host slower than a call).
+    expect(readyPhotoFirst([3, 4, 9, 7], 7, new Map([[7, 1]]))).toEqual([7, 3, 4, 9]);
+    expect(readyPhotoFirst([3, 4, 9], 9, new Map())).toEqual([9, 3, 4]);
+    // Cut off again with its picture ready, it waits behind the others: one photo can still not hold up the line.
+    expect(SIGN_READY_FIRST_CUTS).toBe(1);
+    expect(readyPhotoFirst([3, 4, 9, 7], 7, new Map([[7, 2]]))).toEqual([3, 4, 9, 7]);
+    // A ready picture of a photo that is not waiting any more (read, given up on, taken down) moves nothing; neither does none.
+    expect(readyPhotoFirst([3, 4, 9], 12, new Map())).toEqual([3, 4, 9]);
+    expect(readyPhotoFirst([3, 4, 9], null, new Map())).toEqual([3, 4, 9]);
+    expect(readyPhotoFirst([], 3, new Map())).toEqual([]);
     // The picture already fetched and resized for a cut-off photo is used again, so its next go is the reading alone.
     expect(pass).toContain("if (ready?.key === storageKey) return ready.picture;");
 

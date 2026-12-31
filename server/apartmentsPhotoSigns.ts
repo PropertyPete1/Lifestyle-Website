@@ -29,8 +29,9 @@ import { getDb, getSiteSettings, setSiteSetting } from "./db";
  * and the spare time of the Builder Deals photo calls (three every two minutes, idle since their backlog was
  * cleared). A call answers by SIGN_CALL_ANSWER_MS. No photo is started that is not expected to finish before the
  * answer. A photo that is cut off all the same (it fails after its call was answered) goes again without losing a
- * try: it steps behind the photos that were never cut off, and the picture already fetched and resized for it is
- * kept in memory, so its next go is the reading alone.
+ * try. The picture already fetched and resized for it is kept in memory and it goes first in the next round, so
+ * its next go is the reading alone (`readyPhotoFirst`); cut off a second time, or with no picture ready, it steps
+ * behind the photos that were never cut off.
  */
 export const SIGN_CALL_ANSWER_MS = 24_000;
 /** A call with less time than this left starts no round. */
@@ -141,6 +142,21 @@ export function behindTheCutOff(ids: readonly number[], cuts: ReadonlyMap<number
   return ids.map((id, index) => ({ id, index, cuts: cuts.get(id) ?? 0 })).sort((a, b) => a.cuts - b.cuts || a.index - b.index).map((item) => item.id);
 }
 
+/**
+ * A photo cut off no more often than this, whose picture is still ready in memory, goes FIRST in the next round
+ * (queue item 37, Dec 31 2026). Its next go is then the reading alone. Without this the ready picture was thrown
+ * away by the next photo in line, so on a host where fetching, resizing and reading one photo together take longer
+ * than a call, every photo was cut off in turn and none was ever finished. Cut off again with its picture ready,
+ * it waits behind the others like any cut-off photo, so it still cannot hold up the line.
+ */
+export const SIGN_READY_FIRST_CUTS = 1;
+
+/** `ids` in checking order, with the photo whose picture is ready moved to the front when it is still waiting and was not cut off too often. */
+export function readyPhotoFirst(ids: readonly number[], readyId: number | null | undefined, cuts: ReadonlyMap<number, number> = cutCounts): number[] {
+  if (readyId === null || readyId === undefined || !ids.includes(readyId) || (cuts.get(readyId) ?? 0) > SIGN_READY_FIRST_CUTS) return ids.slice();
+  return [readyId, ...ids.filter((id) => id !== readyId)];
+}
+
 /** The real thing: our database, our storage, and the reader Builder Deals uses. */
 export function signPassLiveDeps(db: NonNullable<Awaited<ReturnType<typeof getDb>>>): SignPassDeps {
   return {
@@ -154,7 +170,9 @@ export function signPassLiveDeps(db: NonNullable<Awaited<ReturnType<typeof getDb
         for (const row of await db.select({ id: apartmentCommunities.id, name: apartmentCommunities.name, address: apartmentCommunities.address }).from(apartmentCommunities).where(inArray(apartmentCommunities.id, ids.slice(index, index + 1000)))) named.set(row.id, { name: row.name, address: row.address });
       }
       const byId = new Map(rows.map((row) => [row.id, row]));
-      return behindTheCutOff(signReadOrder(rows, named)).slice(0, limit).map((id) => byId.get(id)!).filter((row) => Boolean(row.storageKey)).map((row) => ({ id: row.id, storageKey: row.storageKey as string, signTries: row.signTries }));
+      const readyKey = ready?.key;
+      const readyId = readyKey ? rows.find((row) => row.storageKey === readyKey)?.id ?? null : null;
+      return readyPhotoFirst(behindTheCutOff(signReadOrder(rows, named)), readyId).slice(0, limit).map((id) => byId.get(id)!).filter((row) => Boolean(row.storageKey)).map((row) => ({ id: row.id, storageKey: row.storageKey as string, signTries: row.signTries }));
     },
     read: async (storageKey) => {
       if (ready?.key === storageKey) return ready.picture;

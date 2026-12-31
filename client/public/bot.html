@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LifestyleDesignRealtyBot | Lifestyle Design Realty</title>
+<meta name="description" content="What LifestyleDesignRealtyBot is, what it reads, how it identifies itself, and how to stop it.">
+<link rel="canonical" href="https://lifestyledesignrealty.com/bot.html">
+<style>
+  body { margin: 0; font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1c1c1c; background: #faf9f6; }
+  main { max-width: 720px; margin: 0 auto; padding: 40px 20px 64px; }
+  h1 { font-size: 28px; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 19px; margin: 32px 0 8px; }
+  p, li { margin: 0 0 10px; }
+  code, pre { font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #efede6; border-radius: 6px; }
+  code { padding: 2px 6px; overflow-wrap: anywhere; }
+  pre { padding: 12px 14px; overflow-x: auto; }
+  a { color: #7a5c12; }
+  footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid #ddd8cc; font-size: 13px; color: #555; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LifestyleDesignRealtyBot</h1>
+  <p>LifestyleDesignRealtyBot is the page reader run by Lifestyle Design Realty LLC, a licensed Texas real estate brokerage that also works as an apartment locator. This page says what it does and how to reach us or turn it away.</p>
+
+  <h2>What it reads, and why</h2>
+  <p>It reads the public pages of apartment communities we work with as a locator: floor plans, rents, open apartments, current specials and photos. We use that to show renters current information when we match them with a community, and to send them to the leasing office.</p>
+
+  <h2>How it behaves</h2>
+  <ul>
+    <li>It visits a community's own website about once a day, a few pages per visit, one request at a time.</li>
+    <li>It obeys <code>robots.txt</code>. A rule for <code>LifestyleDesignRealtyBot</code> or for <code>*</code> is followed.</li>
+    <li>It never signs in, fills in a form, or answers a check meant for a person. If a site says no, it stops and leaves that site alone.</li>
+    <li>It always names itself. It does not pretend to be a person or another browser.</li>
+  </ul>
+
+  <h2>How to recognize it</h2>
+  <p>User agent:</p>
+  <pre>LifestyleDesignRealtyBot/1.0 (+https://lifestyledesignrealty.com; apartment locating; one visit per community)</pre>
+  <p>Every request is signed (HTTP Message Signatures, "Web Bot Auth"). The <code>Signature-Agent</code> header is <code>"https://lifestyledesignrealty.com"</code> and our public key is published at:</p>
+  <pre>https://lifestyledesignrealty.com/.well-known/http-message-signatures-directory</pre>
+
+  <h2>How to stop it</h2>
+  <p>Add this to your site's <code>robots.txt</code> and it will not come back:</p>
+  <pre>User-agent: LifestyleDesignRealtyBot
+Disallow: /</pre>
+
+  <h2>Contact</h2>
+  <p>Questions, or want something changed or removed? Use our <a href="https://lifestyledesignrealty.com/contact">contact page</a>. We answer and act on every request.</p>
+
+  <footer>
+    <p>Lifestyle Design Realty LLC &middot; <a href="https://lifestyledesignrealty.com/">lifestyledesignrealty.com</a></p>
+    <p><a href="https://drive.google.com/file/d/1rZZD89IeAN3LBlzH5l3w6RwEV77t0wZx/view" rel="noreferrer">Texas Real Estate Commission Information About Brokerage Services</a> &middot; <a href="https://www.trec.texas.gov/forms/consumer-protection-notice" rel="noreferrer">Texas Real Estate Commission Consumer Protection Notice</a></p>
+  </footer>
+</main>
+</body>
+</html>

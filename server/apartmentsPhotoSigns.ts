@@ -1,6 +1,6 @@
-import { and, asc, eq, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import { apartmentCommunities, apartmentPhotos } from "../drizzle/schema";
-import { SIGN_MAX_TRIES, keepSignWords, signCounts, signCountsLine, type SignCounts } from "../shared/apartmentsPhotoSigns";
+import { keepSignWords, signCounts, signCountsLine, signReadOrder, type SignCounts } from "../shared/apartmentsPhotoSigns";
 import { getDb } from "./db";
 
 /**
@@ -12,13 +12,19 @@ import { getDb } from "./db";
  * opened here. The pass is resumable: each photo is marked when it is read, a photo that fails is tried three
  * times and then left held back, and a round stops when its time is up or the process is short of memory.
  *
- * The first photo of every community is read first (showing order, then age), so renters' cards get a picture back
- * soonest. New photos (from the daily site read or added by hand) arrive unread and are read by the next round.
+ * A community with no photo renters can see is read first, one photo per community in turn (`signReadOrder`), so
+ * renters' cards get a picture back soonest. New photos (from the daily site read or added by hand) arrive unread
+ * and are read by the next round.
  */
 
-/** One round's time, and the most photos it starts. A photo takes about 3 to 4 seconds on the host. */
-export const SIGN_ROUND_BUDGET_MS = 50_000;
-export const SIGN_ROUND_LIMIT = 30;
+/**
+ * One round's time, and the most photos it starts. Planned at 3 to 4 seconds a photo; measured on the host after
+ * the first deploy (Dec 30 2026): 25 to 40 seconds. At 50 seconds a round every five minutes that was one or two
+ * photos a round, days for 1,388 photos, with no photo on the public page meanwhile. A round now runs for four
+ * and a half minutes of every five, behind the scheduler's answer, still one at a time.
+ */
+export const SIGN_ROUND_BUDGET_MS = 270_000;
+export const SIGN_ROUND_LIMIT = 60;
 /** No new photo is started past this much memory in use; the same guard the Builder Deals photo queue keeps. */
 export const SIGN_RSS_STOP_MB = 380;
 /** The owner's button reads this many, inside this much time. */
@@ -77,11 +83,18 @@ export async function pictureForReading(bytes: Buffer): Promise<Buffer> {
 /** The real thing: our database, our storage, and the reader Builder Deals uses. */
 export function signPassLiveDeps(db: NonNullable<Awaited<ReturnType<typeof getDb>>>): SignPassDeps {
   return {
-    next: async (limit) => (await db.select({ id: apartmentPhotos.id, storageKey: apartmentPhotos.storageKey, signTries: apartmentPhotos.signTries }).from(apartmentPhotos)
-      .where(and(eq(apartmentPhotos.active, true), isNotNull(apartmentPhotos.storageKey), isNull(apartmentPhotos.signReadAt), lt(apartmentPhotos.signTries, SIGN_MAX_TRIES)))
-      // The first photo of every community first, then every second photo, and so on.
-      .orderBy(asc(apartmentPhotos.signTries), asc(apartmentPhotos.sortOrder), asc(apartmentPhotos.id)).limit(limit))
-      .filter((row): row is SignPhoto => Boolean(row.storageKey)),
+    next: async (limit) => {
+      // Every photo with our own copy, in showing order, so the order can put communities with no photo for renters first.
+      const rows = await db.select({ id: apartmentPhotos.id, communityId: apartmentPhotos.communityId, storageKey: apartmentPhotos.storageKey, signWords: apartmentPhotos.signWords, signReadAt: apartmentPhotos.signReadAt, signTries: apartmentPhotos.signTries })
+        .from(apartmentPhotos).where(and(eq(apartmentPhotos.active, true), isNotNull(apartmentPhotos.storageKey))).orderBy(asc(apartmentPhotos.sortOrder), asc(apartmentPhotos.id)).limit(60_000);
+      const ids = Array.from(new Set(rows.filter((row) => row.signReadAt).map((row) => row.communityId)));
+      const named = new Map<number, { name: string | null; address: string | null }>();
+      for (let index = 0; index < ids.length; index += 1000) {
+        for (const row of await db.select({ id: apartmentCommunities.id, name: apartmentCommunities.name, address: apartmentCommunities.address }).from(apartmentCommunities).where(inArray(apartmentCommunities.id, ids.slice(index, index + 1000)))) named.set(row.id, { name: row.name, address: row.address });
+      }
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      return signReadOrder(rows, named).slice(0, limit).map((id) => byId.get(id)!).filter((row) => Boolean(row.storageKey)).map((row) => ({ id: row.id, storageKey: row.storageKey as string, signTries: row.signTries }));
+    },
     read: async (storageKey) => {
       const { storageGetSignedUrl } = await import("./storage");
       const response = await fetch(await storageGetSignedUrl(storageKey), { redirect: "error", signal: AbortSignal.timeout(15_000) });
@@ -117,7 +130,7 @@ export async function runDueSignPass(options: { budgetMs?: number; limit?: numbe
 export type SignStatus = { counts: SignCounts; line: string; namesHidden: boolean };
 /** Where the check stands, for the owner's page. Counts and one sentence; no community is named and no read word is shown. */
 export async function signStatus(namesHidden: boolean): Promise<SignStatus> {
-  const empty: SignCounts = { photos: 0, read: 0, held: 0, waiting: 0, unreadable: 0, communitiesWithNone: 0, firstPhotoHeld: 0 };
+  const empty: SignCounts = { photos: 0, read: 0, held: 0, waiting: 0, unreadable: 0, communitiesWithNone: 0, firstPhotoHeld: 0, communitiesWaiting: 0, readLastHour: 0 };
   const db = await getDb();
   if (!db) return { counts: empty, line: signCountsLine(empty), namesHidden };
   const [photos, communities] = await Promise.all([

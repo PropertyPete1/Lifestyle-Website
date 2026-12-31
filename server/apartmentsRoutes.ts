@@ -10,6 +10,7 @@ import { shownToRenters } from "./apartmentsService";
 import { BILLING_WEBHOOK_PATH, billingWebhookHandler, loadBillingKeys, registerBillingBodyLimit, type BillingRowStore } from "./apartmentsBillingDoor";
 import { registerMacDoor, registerMacDoorBodyLimit } from "./apartmentsRobotMacLive";
 import { registerGmailDoor, registerGmailDoorBodyLimit } from "./apartmentsRobotGmailLive";
+import { registerReaderDoor, registerReaderDoorBodyLimit } from "./apartmentsReaderLive";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { storageGet } from "./storage";
 
@@ -189,6 +190,7 @@ export function registerApartmentsBodyLimit(app: Express) {
   registerBillingBodyLimit(app);
   registerMacDoorBodyLimit(app);
   registerGmailDoorBodyLimit(app);
+  registerReaderDoorBodyLimit(app);
 }
 
 /** Where the two payment keys are kept: the site's settings, sealed. */
@@ -242,4 +244,6 @@ export function registerApartmentsRoutes(app: Express) {
   registerMacDoor(app);
   // Guest cards leave from Peter's own Gmail (queue item 22): a script in his Google account asks here for approved cards. The site sends nothing.
   registerGmailDoor(app);
+  // Floor plans from pages a real browser has to open (Dec 30 2026): Peter's Mac sends the words a visitor sees. Same key as the texting robot.
+  registerReaderDoor(app);
 }

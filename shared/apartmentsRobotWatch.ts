@@ -47,8 +47,8 @@ export function dueForMac(thread: Thread, line: Line, now: Date): boolean {
 export const robotIsListening = (thread: Thread) => isRealRenter(thread) && !stopped(thread) && !thread.paused && thread.stage !== "with_peter";
 
 export type MacWatch = {
-  /** fine: nothing to tell. texts_waiting: texts are ready and the Mac is not taking them. not_listening: nothing is waiting, but replies are not being read. */
-  state: "fine" | "texts_waiting" | "not_listening";
+  /** fine: nothing to tell. texts_waiting: texts are ready and the Mac is not taking them. not_listening: nothing is waiting, but replies are not being read. phone: the Mac is asking, but his phone is not passing texts to it (queue item 31). */
+  state: "fine" | "texts_waiting" | "not_listening" | "phone";
   /** How many texts are ready for the Mac right now. */
   waiting: number;
   /** Why the Mac counts as quiet; null when it does not. */

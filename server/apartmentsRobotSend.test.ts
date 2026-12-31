@@ -15,6 +15,8 @@ import {
   ROBOT_PACE, afterSent, holdReason, isActivelyTexting, liveWordMatches, nextNineCentral, notBeforeFrom, pickWait, readMacLiveCall, readOnSent, sendMode, sentStartsToday, settleLive,
   type SendMode,
 } from "../shared/apartmentsRobotSend";
+import { PHONE_FINE, PHONE_PROBE_EVERY_MS, PHONE_RETRY_MS, PHONE_SILENT_AFTER_MS, afterNotLeft, phoneHeld, phoneNotice, readPhoneState, watchWithPhone, withPhoneText, type PhoneState } from "../shared/apartmentsRobotPhone";
+import { macWatch } from "../shared/apartmentsRobotWatch";
 import { deskAct, openRobotThread, robotHeart, robotReceive, runRobotRound, startSandbox, type RobotStore } from "./apartmentsRobotDesk";
 import { handleMacCall, hashMacKey, type MacStore } from "./apartmentsRobotMac";
 import { approveLive, dropLive, handOutLive, switchRobot, takeBackLive, takeReportLive } from "./apartmentsRobotSend";
@@ -40,7 +42,7 @@ function world(options: { mode?: RobotMode; send?: SendMode; lead?: (DeskLead & 
   const messages: ApartmentRobotMessage[] = [];
   let nextThread = 1;
   let nextMessage = 1;
-  const state = { mode: options.mode ?? ("live" as RobotMode), send: options.send ?? ("approve" as SendMode), lead: options.lead === undefined ? FORM_LEAD : options.lead, lists: [] as { name: string; handles: string[] }[], canList: options.list ?? true };
+  const state = { mode: options.mode ?? ("live" as RobotMode), send: options.send ?? ("approve" as SendMode), lead: options.lead === undefined ? FORM_LEAD : options.lead, lists: [] as { name: string; handles: string[] }[], canList: options.list ?? true, phone: PHONE_FINE as PhoneState, phoneWrites: 0 };
   const desk: RobotStore = {
     mode: async () => state.mode,
     thread: async (id) => threads.get(id) ?? null,
@@ -68,6 +70,7 @@ function world(options: { mode?: RobotMode; send?: SendMode; lead?: (DeskLead & 
       send: async () => state.send,
       random: options.random ?? (() => 0.5),
       setLine: async (id, change) => { Object.assign(messages.find((line) => line.id === id)!, change); },
+      phone: { read: async () => state.phone, write: async (next) => { state.phone = next; state.phoneWrites += 1; } },
       makeList: async (row, handles) => { if (!state.canList) return null; state.lists.push({ name: row.name, handles }); return { token: "t".repeat(48), url: `https://lifestyledesignrealty.com/apartments?list=${"t".repeat(48)}` }; },
     },
   };
@@ -97,10 +100,10 @@ function world(options: { mode?: RobotMode; send?: SendMode; lead?: (DeskLead & 
   /** What the Mac would do: ask, then say every text it was handed went. Returns the texts it was handed. */
   const macRound = async (when: Date) => {
     const handed = await handOutLive(deps, when);
-    if (handed.texts.length) await takeReportLive(deps, { do: "report", sent: handed.texts.map((text) => text.id), failed: [], held: [], received: [] }, when, robotReceive);
+    if (handed.texts.length) await takeReportLive(deps, { do: "report", sent: handed.texts.map((text) => text.id), failed: [], held: [], notLeft: [], unsure: [], received: [] }, when, robotReceive);
     return handed.texts;
   };
-  const hears = (phone: string, body: string, when: Date, ref = `ref-${when.getTime()}`) => takeReportLive(deps, { do: "report", sent: [], failed: [], held: [], received: [{ phoneE164: phone, body, ref }] }, when, robotReceive);
+  const hears = (phone: string, body: string, when: Date, ref = `ref-${when.getTime()}`) => takeReportLive(deps, { do: "report", sent: [], failed: [], held: [], notLeft: [], unsure: [], received: [{ phoneE164: phone, body, ref }] }, when, robotReceive);
   return { desk, mac, deps, state, threads, messages, row, out, notes, lead, macRound, hears };
 }
 
@@ -230,12 +233,12 @@ describe("a conversation in live, every text waiting for Peter's tap", () => {
     expect(w.row(id)).toMatchObject({ stage: "new", lastOutAt: null });
     expect((await handOutLive(w.deps, at(MINUTE, hello.notBefore!))).texts).toEqual([]);
     const went = at(2 * MINUTE, hello.notBefore!);
-    expect(await takeReportLive(w.deps, { do: "report", sent: [hello.id], failed: [], held: [], received: [] }, went, robotReceive)).toMatchObject({ sent: 1, ignored: 0 });
+    expect(await takeReportLive(w.deps, { do: "report", sent: [hello.id], failed: [], held: [], notLeft: [], unsure: [], received: [] }, went, robotReceive)).toMatchObject({ sent: 1, ignored: 0 });
     expect(hello).toMatchObject({ status: "sent", settledAt: went });
     expect(w.row(id)).toMatchObject({ stage: "hello_sent", lastOutAt: went, waitingOn: null });
     // A text that went is never handed out again, and a second "sent" for it changes nothing.
     expect((await handOutLive(w.deps, at(HOUR, went))).texts).toEqual([]);
-    expect(await takeReportLive(w.deps, { do: "report", sent: [hello.id], failed: [], held: [], received: [] }, at(HOUR, went), robotReceive)).toMatchObject({ sent: 0, ignored: 1 });
+    expect(await takeReportLive(w.deps, { do: "report", sent: [hello.id], failed: [], held: [], notLeft: [], unsure: [], received: [] }, at(HOUR, went), robotReceive)).toMatchObject({ sent: 0, ignored: 1 });
     expect(w.row(id).lastOutAt).toEqual(went);
   });
 
@@ -400,7 +403,7 @@ describe("every rule is checked again when a text is handed to the Mac", () => {
     expect(list.status).toBe("dropped");
     const next = await handOutLive(w.deps, at(MAC_HAND_OUT_AGAIN_MS + 2 * MINUTE, night));
     expect(next.texts.map((text) => text.id)).toEqual([confirmation.id]);
-    await takeReportLive(w.deps, { do: "report", sent: [confirmation.id], failed: [], held: [], received: [] }, at(MAC_HAND_OUT_AGAIN_MS + 3 * MINUTE, night), robotReceive);
+    await takeReportLive(w.deps, { do: "report", sent: [confirmation.id], failed: [], held: [], notLeft: [], unsure: [], received: [] }, at(MAC_HAND_OUT_AGAIN_MS + 3 * MINUTE, night), robotReceive);
     // After that, nothing: not on the robot's own turn, not on anything else they write.
     await runRobotRound(w.desk, at(72 * HOUR));
     await w.hears(REAL, "hello?", at(73 * HOUR));
@@ -481,7 +484,7 @@ describe("what the Mac reports in live", () => {
     const w = world();
     const id = await w.lead();
     const hello = w.out(id)[0];
-    const report = (sent: number[]) => takeReportLive(w.deps, { do: "report", sent, failed: [], held: [], received: [] }, at(HOUR), robotReceive);
+    const report = (sent: number[]) => takeReportLive(w.deps, { do: "report", sent, failed: [], held: [], notLeft: [], unsure: [], received: [] }, at(HOUR), robotReceive);
     expect(await report([hello.id])).toMatchObject({ sent: 0, ignored: 1 }); // a draft
     await approveLive(w.deps, hello.id, NOON);
     expect(await report([hello.id, 4040])).toMatchObject({ sent: 0, ignored: 2 }); // approved but never handed out; and an id that does not exist
@@ -503,7 +506,7 @@ describe("what the Mac reports in live", () => {
     const id = await w.lead();
     const hello = w.out(id)[0];
     await handOutLive(w.deps, hello.notBefore!);
-    expect(await takeReportLive(w.deps, { do: "report", sent: [], failed: [hello.id], held: [], received: [] }, at(HOUR), robotReceive)).toMatchObject({ failed: 1 });
+    expect(await takeReportLive(w.deps, { do: "report", sent: [], failed: [hello.id], held: [], notLeft: [], unsure: [], received: [] }, at(HOUR), robotReceive)).toMatchObject({ failed: 1 });
     expect(hello).toMatchObject({ status: "draft", notBefore: null, handedAt: null });
     expect(w.row(id).stage).toBe("new");
     expect(w.notes(id)).toHaveLength(1);
@@ -517,12 +520,12 @@ describe("what the Mac reports in live", () => {
     const list = w.out(id)[1];
     await handOutLive(w.deps, list.notBefore!);
     const later = at(10 * SECOND, list.notBefore!);
-    expect(await takeReportLive(w.deps, { do: "report", sent: [], failed: [], held: [list.id], received: [{ phoneE164: REAL, body: "actually call me", ref: "ref-call" }] }, later, robotReceive)).toMatchObject({ held: 1, received: 1, sent: 0 });
+    expect(await takeReportLive(w.deps, { do: "report", sent: [], failed: [], held: [list.id], notLeft: [], unsure: [], received: [{ phoneE164: REAL, body: "actually call me", ref: "ref-call" }] }, later, robotReceive)).toMatchObject({ held: 1, received: 1, sent: 0 });
     expect(list.status).toBe("dropped");
     expect(w.out(id).at(-1)).toMatchObject({ status: "approved", body: robotTexts.callComing() });
     expect(w.notes(id).some((note) => /could not send/.test(note.body))).toBe(false);
     // "held" for a text that was never handed out is ignored.
-    expect(await takeReportLive(w.deps, { do: "report", sent: [], failed: [], held: [w.out(id).at(-1)!.id], received: [] }, later, robotReceive)).toMatchObject({ held: 0, ignored: 1 });
+    expect(await takeReportLive(w.deps, { do: "report", sent: [], failed: [], held: [w.out(id).at(-1)!.id], notLeft: [], unsure: [], received: [] }, later, robotReceive)).toMatchObject({ held: 0, ignored: 1 });
   });
 
   it("a text received is read once, and only from a number that has a real robot conversation", async () => {
@@ -537,10 +540,17 @@ describe("what the Mac reports in live", () => {
   });
 
   it("is read strictly: 'shown' belongs to practice, an id cannot be both sent and failed", () => {
-    expect(readMacLiveCall('{"do":"next"}')).toEqual({ do: "next", live: false });
-    expect(readMacLiveCall('{"do":"next","live":true}')).toEqual({ do: "next", live: true });
-    expect(readMacLiveCall('{"do":"next","live":"yes"}')).toEqual({ do: "next", live: false });
-    expect(readMacLiveCall('{"do":"report","sent":[3,3,4],"held":[9]}')).toEqual({ do: "report", sent: [3, 4], failed: [], held: [9], received: [] });
+    expect(readMacLiveCall('{"do":"next"}')).toEqual({ do: "next", live: false, phoneTextAt: null });
+    expect(readMacLiveCall('{"do":"next","live":true}')).toEqual({ do: "next", live: true, phoneTextAt: null });
+    expect(readMacLiveCall('{"do":"next","live":"yes"}')).toEqual({ do: "next", live: false, phoneTextAt: null });
+    expect(readMacLiveCall('{"do":"next","live":true,"phoneTextAt":1798761600000}')).toEqual({ do: "next", live: true, phoneTextAt: 1798761600000 });
+    expect(readMacLiveCall('{"do":"next","live":true,"phoneTextAt":"yesterday"}')).toEqual({ do: "next", live: true, phoneTextAt: null });
+    expect(readMacLiveCall('{"do":"report","sent":[3],"notLeft":[4],"unsure":[5]}')).toEqual({ do: "report", sent: [3], failed: [], held: [], notLeft: [4], unsure: [5], received: [] });
+    // One text, one outcome.
+    expect(readMacLiveCall('{"do":"report","sent":[3],"notLeft":[3]}')).toEqual({ error: "invalid_ids" });
+    expect(readMacLiveCall('{"do":"report","notLeft":[3],"unsure":[3]}')).toEqual({ error: "invalid_ids" });
+    expect(readMacLiveCall('{"do":"report","unsure":"all"}')).toEqual({ error: "invalid_ids" });
+    expect(readMacLiveCall('{"do":"report","sent":[3,3,4],"held":[9]}')).toEqual({ do: "report", sent: [3, 4], failed: [], held: [9], notLeft: [], unsure: [], received: [] });
     expect(readMacLiveCall('{"do":"report","sent":[3],"held":[3]}')).toEqual({ error: "invalid_ids" });
     expect(readMacLiveCall('{"do":"report","shown":[3]}')).toEqual({ error: "shown_is_for_practice" });
     expect(readMacLiveCall('{"do":"report","sent":[3],"failed":[3]}')).toEqual({ error: "invalid_ids" });
@@ -568,6 +578,162 @@ describe("what the Mac reports in live", () => {
     w.state.mode = "practice";
     expect(await handleMacCall(deps, key, JSON.stringify({ do: "report", sent: [hello.id] }), at(HOUR))).toMatchObject({ status: 400, json: { error: "sent_is_not_accepted_in_practice" } });
     expect(await handleMacCall(deps, key, '{"do":"next"}', at(HOUR))).toMatchObject({ status: 200, json: { practice: true, texts: [] } });
+  });
+});
+
+describe("a text that did not leave is never called sent (queue item 31: his phone stopped passing texts to the Mac)", () => {
+  const report = (w: ReturnType<typeof world>, part: { sent?: number[]; notLeft?: number[]; unsure?: number[] }, when: Date) =>
+    takeReportLive(w.deps, { do: "report", sent: part.sent ?? [], failed: [], held: [], notLeft: part.notLeft ?? [], unsure: part.unsure ?? [], received: [] }, when, robotReceive);
+  /** A second and third real renter, so there are other texts to hold. */
+  const another = async (w: ReturnType<typeof world>, n: number, when: Date) => {
+    const id = (await openRobotThread(w.desk, { ...jamie, inquiryId: 5 + n, name: `Renter ${n}`, phoneE164: `+1210777200${n}` }, when))!;
+    await runRobotRound(w.desk, when);
+    return id;
+  };
+
+  it("not left: the text stays approved and is tried again in five minutes; the conversation has not moved, nothing counts against the day, no note piles up", async () => {
+    const w = world({ send: "auto" });
+    const id = await w.lead();
+    const hello = w.out(id)[0];
+    const due = hello.notBefore!;
+    const handed = await handOutLive(w.deps, due);
+    expect(handed.texts.map((text) => text.id)).toEqual([hello.id]);
+    expect(await report(w, { notLeft: [hello.id] }, due)).toMatchObject({ sent: 0, notLeft: 1, ignored: 0 });
+    expect(hello.status).toBe("approved");
+    expect(hello.handedAt).toBeNull();
+    expect(hello.notBefore).toEqual(at(PHONE_RETRY_MS, due));
+    expect(w.row(id).stage).toBe("new");
+    expect(w.row(id).lastOutAt).toBeNull();
+    expect(w.row(id).waitingOn).toBe("A text did not leave your Mac. It will be tried again.");
+    expect(w.notes(id)).toEqual([]);
+    expect(sentStartsToday(w.messages.filter((line) => line.threadId === id), due)).toBe(0);
+    expect(w.state.phone.fails).toBe(1);
+    // One failure is not yet "the phone is off": it is simply tried again when its five minutes are up, and not before.
+    expect((await handOutLive(w.deps, at(PHONE_RETRY_MS - SECOND, due))).texts).toEqual([]);
+    expect((await handOutLive(w.deps, at(PHONE_RETRY_MS, due))).texts.map((text) => text.id)).toEqual([hello.id]);
+    expect(phoneNotice({ mode: "live", send: "auto", state: w.state.phone, now: due })).toBeNull();
+  });
+
+  it("two in a row: every other text is held, one is tried every ten minutes, and it all goes on by itself the moment one leaves", async () => {
+    const w = world({ send: "auto" });
+    const first = await w.lead();
+    const second = await another(w, 1, NOON);
+    const third = await another(w, 2, NOON);
+    const hello = (id: number) => w.out(id)[0];
+    const start = at(11 * MINUTE); // every hello's wait (5 to 10 minutes) is over
+    let handed = await handOutLive(w.deps, start);
+    expect(handed.texts).toHaveLength(3);
+    await report(w, { notLeft: handed.texts.map((text) => text.id) }, start);
+    expect(phoneHeld(w.state.phone)).toBe(true);
+    expect(phoneNotice({ mode: "live", send: "auto", state: w.state.phone, now: start })).toBe("Your phone is not passing texts to this Mac. On your iPhone: Settings, Apps, Messages, Text Message Forwarding, turn on this Mac. The robot's texts are waiting; it tries one every 10 minutes and goes on by itself once one leaves.");
+
+    // Their five minutes are up. Held: ONE text is tried, the other two stay where they are.
+    const later = at(PHONE_RETRY_MS, start);
+    handed = await handOutLive(w.deps, later);
+    expect(handed.texts).toHaveLength(1);
+    expect([hello(second), hello(third)].filter((line) => line.handedAt === null)).toHaveLength(2);
+    // The Mac asks again 15 seconds later, and again: nothing more until ten minutes have gone by.
+    await report(w, { notLeft: [handed.texts[0].id] }, later);
+    expect((await handOutLive(w.deps, at(PHONE_RETRY_MS, later))).texts).toEqual([]);
+    expect((await handOutLive(w.deps, at(PHONE_PROBE_EVERY_MS - SECOND, later))).texts).toEqual([]);
+    const again = at(PHONE_PROBE_EVERY_MS, later);
+    handed = await handOutLive(w.deps, again);
+    expect(handed.texts).toHaveLength(1);
+    // This one leaves: the phone is back. The hold is over at once and the rest go on the next ask.
+    await report(w, { sent: [handed.texts[0].id] }, again);
+    expect(w.state.phone).toMatchObject({ fails: 0, failedAt: null, triedAt: null });
+    expect(phoneNotice({ mode: "live", send: "auto", state: w.state.phone, now: again })).toBeNull();
+    const rest = await handOutLive(w.deps, at(15 * SECOND, again));
+    expect(rest.texts).toHaveLength(2);
+    await report(w, { sent: rest.texts.map((text) => text.id) }, at(15 * SECOND, again));
+    expect([first, second, third].map((id) => hello(id).status)).toEqual(["sent", "sent", "sent"]);
+    expect([first, second, third].map((id) => w.row(id).stage)).toEqual(["hello_sent", "hello_sent", "hello_sent"]);
+  });
+
+  it("while held, the numbers to listen to are still handed out, and a stop is still obeyed", async () => {
+    const w = world({ send: "auto" });
+    const id = await w.lead();
+    w.state.phone = afterNotLeft(afterNotLeft(PHONE_FINE, NOON), NOON);
+    w.state.phone = { ...w.state.phone, triedAt: at(10 * MINUTE).toISOString() };
+    const handed = await handOutLive(w.deps, at(11 * MINUTE));
+    expect(handed.texts).toEqual([]);
+    expect(handed.listen).toEqual([REAL]);
+    await w.hears(REAL, "stop", at(12 * MINUTE));
+    expect(w.row(id).stage).toBe("stopped");
+  });
+
+  it("unsure: never called sent and never sent again by itself; it goes back to Peter's tap with a note that says what to look at", async () => {
+    const w = world({ send: "auto" });
+    const id = await w.lead();
+    const hello = w.out(id)[0];
+    await handOutLive(w.deps, hello.notBefore!);
+    expect(await report(w, { unsure: [hello.id] }, hello.notBefore!)).toMatchObject({ sent: 0, unsure: 1 });
+    expect(hello.status).toBe("draft");
+    expect(w.row(id).stage).toBe("new");
+    expect(w.notes(id).map((note) => note.body)).toEqual(["Your Mac handed a text to Messages but could not tell if it left. Look at this conversation on your phone. If the text is not there, tap Send it again. If it is there, throw this one away."]);
+    expect((await handOutLive(w.deps, at(HOUR))).texts).toEqual([]);
+    // It is not a known failure, so it does not count toward "the phone is off".
+    expect(w.state.phone.fails).toBe(0);
+  });
+
+  it("'not left' and 'unsure' are taken only for a text this site handed out, like 'sent'", async () => {
+    const w = world({ send: "auto" });
+    const id = await w.lead();
+    const hello = w.out(id)[0];
+    expect(await report(w, { notLeft: [hello.id, 999], unsure: [998] }, hello.notBefore!)).toMatchObject({ notLeft: 0, unsure: 0, ignored: 3 });
+    expect(w.state.phone.fails).toBe(0);
+    expect(w.state.phoneWrites).toBe(0);
+  });
+
+  it("the Mac says when a phone text last came in: kept at most every five minutes, never a time that cannot be right", async () => {
+    const w = world({ send: "auto" });
+    await w.lead();
+    const seen = NOON.getTime() - HOUR;
+    await handOutLive(w.deps, NOON, seen);
+    expect(w.state.phone.textAt).toBe(new Date(seen).toISOString());
+    await handOutLive(w.deps, NOON, seen + MINUTE);
+    await handOutLive(w.deps, NOON, seen - HOUR);
+    await handOutLive(w.deps, NOON, null);
+    expect(w.state.phoneWrites).toBe(1);
+    await handOutLive(w.deps, NOON, seen + 6 * MINUTE);
+    expect(w.state.phoneWrites).toBe(2);
+    expect(withPhoneText(PHONE_FINE, 12345, NOON)).toBeNull();
+    expect(withPhoneText(PHONE_FINE, NOON.getTime() + 3 * 24 * HOUR, NOON)).toBeNull();
+    expect(withPhoneText(PHONE_FINE, 1.5, NOON)).toBeNull();
+  });
+
+  it("a whole day with no phone text coming in on the Mac gets one plain line, said as a sign and not as a fact", () => {
+    const quiet = { ...PHONE_FINE, textAt: at(-PHONE_SILENT_AFTER_MS).toISOString() };
+    expect(phoneNotice({ mode: "live", send: "auto", state: quiet, now: NOON })).toBe("Your Mac has not seen a phone text come in since Dec 27, 12:00 PM. If your phone has had texts since then, it is not passing them to this Mac, and the robot cannot text renters or read their replies. On your iPhone: Settings, Apps, Messages, Text Message Forwarding, turn on this Mac.");
+    expect(phoneNotice({ mode: "live", send: "auto", state: { ...PHONE_FINE, textAt: at(-PHONE_SILENT_AFTER_MS + MINUTE).toISOString() }, now: NOON })).toBeNull();
+    // Never heard from the helper at all (an older helper): nothing is claimed.
+    expect(phoneNotice({ mode: "live", send: "auto", state: PHONE_FINE, now: NOON })).toBeNull();
+    // Not live, or no way of sending picked: nothing is meant to leave, so nothing is said.
+    const held = afterNotLeft(afterNotLeft(PHONE_FINE, NOON), NOON);
+    expect(phoneNotice({ mode: "practice", send: "auto", state: held, now: NOON })).toBeNull();
+    expect(phoneNotice({ mode: "live", send: "off", state: held, now: NOON })).toBeNull();
+  });
+
+  it("the Mac-quiet line stays as it is and comes first; the phone's line shows only when the Mac is asking", () => {
+    const line = "Your phone is not passing texts to this Mac.";
+    const fine = macWatch({ mode: "live", send: "auto", mac: { connected: true, seenAt: NOON }, threads: [], lines: [], now: NOON });
+    expect(watchWithPhone(fine, null)).toBe(fine);
+    expect(watchWithPhone(fine, line)).toEqual({ state: "phone", waiting: 0, why: null, notice: line });
+    const quiet = macWatch({ mode: "live", send: "auto", mac: { connected: false, seenAt: null }, threads: [{ id: 1, sandbox: false, phoneE164: REAL, paused: false, stage: "hello_sent", optedOutAt: null }], lines: [], now: NOON });
+    expect(quiet.notice).toContain("your Mac has no key");
+    expect(watchWithPhone(quiet, line)).toBe(quiet);
+  });
+
+  it("a stored value that cannot be read is 'all fine': a broken setting never holds a text back", () => {
+    for (const value of [null, "", "not json", "[]", '{"fails":"many"}', '{"fails":-3}', '{"fails":0,"triedAt":"2026-12-30T00:00:00.000Z"}']) expect(phoneHeld(readPhoneState(value))).toBe(false);
+    expect(readPhoneState('{"fails":3,"failedAt":"2026-12-30T01:00:00.000Z","triedAt":"nope","textAt":"2026-12-28T23:35:00.000Z"}')).toEqual({ fails: 3, failedAt: "2026-12-30T01:00:00.000Z", triedAt: null, textAt: "2026-12-28T23:35:00.000Z" });
+  });
+
+  it("the phone's rules send nothing, call nothing and name no renter; the site keeps what it knows in one setting", () => {
+    const code = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    expect(code("../shared/apartmentsRobotPhone.ts")).not.toMatch(/fetch\(|twilio|sendSms|sendText|nodemailer|osascript|child_process|XMLHttpRequest|axios|https?:|getDb|setSiteSetting|\.name\b|phoneE164|body\b/i);
+    expect(code("./apartmentsRobotSendLive.ts").match(/setSiteSetting\(/g)).toHaveLength(1);
+    expect(code("./apartmentsRobotSendLive.ts")).toContain("setSiteSetting(PHONE_SETTING, JSON.stringify(state))");
   });
 });
 
@@ -600,7 +766,7 @@ describe("who live touches", () => {
     expect(await approveLive(w.deps, hello.id, NOON)).toEqual({ ok: false, problem: "The robot is not live." });
     Object.assign(hello, { status: "approved", handedAt: NOON, notBefore: NOON, settledAt: NOON });
     expect((await handOutLive(w.deps, at(MINUTE))).texts).toEqual([]);
-    expect(await takeReportLive(w.deps, { do: "report", sent: [hello.id], failed: [], held: [], received: [] }, at(MINUTE), robotReceive)).toMatchObject({ sent: 0, ignored: 1 });
+    expect(await takeReportLive(w.deps, { do: "report", sent: [hello.id], failed: [], held: [], notLeft: [], unsure: [], received: [] }, at(MINUTE), robotReceive)).toMatchObject({ sent: 0, ignored: 1 });
     expect(hello.status).toBe("approved");
   });
 
@@ -661,7 +827,7 @@ describe("end to end: the real helper script against the real door, with stand-i
       const rowsFile = join(dir, "rows.json");
       writeFileSync(rowsFile, "[]");
       const stand = (name: string, body: string) => { const file = join(dir, name); writeFileSync(file, `#!/usr/bin/env node\nconst fs = require("node:fs");\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ program: ${JSON.stringify(name)}, args: process.argv.slice(2) }) + "\\n");\n${body}\n`); chmodSync(file, 0o755); return file; };
-      const env = { PATH: process.env.PATH ?? "", HOME: "/nonexistent-home-for-tests", LDR_SITE: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, LDR_ROBOT_KEY: key, LDR_ROBOT_OSASCRIPT: stand("osascript", ""), LDR_ROBOT_SQLITE: stand("sqlite3", `const q = process.argv[process.argv.length - 1];\nprocess.stdout.write(q.includes("MAX(ROWID)") ? '[{"newest":100}]' : fs.readFileSync(${JSON.stringify(rowsFile)}, "utf8"));`), LDR_ROBOT_HOME: dir };
+      const env = { PATH: process.env.PATH ?? "", HOME: "/nonexistent-home-for-tests", LDR_SITE: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, LDR_ROBOT_KEY: key, LDR_ROBOT_OSASCRIPT: stand("osascript", ""), LDR_ROBOT_SQLITE: stand("sqlite3", `const q = process.argv[process.argv.length - 1];\nprocess.stdout.write(q.includes("MAX(ROWID)") ? '[{"newest":100}]' : q.includes("m.is_from_me = 1") ? '[{"row":101,"sent":1,"delivered":1,"error":0}]' : q.includes("AS phoneTextAt") ? '[{"phoneTextAt":null}]' : fs.readFileSync(${JSON.stringify(rowsFile)}, "utf8"));`), LDR_ROBOT_HOME: dir, LDR_ROBOT_CHECK_MS: "200" };
       const helper = () => new Promise<string>((resolve) => { execFile(process.execPath, [fileURLToPath(new URL("../scripts/apartments-robot-mac-helper.mjs", import.meta.url)), "--live", "--once"], { env, timeout: 20_000 }, (_error, stdout, stderr) => resolve(`${stdout}\n${stderr}`)); });
       const sends = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { program: string; args: string[] }).filter((item) => item.program === "osascript").map((item) => item.args.slice(-2)) : []);
 

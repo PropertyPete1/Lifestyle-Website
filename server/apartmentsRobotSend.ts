@@ -5,6 +5,7 @@ import {
   ROBOT_LIVE_WORD, afterSent, approveLiveProblem, dropLiveProblem, holdReason, isActivelyTexting, leadProblem, isRealRenter, isStopConfirmation, liveWordMatches, notBeforeFrom, pickWait, sentStartsToday, settleLive,
   type MacLiveCall, type SendMode,
 } from "../shared/apartmentsRobotSend";
+import { PHONE_FINE, PHONE_RETRY_MS, afterLeft, afterNotLeft, afterProbe, phoneHandOutLimit, phoneHeld, withPhoneText, type PhoneState } from "../shared/apartmentsRobotPhone";
 import type { DeskResult, RobotStore } from "./apartmentsRobotDesk";
 import type { MacStore, MacText } from "./apartmentsRobotMac";
 
@@ -29,6 +30,8 @@ export type LiveExtras = {
   setLine: (id: number, change: Partial<Pick<ApartmentRobotMessage, "status" | "settledAt" | "handedAt" | "notBefore" | "body">>) => Promise<void>;
   /** Makes the renter's real list from the picked communities and gives back its address. Left out or null = it could not be made. */
   makeList?: (row: ApartmentRobotThread, handles: string[]) => Promise<{ token: string; url: string } | null>;
+  /** What the site knows about Peter's phone passing texts to his Mac (queue item 31). Left out = always fine, as before. */
+  phone?: { read: () => Promise<PhoneState>; write: (state: PhoneState) => Promise<void> };
 };
 
 const problem = (text: string): DeskResult => ({ ok: false, problem: text });
@@ -178,11 +181,16 @@ export type MacLiveHandOut = { mode: "live"; practice: false; texts: MacText[]; 
  * right now. One text per conversation a call, oldest first. A text that can never go (they said stop, their
  * form entry is gone) is thrown away here rather than left waiting.
  */
-export async function handOutLive(deps: LiveDeps, now: Date): Promise<MacLiveHandOut> {
+export async function handOutLive(deps: LiveDeps, now: Date, phoneTextAt: number | null = null): Promise<MacLiveHandOut> {
   const texts: MacText[] = [];
   const mode = await deps.mac.mode();
   if (mode !== "live" || !deps.desk.live) return { mode: "live", practice: false, texts, listen: [] };
   const send: SendMode = await deps.desk.live.send();
+  // His phone (queue item 31): when texts are known not to be leaving, the others are held and one is tried every ten minutes.
+  let phone = (await deps.desk.live.phone?.read()) ?? PHONE_FINE;
+  const heard = withPhoneText(phone, phoneTextAt, now);
+  if (heard && deps.desk.live.phone) { phone = heard; await deps.desk.live.phone.write(phone); }
+  const limit = phoneHandOutLimit(phone, now, MAC_HAND_OUT_LIMIT);
   const listen = send === "off" ? [] : (await deps.mac.listenTo?.(500)) ?? [];
   const seen = new Set<number>();
   for (const line of await deps.mac.approved(50)) {
@@ -199,7 +207,7 @@ export async function handOutLive(deps: LiveDeps, now: Date): Promise<MacLiveHan
     const lead = await deps.desk.lead(thread);
     const reason = holdReason({ mode, send, thread, lead, line, now, sentStartsToday: sentStartsToday(await deps.desk.lines(thread.id), now) });
     if (reason === null) {
-      if (texts.length >= MAC_HAND_OUT_LIMIT) continue;
+      if (texts.length >= limit) continue;
       await deps.mac.setLine(line.id, { handedAt: now });
       texts.push({ id: line.id, to: thread.phoneE164, name: thread.name, body: line.body });
     } else if (reason === "They said stop." || leadProblem(thread, lead) !== null) {
@@ -207,10 +215,11 @@ export async function handOutLive(deps: LiveDeps, now: Date): Promise<MacLiveHan
       await deps.desk.live.setLine(line.id, { status: "dropped", settledAt: now, handedAt: null });
     }
   }
+  if (texts.length && phoneHeld(phone) && deps.desk.live.phone) await deps.desk.live.phone.write(afterProbe(phone, now));
   return { mode: "live", practice: false, texts, listen };
 }
 
-export type MacLiveReportResult = { mode: "live"; sent: number; failed: number; held: number; received: number; ignored: number };
+export type MacLiveReportResult = { mode: "live"; sent: number; failed: number; held: number; notLeft: number; unsure: number; received: number; ignored: number };
 
 /**
  * What the Mac reports in live. "Sent" is taken only for a text this site handed out and still holds as
@@ -218,8 +227,10 @@ export type MacLiveReportResult = { mode: "live"; sent: number; failed: number; 
  * has a real robot conversation, once.
  */
 export async function takeReportLive(deps: LiveDeps, report: Extract<MacLiveCall, { do: "report" }>, now: Date, receive: (store: RobotStore, threadId: number, text: string, now: Date) => Promise<DeskResult>): Promise<MacLiveReportResult> {
-  const result: MacLiveReportResult = { mode: "live", sent: 0, failed: 0, held: 0, received: 0, ignored: 0 };
-  if ((await deps.mac.mode()) !== "live" || !deps.desk.live) { result.ignored = report.sent.length + report.failed.length + report.held.length + report.received.length; return result; }
+  const result: MacLiveReportResult = { mode: "live", sent: 0, failed: 0, held: 0, notLeft: 0, unsure: 0, received: 0, ignored: 0 };
+  if ((await deps.mac.mode()) !== "live" || !deps.desk.live) { result.ignored = report.sent.length + report.failed.length + report.held.length + report.notLeft.length + report.unsure.length + report.received.length; return result; }
+  const phoneBefore = (await deps.desk.live.phone?.read()) ?? PHONE_FINE;
+  let phone = phoneBefore;
   const handed = async (id: number) => {
     const found = await lineAndThread(deps.mac, id);
     return found && found.line.direction === "out" && found.line.status === "approved" && found.line.handedAt && isRealRenter(found.thread) ? found : null;
@@ -229,8 +240,29 @@ export async function takeReportLive(deps: LiveDeps, report: Extract<MacLiveCall
     if (!found) { result.ignored += 1; continue; }
     await deps.desk.live.setLine(id, { status: "sent", settledAt: now });
     await deps.desk.updateThread(found.thread.id, afterSent(found.line.onSent, now));
+    phone = afterLeft(phone);
     result.sent += 1;
   }
+  // Messages took the text, but its own record says it did not leave (the phone is not passing texts). Nothing
+  // went, so nothing moves and nothing counts against the day: it stays approved and is tried again by itself.
+  for (const id of report.notLeft) {
+    const found = await handed(id);
+    if (!found) { result.ignored += 1; continue; }
+    await deps.desk.live.setLine(id, { handedAt: null, notBefore: new Date(now.getTime() + PHONE_RETRY_MS) });
+    await deps.desk.updateThread(found.thread.id, { waitingOn: "A text did not leave your Mac. It will be tried again." });
+    phone = afterNotLeft(phone, now);
+    result.notLeft += 1;
+  }
+  // Messages took the text and the record does not say whether it left. Never called sent, never sent again by itself: Peter looks.
+  for (const id of report.unsure) {
+    const found = await handed(id);
+    if (!found) { result.ignored += 1; continue; }
+    await deps.desk.live.setLine(id, { status: "draft", settledAt: null, handedAt: null, notBefore: null });
+    await deps.desk.updateThread(found.thread.id, { waitingOn: "Your Mac could not tell if a text left. It needs your look." });
+    await deps.mac.addNote(found.thread.id, "Your Mac handed a text to Messages but could not tell if it left. Look at this conversation on your phone. If the text is not there, tap Send it again. If it is there, throw this one away.", "The Mac's own message record did not say whether the text left.", now);
+    result.unsure += 1;
+  }
+  if (phone !== phoneBefore && deps.desk.live.phone) await deps.desk.live.phone.write(phone);
   for (const id of report.failed) {
     const found = await handed(id);
     if (!found) { result.ignored += 1; continue; }

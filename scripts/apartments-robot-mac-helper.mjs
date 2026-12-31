@@ -16,6 +16,10 @@
  *    It runs two programs that ship with every Mac and nothing else: /usr/bin/osascript (to hand a text to
  *    Messages) and /usr/bin/sqlite3 (to read new texts, read-only). Reading texts needs "Full Disk Access" for
  *    Terminal (System Settings, Privacy & Security). The first real text needs Peter's own go.
+ *    A TEXT IS ONLY CALLED SENT WHEN THE MAC'S OWN MESSAGE RECORD SAYS IT LEFT (Dec 30, 2026). Messages accepts a
+ *    text even when the iPhone is not passing texts to this Mac, and writes the failure into its record afterwards.
+ *    So after each hand-off the helper looks that one text up (its sent and error marks only, never its words) for
+ *    up to a minute and tells the site: it left, it did not leave, or the record does not say.
  *
  * 3. Guest cards (--live --cards; Dec 29, 2026). Only does anything when the SITE says guest cards are switched on,
  *    which is locked off until Peter's go. It hands each guest card the site gives it to the Mail app on this Mac,
@@ -38,6 +42,9 @@
  *   node apartments-robot-mac-helper.mjs --live          LIVE: keep asking every 15 seconds and send (Ctrl-C to stop)
  *   node apartments-robot-mac-helper.mjs --live --once   LIVE: one round, then stop
  *   node apartments-robot-mac-helper.mjs --live --cards  LIVE, and guest cards through Mail too (once Peter says go)
+ *   node apartments-robot-mac-helper.mjs left +12105551234
+ *                                                        say whether the newest text from this Mac to that number left
+ *                                                        (a check of the record; it reads no words and sends nothing)
  *
  * The site's address can be changed with LDR_SITE (for testing). The key can also come from LDR_ROBOT_KEY.
  */
@@ -133,6 +140,10 @@ const CHAT_DB = join(HOME, "Library", "Messages", "chat.db");
 const STATE_FILE = join(HOME, ".ldr-robot-state.json");
 const US_NUMBER = /^\+1\d{10}$/;
 const LIVE_EVERY_MS = 15_000;
+// How long the Mac's message record is watched after a hand-off. Shorter only for a test on this same computer.
+const CHECK_FOR_MS = LOCAL_TEST && /^\d{1,5}$/.test(process.env.LDR_ROBOT_CHECK_MS || "") ? Number(process.env.LDR_ROBOT_CHECK_MS) : 60_000;
+const CHECK_EVERY_MS = Math.min(3_000, Math.max(20, Math.floor(CHECK_FOR_MS / 5)));
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Runs one of the two programs with its arguments as a list. Never through a shell, so nothing in a text can be run as a command. */
 const run = (program, args) => new Promise((resolve) => {
@@ -148,12 +159,14 @@ function readState() {
     const data = JSON.parse(readFileSync(STATE_FILE, "utf8"));
     const sent = data && typeof data.sent === "object" && data.sent ? data.sent : {};
     const cards = data && typeof data.cards === "object" && data.cards ? data.cards : {};
-    return { sent, cards, lastRow: Number.isInteger(data.lastRow) ? data.lastRow : null };
-  } catch { return { sent: {}, cards: {}, lastRow: null }; }
+    const unsure = data && typeof data.unsure === "object" && data.unsure ? data.unsure : {};
+    return { sent, cards, unsure, lastRow: Number.isInteger(data.lastRow) ? data.lastRow : null, phoneTextAt: Number.isInteger(data.phoneTextAt) ? data.phoneTextAt : null };
+  } catch { return { sent: {}, cards: {}, unsure: {}, lastRow: null, phoneTextAt: null }; }
 }
 function writeState(state) {
   const ids = Object.keys(state.sent).map(Number).sort((a, b) => a - b);
   for (const id of ids.slice(0, Math.max(0, ids.length - 2000))) delete state.sent[id];
+  for (const id of Object.keys(state.unsure ?? {})) if (state.sent[id] !== "unsure") delete state.unsure[id];
   const cardIds = Object.keys(state.cards ?? {}).map(Number).sort((a, b) => a - b);
   for (const id of cardIds.slice(0, Math.max(0, cardIds.length - 2000))) delete state.cards[id];
   const temp = `${STATE_FILE}.tmp`;
@@ -174,6 +187,59 @@ async function handToMessages(to, body) {
   const args = [];
   for (const line of SEND_SCRIPT) args.push("-e", line);
   return (await run(OSASCRIPT, [...args, to, body])).ok;
+}
+
+/* ── did it leave? The Mac's own message record says (queue item 31, Dec 30 2026) ── */
+
+/** The newest row in the Mac's message record, or null when it cannot be read. */
+async function newestRow() {
+  const newest = await run(SQLITE3, ["-readonly", "-json", CHAT_DB, "SELECT COALESCE(MAX(ROWID), 0) AS newest FROM message;"]);
+  let row = null;
+  try { row = JSON.parse(newest.out || "[]")[0]; } catch { /* unreadable */ }
+  return newest.ok && row && Number.isInteger(row.newest) ? row.newest : null;
+}
+
+/**
+ * One look at the newest text from this Mac to one number that is newer than `after`: "sent" when the record says
+ * it left, "failed" when the record holds an error for it, null when there is no such text yet or the record does
+ * not say. Only the sent, delivered and error marks are read. Never a word of any text.
+ */
+async function lookUpSend(to, after) {
+  if (!US_NUMBER.test(to) || !Number.isInteger(after)) return null;
+  const question = `SELECT m.ROWID AS row, m.is_sent AS sent, m.is_delivered AS delivered, m.error AS error FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id LEFT JOIN chat_message_join j ON j.message_id = m.ROWID LEFT JOIN chat c ON c.ROWID = j.chat_id WHERE m.is_from_me = 1 AND m.ROWID > ${Number(after)} AND (h.id = '${to}' OR c.chat_identifier = '${to}') ORDER BY m.ROWID DESC LIMIT 1;`;
+  const answer = await run(SQLITE3, ["-readonly", "-json", CHAT_DB, question]);
+  if (!answer.ok) return null;
+  let row = null;
+  try { row = JSON.parse(answer.out || "[]")[0]; } catch { return null; }
+  if (!row || !Number.isInteger(row.row)) return null;
+  if (Number.isInteger(row.error) && row.error > 0) return "failed";
+  if (row.sent === 1 || row.delivered === 1) return "sent";
+  return null;
+}
+
+/** Watches the record for up to a minute after a hand-off: "sent", "failed", or "unknown" when it never says. */
+async function didItLeave(to, after) {
+  if (after === null) return "unknown";
+  const until = Date.now() + CHECK_FOR_MS;
+  for (;;) {
+    const seen = await lookUpSend(to, after);
+    if (seen) return seen;
+    if (Date.now() >= until) return "unknown";
+    await pause(CHECK_EVERY_MS);
+  }
+}
+
+/**
+ * When a phone text (not an iMessage) last came in on this Mac, in milliseconds, or null. One number, no words, no
+ * sender. The site shows Peter a line when a whole day goes by with none: his phone has likely stopped passing
+ * texts to this Mac.
+ */
+async function lastPhoneText() {
+  const answer = await run(SQLITE3, ["-readonly", "-json", CHAT_DB, "SELECT CAST(MAX(CASE WHEN date > 1000000000000 THEN date / 1000000000 ELSE date END) AS INTEGER) AS phoneTextAt FROM message WHERE is_from_me = 0 AND service IN ('SMS', 'RCS');"]);
+  let row = null;
+  try { row = JSON.parse(answer.out || "[]")[0]; } catch { return null; }
+  // The Mac counts seconds from Jan 1, 2001.
+  return answer.ok && row && Number.isInteger(row.phoneTextAt) && row.phoneTextAt > 0 ? (row.phoneTextAt + 978_307_200) * 1000 : null;
 }
 
 // A guest card for a leasing office, through the Mail app. The addresses, the subject and the words are arguments, never pasted into the script.
@@ -261,11 +327,9 @@ async function readNewTexts(listen, state) {
   const numbers = listen.filter((number) => US_NUMBER.test(number) && !PRACTICE_NUMBER.test(number)).slice(0, 500);
   if (state.lastRow === null) {
     // First live round: start from the newest text there is, so nothing from before is ever read.
-    const newest = await run(SQLITE3, ["-readonly", "-json", CHAT_DB, "SELECT COALESCE(MAX(ROWID), 0) AS newest FROM message;"]);
-    let row = null;
-    try { row = JSON.parse(newest.out || "[]")[0]; } catch { /* unreadable */ }
-    if (!newest.ok || !row || !Number.isInteger(row.newest)) return { ok: false, texts: [] };
-    state.lastRow = row.newest;
+    const newest = await newestRow();
+    if (newest === null) return { ok: false, texts: [] };
+    state.lastRow = newest;
     writeState(state);
     return { ok: true, texts: [] };
   }
@@ -294,20 +358,37 @@ async function readNewTexts(listen, state) {
  * away and the robot answers what they said instead). Returns false when the site could not be reached.
  */
 async function liveRound(withCards = false) {
-  const answer = await call(withCards ? { do: "next", live: true, cards: true } : { do: "next", live: true });
+  const state = readState();
+  // What the last live round saw rides along; nothing on the Mac is read before the site says it is live.
+  const ask = { do: "next", live: true, ...(withCards ? { cards: true } : {}), ...(Number.isInteger(state.phoneTextAt) ? { phoneTextAt: state.phoneTextAt } : {}) };
+  const answer = await call(ask);
   if (!answer.ok) { console.error(`${clock()}  ${answer.error}`); return false; }
   if (answer.mode !== "live" || answer.practice !== false) { console.log(`${clock()}  The robot is not live on the site. Nothing was sent.`); return true; }
-  const state = readState();
   const texts = Array.isArray(answer.texts) ? answer.texts : [];
   const incoming = await readNewTexts(Array.isArray(answer.listen) ? answer.listen.map(String) : [], state);
   if (!incoming.ok) {
     console.log(`${clock()}  New texts could not be read, so NOTHING was sent (a STOP has to be seen first). Give Terminal "Full Disk Access" in System Settings, Privacy & Security.`);
     return true;
   }
+  const phoneTextAt = await lastPhoneText();
+  if (phoneTextAt !== null && phoneTextAt !== state.phoneTextAt) { state.phoneTextAt = phoneTextAt; writeState(state); }
   const wrote = new Set(incoming.texts.map((text) => text.phoneE164));
   const sent = [];
   const failed = [];
   const held = [];
+  const notLeft = [];
+  const unsure = [];
+  // What the record said about one text, written down before the site is told.
+  const settle = (text, outcome) => {
+    if (outcome === "sent") {
+      state.sent[text.id] = "sent"; delete state.unsure[text.id]; writeState(state); sent.push(text.id);
+      console.log(`${clock()}  Sent to ${text.name} at ${phoneLabel(text.to)}.`);
+    } else if (outcome === "failed") {
+      // The record says it did not leave, so trying again later cannot double it.
+      delete state.sent[text.id]; delete state.unsure[text.id]; writeState(state); notLeft.push(text.id);
+      console.log(`${clock()}  A text to ${phoneLabel(text.to)} did NOT leave this Mac. On the iPhone: Settings, Apps, Messages, Text Message Forwarding, turn on this Mac.`);
+    }
+  };
   for (const text of texts) {
     const body = typeof text.body === "string" ? text.body : "";
     if (!Number.isInteger(text.id) || !US_NUMBER.test(String(text.to)) || PRACTICE_NUMBER.test(String(text.to)) || !body.trim() || body.length > 1000) { if (Number.isInteger(text.id)) failed.push(text.id); continue; }
@@ -316,21 +397,36 @@ async function liveRound(withCards = false) {
     if (before === "sent") { sent.push(text.id); continue; }
     // Started and never finished (the Mac slept or the helper stopped mid-send): nobody knows if it went, so it is not sent again. Peter decides.
     if (before === "sending") { failed.push(text.id); console.log(`${clock()}  A text to ${phoneLabel(text.to)} may or may not have gone earlier. It was NOT sent again. Check Messages.`); continue; }
+    if (before === "unsure") {
+      // Handed over earlier and the record did not say. Look once more: by now it may.
+      const note = state.unsure[text.id] ?? {};
+      const later = Number.isInteger(note.after) ? await lookUpSend(String(text.to), note.after) : null;
+      if (later) { settle(text, later); continue; }
+      // The site has not heard yet that this one is unsure: say so again and send nothing.
+      if (note.told !== true) { unsure.push(text.id); continue; }
+      // The site heard, so this hand-out is Peter's own "Send it" after he looked at his phone. It goes below.
+    }
     // They have just written: this text is out of date. It is not sent.
     if (wrote.has(String(text.to))) { held.push(text.id); console.log(`${clock()}  ${text.name} just texted, so a text to them was held back.`); continue; }
+    const after = await newestRow();
     state.sent[text.id] = "sending";
+    delete state.unsure[text.id];
     writeState(state);
-    if (await handToMessages(String(text.to), body)) {
-      state.sent[text.id] = "sent";
-      writeState(state);
-      sent.push(text.id);
-      console.log(`${clock()}  Sent to ${text.name} at ${phoneLabel(text.to)}.`);
-    } else {
+    if (!(await handToMessages(String(text.to), body))) {
       delete state.sent[text.id];
       writeState(state);
       failed.push(text.id);
       console.log(`${clock()}  Messages did not take a text to ${phoneLabel(text.to)}. It was not sent.`);
+      continue;
     }
+    // Messages took it. That is not "sent": its own record says whether it left.
+    const outcome = await didItLeave(String(text.to), after);
+    if (outcome !== "unknown") { settle(text, outcome); continue; }
+    state.sent[text.id] = "unsure";
+    state.unsure[text.id] = { after, told: false };
+    writeState(state);
+    unsure.push(text.id);
+    console.log(`${clock()}  A text to ${phoneLabel(text.to)} was handed to Messages, but its record does not say whether it left. It is NOT called sent. Check your phone.`);
   }
   const readable = incoming.texts.filter((text) => text.body);
   if (incoming.texts.length > readable.length) console.log(`${clock()}  A text came in that this helper could not read (a photo or a tapback). Look at your phone.`);
@@ -338,9 +434,11 @@ async function liveRound(withCards = false) {
   const offered = withCards && Array.isArray(answer.cards) ? answer.cards : [];
   if (offered.length && incoming.texts.length) console.log(`${clock()}  A renter just texted, so no guest card went this round.`);
   const { cardsSent, cardsFailed } = offered.length && !incoming.texts.length ? await sendCards(offered, state) : { cardsSent: [], cardsFailed: [] };
-  if (!sent.length && !failed.length && !held.length && !incoming.texts.length && !cardsSent.length && !cardsFailed.length) return true;
-  const report = await call({ do: "report", sent, failed, held, received: readable.map(({ phoneE164, body, ref }) => ({ phoneE164, body, ref })), ...(withCards ? { cardsSent, cardsFailed } : {}) });
+  if (!sent.length && !failed.length && !held.length && !notLeft.length && !unsure.length && !incoming.texts.length && !cardsSent.length && !cardsFailed.length) return true;
+  const report = await call({ do: "report", sent, failed, held, ...(notLeft.length ? { notLeft } : {}), ...(unsure.length ? { unsure } : {}), received: readable.map(({ phoneE164, body, ref }) => ({ phoneE164, body, ref })), ...(withCards ? { cardsSent, cardsFailed } : {}) });
   if (!report.ok) { console.error(`${clock()}  ${report.error}`); return false; }
+  // The site has heard which texts are unsure. If it hands one out again, that is Peter's own tap.
+  if (unsure.length) { for (const id of unsure) if (state.unsure[id]) state.unsure[id].told = true; writeState(state); }
   // Only once the site has them: move past the texts that were read, so none is lost if the site was down.
   if (incoming.texts.length) { state.lastRow = Math.max(state.lastRow ?? 0, ...incoming.texts.map((text) => text.row)); writeState(state); }
   if (readable.length) console.log(`${clock()}  Passed ${readable.length} new text${readable.length === 1 ? "" : "s"} to the site.`);
@@ -349,6 +447,12 @@ async function liveRound(withCards = false) {
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "reply") await pretendReply(rest[0], rest.slice(1).join(" "));
+else if (command === "left") {
+  // A check of the record for one number. Reads the sent and error marks of one text; no words; sends nothing; calls nobody.
+  if (rest.length !== 1 || !US_NUMBER.test(rest[0])) fail("Use:  left +12105551234");
+  const seen = await lookUpSend(rest[0], 0);
+  console.log(seen === "sent" ? "The newest text from this Mac to that number LEFT." : seen === "failed" ? "The newest text from this Mac to that number did NOT leave." : "The record shows no text from this Mac to that number, or does not say whether it left.");
+}
 else if (command === "--live") {
   if (rest.length > 2 || new Set(rest).size !== rest.length || rest.some((flag) => flag !== "--once" && flag !== "--cards")) fail("Use:  --live   or   --live --once   (add --cards for guest cards)");
   const withCards = rest.includes("--cards");
@@ -359,4 +463,4 @@ else if (command === "--live") {
   console.log("Practice helper running. It shows approved practice texts and sends nothing. Ctrl-C to stop.");
   for (;;) { await round(); await new Promise((resolve) => setTimeout(resolve, 60_000)); }
 } else if (command === undefined) process.exit((await round()) ? 0 : 1);
-else fail('Use:  node apartments-robot-mac-helper.mjs   |   --watch   |   reply +12105550100 "yes"   |   --live');
+else fail('Use:  node apartments-robot-mac-helper.mjs   |   --watch   |   reply +12105550100 "yes"   |   --live   |   left +12105551234');

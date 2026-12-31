@@ -12,6 +12,7 @@ import { toLocatorApartment } from "../shared/apartments";
 import { officeSummary } from "../shared/apartmentsOffice";
 import { photoGaps } from "../shared/apartmentsPhotoGaps";
 import { signCountsLine, type SignCounts } from "../shared/apartmentsPhotoSigns";
+import { readerLines, type ReaderStatus } from "../server/apartmentsReader";
 
 const out = process.argv[2] ?? ".";
 const base = process.env.PREVIEW_URL ?? "http://localhost:5199";
@@ -23,7 +24,9 @@ const gaps = photoGaps(
 );
 // The sign check, with made-up counts: 40 photos, 12 read at first, 10 more each press.
 let signsRead = 12;
-const signs = () => { const counts: SignCounts = { photos: 40, read: Math.min(40, signsRead), held: 2, waiting: Math.max(0, 40 - signsRead), unreadable: 0, communitiesWithNone: 3, firstPhotoHeld: 1 }; return { counts, line: signCountsLine(counts), namesHidden: true }; };
+const signs = () => { const counts: SignCounts = { photos: 40, read: Math.min(40, signsRead), held: 2, waiting: Math.max(0, 40 - signsRead), unreadable: 0, communitiesWithNone: 3, firstPhotoHeld: 1, communitiesWaiting: 3, readLastHour: 12 }; return { counts, line: signCountsLine(counts), namesHidden: true }; };
+// The Mac's page reader, with made-up counts.
+const readerStatus: ReaderStatus = { read: 30, withPlans: 23, withRents: 19, withOpenings: 7, stoppedAtCheck: 1, readToday: 30, lastAt: new Date(NOW.getTime() - 3_600_000).toISOString(), mayOpen: 37, dueNow: 4, waiting: 2, refused: 34 };
 const rows = names.slice(0, 3).map((name, index) => ({
   id: index + 1, handle: (index + 1).toString(16).padStart(16, "0"), name, managementCompany: "Sample Management", address: `${1200 + index} Example Pkwy`, city: "San Antonio", state: "TX", zip: "78258", market: "san-antonio", areaLabel: "Stone Oak",
   lat: null, lng: null, websiteUrl: "https://www.sample-community.com/", phone: null, yearBuilt: 2015, bedsMin: 1, bedsMax: 3, rentMin: 1100 + index * 100, rentMax: 2200, sqftMin: null, sqftMax: null, amenities: null, petPolicy: null, specials: null, specialsUpdatedAt: null,
@@ -58,6 +61,7 @@ for (const width of [1440, 1024, 390]) {
       if (path === "apartments.admin.billingKeys") return ok({ secretKey: null, webhookSecret: null, open: false, webhookPath: "/api/apartments/billing/webhook" });
       if (path === "apartments.admin.photoGaps") return ok(gaps);
       if (path === "apartments.admin.photoSigns") return ok(signs());
+      if (path === "apartments.admin.reader") return ok({ ...readerStatus, lines: readerLines(readerStatus, NOW) });
       if (path === "apartments.admin.readPhotoSigns") { signsRead += 10; return ok({ round: { read: 10, failed: 0, left: true, busy: false }, status: signs() }); }
       if (path.startsWith("apartments.admin.")) return { error: superjson.serialize({ message: "preview", code: -32004, data: { code: "NOT_FOUND", httpStatus: 404 } }) };
       if (path === "apartments.locator.me") return ok({ name: "Steven Example", firstName: "Steven", email: "steven@example.com", phoneE164: "+12105550100", fubLinked: true, teamLead: true, broker: false, books: true, linkPath: "/apartments/u/steven" });
@@ -100,6 +104,16 @@ for (const width of [1440, 1024, 390]) {
   expectThat(!/\d+\s?%|\$\d|https?:/.test(await page.locator("[data-photo-signs]").innerText()), "no pay figure and no web address belongs in the sign check");
   await notWide("owner photos");
   await section.screenshot({ path: `${out}/photos-owner-${width}.png` });
+  // The Mac's page reader: coverage in counts, and which pages it may, may not yet, and never will open.
+  const reader = page.locator("[data-page-reader]");
+  await page.waitForSelector('[data-page-reader-lines="true"]');
+  const readerSaid = await reader.innerText();
+  expectThat(/floor plans for 23 communities, 19 with a rent, 7 with openings/.test(readerSaid), "the reader's coverage should show");
+  expectThat(/It may open 37 communities' pages \(4 due now\)/.test(readerSaid) && /2 more are held back/.test(readerSaid) && /34 are never opened/.test(readerSaid), "it should say what it may open, what waits and what it never opens");
+  expectThat(!/\d+\s?%|\$\d|https?:/.test(readerSaid), "no pay figure and no web address belongs in the reader block");
+  await reader.scrollIntoViewIfNeeded();
+  await notWide("owner page reader");
+  await reader.screenshot({ path: `${out}/reader-owner-${width}.png` });
 
   // The agent office: the Photos block on a community's edit sheet.
   await page.goto(`${base}/apartments/team`, { waitUntil: "networkidle" });

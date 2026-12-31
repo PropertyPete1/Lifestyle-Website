@@ -233,6 +233,39 @@ robot is his Dec 23 exception for apartment renters, and it still waits for his 
    Saturday, Jan 2, 2 PM. Let me get you registered with The Oaks and I'll confirm.", "Got it, Saturday, Jan 2,
    2 PM. Let me make sure that works and I'll confirm."
 
+8. **A text that did not leave is never called sent (queue item 31).** BUILT Dec 30 2026 (6:37 PM daily run), not
+   deployed, never run on his Mac. Why: his iPhone stopped passing texts to the Mac after Dec 28. Messages accepts
+   a text anyway and writes the failure into its own record afterwards, so the helper's "Messages took it" was
+   not proof.
+   - The helper, after each hand-off, looks that ONE text up in the Mac's message record (read-only; its sent,
+     delivered and error marks; never its words) for up to a minute, and tells the site one of three things:
+     - `sent`: the record says it left. The only case in which the conversation moves.
+     - `notLeft`: the record holds an error for it. The text stays approved and is tried again in five minutes.
+       Nothing moved, nothing counts against the day's three, no note piles up.
+     - `unsure`: no record, or a record with neither mark after a minute. Never called sent and never sent again
+       by itself: it goes back to his tap with a note telling him to look at the conversation on his phone.
+   - Two `notLeft` in a row: the site holds every other text, hands the Mac ONE to try every ten minutes, and
+     shows one line at the top of his office and on the Robot tab ("Your phone is not passing texts to this Mac.
+     On your iPhone: Settings, Apps, Messages, Text Message Forwarding, turn on this Mac. ..."). The moment a text
+     leaves, the hold is over and the rest go. The Mac-quiet line from item 20 is unchanged and comes first.
+   - Guest cards wait while texts are held, for the same reason they wait while the Mac is quiet: a STOP would
+     not arrive.
+   - The helper also tells the site when a phone text (not an iMessage) last came in on the Mac: one time, no
+     words, no sender. A whole day with none gets its own line, said as a sign ("If your phone has had texts
+     since then ..."), so a silent day shows before a lead is lost.
+   - `node apartments-robot-mac-helper.mjs left +1XXXXXXXXXX` says whether the newest text from the Mac to one
+     number left. It sends nothing and calls nobody. Use it once on his Mac to prove the look-up (below).
+   - What the site keeps: one setting, `apartments.robotPhone`. No table, no migration.
+   - ORDER AT THE DEPLOY: site first, then copy the new helper to `~/ldr-robot/` and restart it
+     (`launchctl kickstart -k gui/$(id -u)/com.ldr.apartments-robot`). Either order is safe: an older helper
+     simply never says `notLeft`, and an older site ignores the two new words.
+   - NOT verified, needs his Mac: that an outgoing text's row is found by the number (`handle.id` or
+     `chat.chat_identifier`) on his macOS; that a text that fails shows `error` above 0 within a minute (the main
+     chat saw `is_sent` 0 and an error on Dec 30); that `service` reads 'SMS' or 'RCS' for phone texts. Prove it
+     with `left +15203737839` (his own number: the Dec 28 texts left) and with Steven's number (the Dec 30 text
+     did not). If the look-up finds nothing on his Mac, every text would come back "unsure" and wait for his
+     tap: fix the look-up before leaving the robot on its own.
+
 ## What it texts, in Peter's voice (Dec 28, 2026; his to change)
 
 Peter: the robot "needs to make sure it acts like me". These go from his own phone, so they are short and in the

@@ -196,7 +196,7 @@ export async function handleMacCall(deps: MacDoorDeps | null, token: string | nu
     // With a Gmail sender connected, the Mac has no part in sending cards.
     const sendsCards = Boolean(withCards) && !deps.cardsElsewhere;
     if (live.do === "next") {
-      const texts = live.live ? await handOutLive(both, now) : { mode: "live", practice: false, texts: [], listen: [] };
+      const texts = live.live ? await handOutLive(both, now, live.phoneTextAt) : { mode: "live", practice: false, texts: [], listen: [] };
       return { status: 200, json: { ok: true, ...texts, ...(withCards && sendsCards && cardCall?.wants ? { cards: await handOutCards(withCards, now) } : {}) } };
     }
     const taken = await takeReportLive(both, live, now, robotReceive);

@@ -7,6 +7,8 @@ import { GMAIL_AS_SETTING, GMAIL_KEY_SETTING, GMAIL_SEEN_SETTING, gmailCardsNoti
 import { cardDbStore, currentCardMode } from "./apartmentsRobotCardsLive";
 import { GMAIL_DOOR_MAX_BYTES, GMAIL_DOOR_PATH, gmailDoorHandler, type GmailDoorDeps } from "./apartmentsRobotGmail";
 import { currentRobotMode, robotDbStore } from "./apartmentsRobotLive";
+import { phoneHeld } from "../shared/apartmentsRobotPhone";
+import { currentPhoneState } from "./apartmentsRobotSendLive";
 import { macDbStore, macKeyStatus } from "./apartmentsRobotMacLive";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 
@@ -69,8 +71,17 @@ export async function gmailCardsNoticeNow(db: Db, now: Date = new Date()): Promi
       .innerJoin(apartmentRobotThreads, eq(apartmentRobotThreads.id, apartmentRobotCards.threadId))
       .where(and(eq(apartmentRobotCards.status, "approved"), eq(apartmentRobotThreads.sandbox, false), eq(apartmentRobotThreads.paused, false))).limit(200)).length;
     if (!waiting) return null;
-    return gmailCardsNotice({ waiting, sender: await gmailSender(), owner: await ownerEmail(db), mac: await macKeyStatus(), now });
+    return gmailCardsNotice({ waiting, sender: await gmailSender(), owner: await ownerEmail(db), mac: await macReadingStatus(), now });
   } catch { return null; }
+}
+
+/**
+ * Whether the Mac is reading renters' texts, for the guest cards' hold. A Mac that asks on time but whose phone is
+ * not passing texts to it (queue item 31) reads nothing either: a STOP would not arrive, so cards wait then too.
+ */
+async function macReadingStatus(): Promise<{ connected: boolean; seenAt: string | null }> {
+  const mac = await macKeyStatus();
+  return phoneHeld(await currentPhoneState()) ? { connected: mac.connected, seenAt: null } : mac;
 }
 
 let seenWrittenAt = 0;
@@ -84,7 +95,7 @@ async function doorDeps(): Promise<GmailDoorDeps | null> {
     mac: macDbStore(db),
     desk: robotDbStore(db),
     cards: cardDbStore(db),
-    macStatus: macKeyStatus,
+    macStatus: macReadingStatus,
     // One write every five minutes at most, and at once when the account it runs as changes.
     seen: async (now, as) => {
       if (as === seenAs && now.getTime() - seenWrittenAt < 5 * 60_000) return;

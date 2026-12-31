@@ -398,14 +398,14 @@ describe("the Mac's door", () => {
     expect((await ask(w, { do: "next", cards: true }, at(MINUTE))).cards).toBeUndefined();
     const fresh = await ask(w, { do: "next", live: true, cards: true }, at(MINUTE));
     expect((fresh.cards as { to: string }[]).map((card) => card.to)).toEqual(["leasing@theoaks.example"]);
-    expect((await ask(w, { do: "report", sent: [], failed: [], held: [], received: [], cardsSent: [w.cards[0].id] }, at(2 * MINUTE))).cards).toEqual({ sent: 1, failed: 0, ignored: 0 });
+    expect((await ask(w, { do: "report", sent: [], failed: [], held: [], notLeft: [], unsure: [], received: [], cardsSent: [w.cards[0].id] }, at(2 * MINUTE))).cards).toEqual({ sent: 1, failed: 0, ignored: 0 });
     expect(w.cards[0].status).toBe("sent");
   });
 
   it("the Mac's own report that the list text went is what writes the cards", async () => {
     const w = world();
     const jamie = w.renter({}, false);
-    const answer = await ask(w, { do: "report", sent: [jamie.list.id], failed: [], held: [], received: [] }, at(MINUTE));
+    const answer = await ask(w, { do: "report", sent: [jamie.list.id], failed: [], held: [], notLeft: [], unsure: [], received: [] }, at(MINUTE));
     expect(answer.sent).toBe(1);
     expect(w.cards.map((card) => [card.community, card.status])).toEqual([["The Oaks", "draft"], ["Escort Ridge", "no_address"]]);
   });
@@ -413,11 +413,11 @@ describe("the Mac's door", () => {
   it("a door that was given no card store, and a badly shaped card report, change nothing", async () => {
     const w = world({ cards: "auto" });
     const jamie = w.renter({}, false);
-    const plain = await ask(w, { do: "report", sent: [jamie.list.id], failed: [], held: [], received: [], cardsSent: [1] }, at(MINUTE), false);
+    const plain = await ask(w, { do: "report", sent: [jamie.list.id], failed: [], held: [], notLeft: [], unsure: [], received: [], cardsSent: [1] }, at(MINUTE), false);
     expect(plain.cards).toBeUndefined();
     expect(w.cards).toHaveLength(0);
     for (const bad of [{ cardsSent: "1" }, { cardsSent: [0] }, { cardsSent: [1.5] }, { cardsSent: [1], cardsFailed: [1] }, { cardsFailed: Array.from({ length: 51 }, (_, index) => index + 1) }]) {
-      expect((await handleMacCall(door(w), KEY, JSON.stringify({ do: "report", sent: [], failed: [], held: [], received: [], ...bad }), at(MINUTE))).status).toBe(400);
+      expect((await handleMacCall(door(w), KEY, JSON.stringify({ do: "report", sent: [], failed: [], held: [], notLeft: [], unsure: [], received: [], ...bad }), at(MINUTE))).status).toBe(400);
     }
     expect(readMacCardsCall(JSON.stringify({ do: "next", live: true, cards: true, cardsSent: [3] }))).toEqual({ wants: true, sent: [], failed: [] });
     expect(readMacCardsCall(JSON.stringify({ do: "next", live: true, cards: "true" }))).toEqual({ wants: false, sent: [], failed: [] });

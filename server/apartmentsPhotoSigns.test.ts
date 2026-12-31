@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import sharp from "sharp";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-  SIGN_CHARS_KEPT, SIGN_MAX_TRIES, SIGN_WORDS_KEPT, keepSignWords, photoOkForRenters, signCounts, signCountsLine, signGivesAway, signTermsFor, signTokens,
+  SIGN_CHARS_KEPT, SIGN_MAX_TRIES, SIGN_WORDS_KEPT, keepSignWords, photoOkForRenters, signCounts, signCountsLine, signGivesAway, signReadOrder, signTimeLeftLine, signTermsFor, signTokens,
 } from "../shared/apartmentsPhotoSigns";
-import { SIGN_RSS_STOP_MB, pictureForReading, runSignPass, type SignPassDeps, type SignPhoto } from "./apartmentsPhotoSigns";
+import { SIGN_ROUND_BUDGET_MS, SIGN_ROUND_LIMIT, SIGN_RSS_STOP_MB, pictureForReading, runSignPass, type SignPassDeps, type SignPhoto } from "./apartmentsPhotoSigns";
 import { photoOpenTo } from "./apartmentsRoutes";
 
 /* Made-up communities and made-up pictures only. No website is opened and nothing is sent anywhere. */
@@ -102,14 +102,64 @@ describe("where the check stands, for the owner's page", () => {
       photo(3, null, false), photo(3, null, false, SIGN_MAX_TRIES),                 // nothing a renter can see yet
       photo(4, "quiet court"),                                                      // its only photo shows the name
       photo(99, "sample"),                                                          // a community that is not live is not counted
-    ], communities);
-    expect(counts).toEqual({ photos: 8, read: 5, held: 3, waiting: 2, unreadable: 1, communitiesWithNone: 2, firstPhotoHeld: 2 });
+    ], communities, new Date(READ.getTime() + 2 * 60 * 60 * 1000));
+    // Community 3 has nothing for renters and a photo still waiting, so one can come back; community 4's only photo is held, so none can.
+    expect(counts).toEqual({ photos: 8, read: 5, held: 3, waiting: 2, unreadable: 1, communitiesWithNone: 2, firstPhotoHeld: 2, communitiesWaiting: 1, readLastHour: 0 });
     const line = signCountsLine(counts);
-    expect(line).toBe("5 of 8 photos have been checked for signs. 3 show a name, a street number, a phone number or a web address and are kept from renters. 2 are still waiting to be checked and are kept from renters until then. 1 could not be read and stays kept from renters. 2 communities' first photos were one of those. 2 communities have no photo renters can see right now.");
+    expect(line).toBe("5 of 8 photos have been checked for signs. 3 show a name, a street number, a phone number or a web address and are kept from renters. 2 are still waiting to be checked and are kept from renters until then. 1 could not be read and stays kept from renters. 2 communities' first photos were one of those. 2 communities have no photo renters can see right now. None was checked in the last hour, so there is no pace to go by yet.");
     // Counts only: no community's name and no word that was read.
     expect(line).not.toMatch(/sample|ridge|casa|bonita|elm|quiet|court|5300|555/i);
-    expect(signCountsLine({ photos: 0, read: 0, held: 0, waiting: 0, unreadable: 0, communitiesWithNone: 0, firstPhotoHeld: 0 })).toBe("No photos to check yet.");
-    expect(signCountsLine({ photos: 4, read: 4, held: 0, waiting: 0, unreadable: 0, communitiesWithNone: 0, firstPhotoHeld: 0 })).toBe("4 of 4 photos have been checked for signs. None of the checked ones gives a community away.");
+    const none = { photos: 0, read: 0, held: 0, waiting: 0, unreadable: 0, communitiesWithNone: 0, firstPhotoHeld: 0, communitiesWaiting: 0, readLastHour: 0 };
+    expect(signCountsLine(none)).toBe("No photos to check yet.");
+    expect(signCountsLine({ ...none, photos: 4, read: 4 })).toBe("4 of 4 photos have been checked for signs. None of the checked ones gives a community away.");
+  });
+
+  it("says how long is left from the last hour's pace, as an estimate, and nothing once all are checked", () => {
+    const base = { photos: 1388, read: 100, held: 2, waiting: 1286, unreadable: 0, communitiesWithNone: 60, firstPhotoHeld: 2, communitiesWaiting: 58, readLastHour: 0 };
+    expect(signTimeLeftLine({ ...base, waiting: 0 })).toBeNull();
+    expect(signTimeLeftLine(base)).toBe("None was checked in the last hour, so there is no pace to go by yet.");
+    expect(signTimeLeftLine({ ...base, readLastHour: 100 })).toBe("At the last hour's pace (100 checked), every community has a photo back in about 35 minutes and every photo is checked in about 13 hours.");
+    expect(signTimeLeftLine({ ...base, readLastHour: 20 })).toBe("At the last hour's pace (20 checked), every community has a photo back in about 3 hours and every photo is checked in about 3 days.");
+    expect(signTimeLeftLine({ ...base, readLastHour: 100, communitiesWaiting: 0 })).toBe("At the last hour's pace (100 checked), every photo is checked in about 13 hours.");
+    // Only photos checked in the hour before "now" set the pace.
+    const communities = new Map([[1, RIDGE]]);
+    const now = new Date(READ.getTime() + 30 * 60 * 1000);
+    const read = (minutesAgo: number) => ({ communityId: 1, signWords: "pool", signReadAt: new Date(now.getTime() - minutesAgo * 60 * 1000), signTries: 0 });
+    expect(signCounts([read(5), read(59), read(61), { communityId: 1, signWords: null, signReadAt: null, signTries: 0 }], communities, now).readLastHour).toBe(2);
+  });
+
+  it("the order photos are checked in: a community with no photo for renters first, one photo per community in turn, failed ones behind", () => {
+    const communities = new Map([[1, RIDGE], [2, { name: "Casa Bonita", address: "100 Other St" }], [3, { name: "The Elm", address: null }]]);
+    const row = (id: number, communityId: number, signWords: string | null, read: boolean, signTries = 0) => ({ id, communityId, signWords, signReadAt: read ? READ : null, signTries });
+    // In showing order (each community's first photo, then its second, ...).
+    const photos = [
+      row(10, 1, "sample ridge", true),   // community 1: first photo read and HELD (it shows the name) ...
+      row(20, 2, "pool", true),           // community 2: first photo read and clean: it has a photo back
+      row(30, 3, null, false, 1),         // community 3: first photo failed once
+      row(11, 1, null, false),            // ... so community 1's second photo is next in line for it
+      row(21, 2, null, false),
+      row(31, 3, null, false),
+      row(12, 1, null, false),
+      row(22, 2, null, false),
+      row(32, 3, null, false, SIGN_MAX_TRIES), // out of tries: never in the order
+    ];
+    // Communities 1 and 3 have nothing for renters: their untried photos first (one each in turn), then the one that failed before; community 2, which has a photo back, last.
+    expect(signReadOrder(photos, communities)).toEqual([11, 31, 12, 30, 21, 22]);
+    // Once community 1 has a clean photo it waits its turn with the rest.
+    const later = photos.map((photo) => (photo.id === 11 ? { ...photo, signWords: "pool", signReadAt: READ } : photo));
+    expect(signReadOrder(later, communities)).toEqual([31, 30, 12, 21, 22]);
+    // A photo of a community that cannot be named is never a "photo back".
+    expect(signReadOrder([row(1, 77, "pool", true), row(2, 77, null, false), row(3, 2, null, false)], new Map([[2, { name: "Casa Bonita", address: null }]]))).toEqual([2, 3]);
+    expect(signReadOrder([], communities)).toEqual([]);
+  });
+
+  it("a round runs for most of the five minutes between the scheduler's calls, and never two at once", () => {
+    expect(SIGN_ROUND_BUDGET_MS).toBeGreaterThanOrEqual(4 * 60_000);
+    expect(SIGN_ROUND_BUDGET_MS).toBeLessThan(5 * 60_000);
+    expect(SIGN_ROUND_LIMIT).toBeGreaterThanOrEqual(30);
+    const pass = readFileSync(new URL("./apartmentsPhotoSigns.ts", import.meta.url), "utf8");
+    expect(pass).toContain('if (roundRunning) return { skipped: "busy" };');
+    expect(pass).toContain("signReadOrder(rows, named).slice(0, limit)");
   });
 });
 

@@ -110,7 +110,7 @@ function world() {
   const macRound = async () => {
     const handed = await handOutLive({ desk: store, mac }, now());
     const sent = handed.texts.map((text) => text.id);
-    if (sent.length) { await takeReportLive({ desk: store, mac }, { do: "report", sent, failed: [], held: [], received: [] }, now(), robotReceive); await afterTextsSent(deps, sent, now()); }
+    if (sent.length) { await takeReportLive({ desk: store, mac }, { do: "report", sent, failed: [], held: [], notLeft: [], unsure: [], received: [] }, now(), robotReceive); await afterTextsSent(deps, sent, now()); }
     return handed.texts.length;
   };
   /** What the script in his Gmail would do, through the site's real door: ask for cards and say each one went. No email is sent anywhere. */

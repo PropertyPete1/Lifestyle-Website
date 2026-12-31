@@ -135,25 +135,33 @@ export type SignCounts = {
   communitiesWithNone: number;
   /** Communities whose FIRST photo is held back because of what it shows (another photo of theirs leads instead, if one is clean). */
   firstPhotoHeld: number;
+  /** Of the communities with no photo for renters right now: how many still have a photo waiting to be checked, so one can come back. */
+  communitiesWaiting: number;
+  /** Photos checked in the last hour: the pace the time left is worked out from. */
+  readLastHour: number;
 };
 
 export function signCounts(
   photos: readonly (SignedPhoto & { communityId: number; signTries: number })[],
   communities: ReadonlyMap<number, { name: string | null; address?: string | null }>,
+  now: Date = new Date(),
 ): SignCounts {
-  const counts: SignCounts = { photos: 0, read: 0, held: 0, waiting: 0, unreadable: 0, communitiesWithNone: 0, firstPhotoHeld: 0 };
+  const counts: SignCounts = { photos: 0, read: 0, held: 0, waiting: 0, unreadable: 0, communitiesWithNone: 0, firstPhotoHeld: 0, communitiesWaiting: 0, readLastHour: 0 };
+  const hourAgo = now.getTime() - 60 * 60 * 1000;
   // `photos` comes in showing order, so the first one seen for a community is its first photo.
-  const byCommunity = new Map<number, { any: boolean; firstHeld: boolean; seen: number }>();
+  const byCommunity = new Map<number, { any: boolean; firstHeld: boolean; seen: number; unread: boolean }>();
   for (const photo of photos) {
     const community = communities.get(photo.communityId);
     if (!community) continue;
     counts.photos += 1;
-    const entry = byCommunity.get(photo.communityId) ?? { any: false, firstHeld: false, seen: 0 };
+    const entry = byCommunity.get(photo.communityId) ?? { any: false, firstHeld: false, seen: 0, unread: false };
     let ok = false;
     let heldForWords = false;
-    if (!photo.signReadAt) { if (photo.signTries >= SIGN_MAX_TRIES) counts.unreadable += 1; else counts.waiting += 1; }
+    if (!photo.signReadAt) { if (photo.signTries >= SIGN_MAX_TRIES) counts.unreadable += 1; else { counts.waiting += 1; entry.unread = true; } }
     else {
       counts.read += 1;
+      const readAt = new Date(photo.signReadAt).getTime();
+      if (readAt >= hourAgo && readAt <= now.getTime()) counts.readLastHour += 1;
       heldForWords = signGivesAway(photo.signWords, community) !== null;
       if (heldForWords) counts.held += 1; else ok = true;
     }
@@ -162,8 +170,67 @@ export function signCounts(
     entry.any = entry.any || ok;
     byCommunity.set(photo.communityId, entry);
   }
-  for (const entry of Array.from(byCommunity.values())) { if (!entry.any) counts.communitiesWithNone += 1; if (entry.firstHeld) counts.firstPhotoHeld += 1; }
+  for (const entry of Array.from(byCommunity.values())) {
+    if (!entry.any) { counts.communitiesWithNone += 1; if (entry.unread) counts.communitiesWaiting += 1; }
+    if (entry.firstHeld) counts.firstPhotoHeld += 1;
+  }
   return counts;
+}
+
+/**
+ * The order unread photos are checked in (Dec 30 2026 evening: after the first deploy no community had a photo
+ * for renters, and the public page is what people see). A community with NO photo a renter can see comes before
+ * one that already has a photo back; inside each group it is one photo per community in turn (its next unread
+ * one, in showing order; within a community a photo that failed before goes behind the ones not tried yet). So a community whose
+ * first photo shows its sign gets its second photo checked right away instead of a full lap later.
+ * `photos` comes in showing order. Gives back photo ids.
+ */
+export function signReadOrder(
+  photos: readonly (SignedPhoto & { id: number; communityId: number; signTries: number })[],
+  communities: ReadonlyMap<number, { name: string | null; address?: string | null }>,
+): number[] {
+  const visible = new Set<number>();
+  const waiting = new Map<number, { id: number; tries: number }[]>();
+  for (const photo of photos) {
+    if (photo.signReadAt) {
+      const community = communities.get(photo.communityId);
+      // A photo of a community we cannot name is never shown to renters, so it does not count as a photo back.
+      if (community && signGivesAway(photo.signWords, community) === null) visible.add(photo.communityId);
+      continue;
+    }
+    if (photo.signTries >= SIGN_MAX_TRIES) continue;
+    const list = waiting.get(photo.communityId) ?? [];
+    list.push({ id: photo.id, tries: photo.signTries });
+    waiting.set(photo.communityId, list);
+  }
+  const order: { id: number; hasPhoto: boolean; turn: number; tries: number }[] = [];
+  for (const [communityId, list] of Array.from(waiting.entries())) {
+    // Inside a community: the ones not tried yet in showing order, then the ones that failed before.
+    list.map((item, index) => ({ ...item, index })).sort((a, b) => a.tries - b.tries || a.index - b.index)
+      .forEach((item, turn) => order.push({ id: item.id, hasPhoto: visible.has(communityId), turn, tries: item.tries }));
+  }
+  return order.sort((a, b) => Number(a.hasPhoto) - Number(b.hasPhoto) || a.turn - b.turn || a.tries - b.tries || a.id - b.id).map((item) => item.id);
+}
+
+/** "about 40 minutes", "about 3 hours", "about 2 days". */
+function aboutHowLong(hours: number): string {
+  if (hours < 1) return `about ${Math.max(5, Math.ceil((hours * 60) / 5) * 5)} minutes`;
+  if (hours < 36) { const whole = Math.ceil(hours); return `about ${whole} ${whole === 1 ? "hour" : "hours"}`; }
+  const days = Math.ceil(hours / 24);
+  return `about ${days} days`;
+}
+
+/**
+ * How long is left, from the last hour's pace. An estimate and said as one: a photo that shows a sign means that
+ * community needs another photo checked, so "every community has a photo back" can take a little longer.
+ */
+export function signTimeLeftLine(counts: SignCounts): string | null {
+  if (!counts.waiting) return null;
+  if (!counts.readLastHour) return "None was checked in the last hour, so there is no pace to go by yet.";
+  const pace = `At the last hour's pace (${counts.readLastHour.toLocaleString("en-US")} checked)`;
+  const all = aboutHowLong(counts.waiting / counts.readLastHour);
+  if (!counts.communitiesWaiting) return `${pace}, every photo is checked in ${all}.`;
+  return `${pace}, every community has a photo back in ${aboutHowLong(counts.communitiesWaiting / counts.readLastHour)} and every photo is checked in ${all}.`;
 }
 
 /** One sentence for the owner's page. */
@@ -175,5 +242,7 @@ export function signCountsLine(counts: SignCounts): string {
   if (counts.unreadable) parts.push(`${counts.unreadable.toLocaleString("en-US")} could not be read and ${counts.unreadable === 1 ? "stays" : "stay"} kept from renters.`);
   if (counts.firstPhotoHeld) parts.push(`${counts.firstPhotoHeld.toLocaleString("en-US")} ${counts.firstPhotoHeld === 1 ? "community's first photo was" : "communities' first photos were"} one of those.`);
   if (counts.communitiesWithNone) parts.push(`${counts.communitiesWithNone.toLocaleString("en-US")} ${counts.communitiesWithNone === 1 ? "community has" : "communities have"} no photo renters can see right now.`);
+  const left = signTimeLeftLine(counts);
+  if (left) parts.push(left);
   return parts.join(" ");
 }

@@ -243,7 +243,7 @@ describe("with a Gmail sender connected, the Mac has no part in sending cards", 
     expect(asked.cards).toBeUndefined();
     expect(w.cards[0].handedAt).toBeNull();
     w.cards[0].handedAt = at(MINUTE);
-    const told = (await handleMacCall(macDoor(w, true), MAC_KEY, JSON.stringify({ do: "report", sent: [], failed: [], held: [], received: [], cardsSent: [w.cards[0].id] }), at(2 * MINUTE))).json;
+    const told = (await handleMacCall(macDoor(w, true), MAC_KEY, JSON.stringify({ do: "report", sent: [], failed: [], held: [], notLeft: [], unsure: [], received: [], cardsSent: [w.cards[0].id] }), at(2 * MINUTE))).json;
     expect(told.cards).toBeUndefined();
     expect(w.cards[0].status).toBe("approved");
     w.cards[0].handedAt = null;
@@ -256,7 +256,7 @@ describe("with a Gmail sender connected, the Mac has no part in sending cards", 
     w.cards.length = 0;
     const list = w.messages.find((item) => item.id === jamie.list.id)!;
     Object.assign(list, { status: "approved", handedAt: NOON });
-    const answer = (await handleMacCall(macDoor(w, true), MAC_KEY, JSON.stringify({ do: "report", sent: [list.id], failed: [], held: [], received: [] }), at(MINUTE))).json;
+    const answer = (await handleMacCall(macDoor(w, true), MAC_KEY, JSON.stringify({ do: "report", sent: [list.id], failed: [], held: [], notLeft: [], unsure: [], received: [] }), at(MINUTE))).json;
     expect(answer.sent).toBe(1);
     expect(w.cards.map((card) => [card.community, card.status])).toEqual([["The Oaks", "approved"]]);
   });

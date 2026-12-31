@@ -15,6 +15,7 @@ import { officeSummary } from "../shared/apartmentsOffice";
 import { CLOSED_WEEK, TOUR_HOURS } from "../shared/apartmentsRobotTimes";
 import { SEND_MODES, type SendMode } from "../shared/apartmentsRobotSend";
 import { macWatch } from "../shared/apartmentsRobotWatch";
+import { PHONE_FINE, afterNotLeft, phoneNotice, watchWithPhone, type PhoneState } from "../shared/apartmentsRobotPhone";
 import { deskAct, openRobotThread, robotReceive, runRobotRound, type RobotStore } from "../server/apartmentsRobotDesk";
 import type { MacStore } from "../server/apartmentsRobotMac";
 import { approveLive, dropLive, handOutLive, switchRobot, takeBackLive, takeReportLive } from "../server/apartmentsRobotSend";
@@ -75,7 +76,12 @@ function world() {
   // How long ago "the Mac" last asked. 0 = just now; the walkthrough makes it go quiet to look at the notice.
   const macQuiet = { minutes: 0 };
   const macStatus = () => ({ connected: true, seenAt: new Date(clock.at - macQuiet.minutes * 60_000).toISOString() });
-  const watch = () => macWatch({ mode: state.mode, send: state.mode === "live" ? state.send : "off", mac: macStatus(), threads: [...threads.values()], lines: messages, now: now() });
+  // What the site knows about his phone passing texts to the Mac (queue item 31). The walkthrough makes two texts "not leave" to look at the line.
+  const phone = { state: PHONE_FINE as PhoneState };
+  const watch = () => {
+    const send = state.mode === "live" ? state.send : ("off" as const);
+    return watchWithPhone(macWatch({ mode: state.mode, send, mac: macStatus(), threads: [...threads.values()], lines: messages, now: now() }), phoneNotice({ mode: state.mode, send, state: phone.state, now: now() }));
+  };
   const desk = () => {
     const list = [...threads.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).map((row) => ({ ...deskView(row, messages.filter((line) => line.threadId === row.id), NAMES), cards: [] }));
     return { mode: state.mode, mac: macStatus(), watch: watch(), send: state.mode === "live" ? state.send : ("off" as const), rules: { from: ROBOT_HOURS.from, until: ROBOT_HOURS.until, startsPerDay: ROBOT_MAX_STARTS_PER_DAY, nudges: ROBOT_MAX_NUDGES }, needsYou: list.reduce((sum, thread) => sum + thread.needsYou, 0), threads: list, cardMode: "off" as const };
@@ -83,10 +89,10 @@ function world() {
   /** What the Mac would do: ask, and say every text it was handed went. Nothing is sent anywhere. */
   const macRound = async () => {
     const handed = await handOutLive({ desk: store, mac }, now());
-    if (handed.texts.length) await takeReportLive({ desk: store, mac }, { do: "report", sent: handed.texts.map((text) => text.id), failed: [], held: [], received: [] }, now(), robotReceive);
+    if (handed.texts.length) await takeReportLive({ desk: store, mac }, { do: "report", sent: handed.texts.map((text) => text.id), failed: [], held: [], notLeft: [], unsure: [], received: [] }, now(), robotReceive);
     return handed.texts.length;
   };
-  return { store, mac, state, clock, now, desk, messages, macRound, macQuiet, watch };
+  return { store, mac, state, clock, now, desk, messages, macRound, macQuiet, watch, phone };
 }
 
 const problems: string[] = [];
@@ -217,6 +223,18 @@ for (const width of [1440, 1024, 390]) {
   expectThat((await page.locator("[data-robot-watch]").innerText()).includes("Replies from renters are not being read."), "a quiet Mac with nothing waiting should say replies are not being read");
   await shot("mac-quiet-replies");
   w.macQuiet.minutes = 0;
+
+  // His phone stops passing texts to the Mac (queue item 31): two texts in a row did not leave. The Mac itself is asking on time.
+  w.phone.state = afterNotLeft(afterNotLeft(PHONE_FINE, w.now()), w.now());
+  await openTab();
+  await page.waitForSelector('[data-robot-watch="phone"]');
+  const phoneLine = await page.locator("[data-robot-watch]").innerText();
+  expectThat(phoneLine.includes("Your phone is not passing texts to this Mac.") && phoneLine.includes("Text Message Forwarding"), "two texts that did not leave should tell Peter his phone is not passing texts, and how to turn it on");
+  expectThat(!/\+1\d{10}|\$\d/.test(phoneLine), "the phone line holds no number and no figure");
+  await shot("phone-not-passing-texts");
+  w.phone.state = PHONE_FINE;
+  await openTab();
+  expectThat((await page.locator("[data-robot-watch]").count()) === 0, "the phone line goes away once a text leaves");
 
   // They answer; the list text is a new draft with the long community name. "Throw away" leaves the conversation where it was.
   w.clock.at += 2 * 60_000;

@@ -14,6 +14,12 @@ import {
   estimateCommission,
   hiddenTitle,
   confirmedFor,
+  planBeds,
+  bathsInName,
+  bathsText,
+  presentFloorplan,
+  specialForSize,
+  specialSizes,
   matchesFilters,
   moveInSpecial,
   openPlanCount,
@@ -355,6 +361,80 @@ describe("filters", () => {
     expect(matchesFilters(apartment, { maxRent: 1100 })).toBe(false);
   });
 
+  it("\"confirmed\" means a floor plan of that size is on file, never a photo (queue item 24)", () => {
+    const photo = [{ url: "https://example.com/a.jpg" } as never];
+    // 4+ bedrooms: a photo and a rent for smaller homes confirm nothing.
+    expect(confirmedFor({ rentMin: 1200, rentByBeds: [{ beds: 1, from: 1200 }], planBeds: [1, 2], photos: photo }, { beds: 4 })).toBe(false);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], planBeds: [], photos: photo }, { beds: 4 })).toBe(false);
+    // A four-bedroom plan on file confirms the size, with a rent or not; a bigger one counts for "4+".
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], planBeds: [2, 4], photos: [] }, { beds: 4 })).toBe(true);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], planBeds: [5], photos: [] }, { beds: 4 })).toBe(true);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], planBeds: [0], photos: [] }, { beds: 0 })).toBe(true);
+    // With a budget too, the plan of that size needs a rent inside it: a plan with no rent is not enough.
+    expect(confirmedFor({ rentMin: null, rentByBeds: [], planBeds: [4], photos: photo }, { beds: 4, maxRent: 3000 })).toBe(false);
+    expect(confirmedFor({ rentMin: 1000, rentByBeds: [{ beds: 1, from: 1000 }, { beds: 4, from: 3100 }], planBeds: [1, 4], photos: photo }, { beds: 4, maxRent: 3000 })).toBe(false);
+    expect(confirmedFor({ rentMin: 1000, rentByBeds: [{ beds: 1, from: 1000 }, { beds: 4, from: 2900 }], planBeds: [1, 4], photos: [] }, { beds: 4, maxRent: 3000 })).toBe(true);
+    // A budget alone: a rent on file inside it.
+    expect(confirmedFor({ rentMin: null, rentByBeds: [{ beds: 2, from: 1800 }], planBeds: [2], photos: photo }, { maxRent: 1500 })).toBe(false);
+    expect(confirmedFor({ rentMin: null, rentByBeds: [{ beds: 2, from: 1400 }], planBeds: [2], photos: [] }, { maxRent: 1500 })).toBe(true);
+    // A second-chance box nobody is marked for yet: nothing is confirmed, whatever else is on file.
+    expect(confirmedFor({ rentMin: 1000, rentByBeds: [{ beds: 4, from: 2900 }], planBeds: [4], photos: photo }, { beds: 4, maxRent: 3000 }, true)).toBe(false);
+    expect(confirmedFor({ rentMin: 1000, rentByBeds: [], planBeds: [], photos: photo }, {}, true)).toBe(false);
+  });
+
+  it("the sizes on file come from the floor plans, each once, and reach the renter's card", () => {
+    const sizes = (list: number[]) => planBeds(list.map((beds) => ({ beds })));
+    expect(sizes([2, 1, 2, 0, 4, 1])).toEqual([0, 1, 2, 4]);
+    expect(sizes([])).toEqual([]);
+    expect(sizes([-1, 2.5, 12, 3])).toEqual([3]);
+  });
+
+  it("with a home size picked, \"Has a special\" does not count a special for other sizes (queue item 25)", () => {
+    expect(specialSizes("Half off two- and four-bedroom homes")).toEqual([2, 4]);
+    expect(specialSizes("6 weeks free on 1, 2 & 3 bedrooms")).toEqual([1, 2, 3]);
+    expect(specialSizes("$500 off 1 to 3 bedroom homes")).toEqual([1, 2, 3]);
+    expect(specialSizes("One month free on studios and 2BR")).toEqual([0, 2]);
+    expect(specialSizes("Up to 8 weeks free on select 2x2 homes")).toEqual([2]);
+    expect(specialSizes("1 month free, 2 bedrooms only")).toEqual([2]);
+    expect(specialSizes("$1,500 off your first month")).toEqual([]);
+    expect(specialSizes("12 month lease: 6 weeks free")).toEqual([]);
+    expect(specialSizes(null)).toEqual([]);
+    const special = "Half off two- and four-bedroom homes";
+    // The case found: a three-bedroom shown with a special for two- and four-bedroom homes.
+    expect(specialForSize(special, 3, [1, 2, 3])).toBe(false);
+    expect(specialForSize(special, 2, [1, 2, 3])).toBe(true);
+    expect(specialForSize(special, 4, [])).toBe(true);
+    // "3+" takes a bigger home only when this community has a floor plan of that size on file.
+    expect(specialForSize(special, 3, [3, 4])).toBe(true);
+    expect(specialForSize(special, 1, [1])).toBe(false);
+    // No size named: it is for every size. No size picked: any special counts. No special: never.
+    expect(specialForSize("6 weeks free", 3, [])).toBe(true);
+    expect(specialForSize(special, null, [])).toBe(true);
+    expect(specialForSize(null, null, [])).toBe(false);
+    const place = { ...toPublicApartment(fullRow(), "hidden"), specials: special, planBeds: [1, 2, 3], bedsMin: 1, bedsMax: 3 };
+    expect(matchesFilters(place, { special: true })).toBe(true);
+    expect(matchesFilters(place, { special: true, beds: 3 })).toBe(false);
+    expect(matchesFilters(place, { special: true, beds: 2 })).toBe(true);
+    expect(matchesFilters(place, { beds: 3 })).toBe(true);
+  });
+
+  it("bathrooms are shown as they are on file and never rounded up (queue item 25)", () => {
+    expect(bathsText(2.5)).toBe("2.5");
+    expect(bathsText(2.75)).toBe("2.75");
+    expect(bathsText(2.9)).toBe("2.75");
+    expect(bathsText(2)).toBe("2");
+    expect(bathsText(0)).toBeNull();
+    expect(bathsText(9)).toBeNull();
+    expect(bathsInName("Loft 2 Bed 2.5 Bath")).toBe("2.5");
+    expect(bathsInName("The Elm 2x2.5")).toBe("2.5");
+    expect(bathsInName("B2 - 2 Bedroom / 2 Bathrooms")).toBe("2");
+    expect(bathsInName("A1")).toBeNull();
+    expect(bathsInName("Plan 1250")).toBeNull();
+    const row = { name: "Loft 2 Bed 2.5 Bath", beds: 2, baths: "3", sqft: null, rentMin: null, rentMax: null, availableCount: null, availableFrom: null } as never;
+    expect(presentFloorplan(row).baths).toBe("2.5");
+    expect(presentFloorplan({ ...(row as object), name: "Loft" } as never).baths).toBe("3");
+  });
+
   it("a reward for residents who refer a friend is not shown as a move-in special", () => {
     expect(moveInSpecial("Residents earn $500 for referring a friend!")).toBeNull();
     expect(moveInSpecial("Refer a friend and get a $500 gift card")).toBeNull();
@@ -364,7 +444,9 @@ describe("filters", () => {
     expect(moveInSpecial("6 weeks free. Residents: refer a friend for $300.")).toBe("6 weeks free.");
     expect(moveInSpecial("🥰Refer a friend receive $500 off your rent!🤑")).toBeNull();
     expect(moveInSpecial("From discounted rent to waived fees, our offers make moving in even more rewarding.")).toBeNull();
-    for (const real of ["MOVE IN SPECIAL", "Look & Lease Special", "**DECEMBER MOVE-IN SPECIAL**", "Receive 1 Month FREE + Tour & Apply within 24 hrs to receive an additional ½ Month FREE!", "FREE RENT UNTIL 2027 & $600 MOVING CREDIT ON US!", "One Month Free!", "Enjoy Waived Application and Admin Fees with 4 Weeks Free"]) expect(moveInSpecial(real)).toBe(real);
+    // A headline with no offer in it is not a special (queue item 25): nothing a renter can use is in it.
+    for (const empty of ["MOVE IN SPECIAL", "Look & Lease Special", "**DECEMBER MOVE-IN SPECIAL**", "December 2026 Move-In Special", "Specials on select 2 bedroom homes", "Ask about our 2x2 special"]) expect(moveInSpecial(empty)).toBeNull();
+    for (const real of ["**DECEMBER MOVE-IN SPECIAL** 6 weeks free", "Half off two- and four-bedroom homes", "$500 off select 2 bedroom homes", "Receive 1 Month FREE + Tour & Apply within 24 hrs to receive an additional ½ Month FREE!", "FREE RENT UNTIL 2027 & $600 MOVING CREDIT ON US!", "One Month Free!", "Enjoy Waived Application and Admin Fees with 4 Weeks Free"]) expect(moveInSpecial(real)).toBe(real);
     expect(moveInSpecial("  ")).toBeNull();
     expect(moveInSpecial(null)).toBeNull();
     expect(toPublicApartment(fullRow({ specials: "Refer a friend, get $500" }), "named").specials).toBeNull();

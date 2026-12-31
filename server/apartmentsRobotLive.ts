@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
-import { apartmentCommunities, apartmentInquiries, apartmentPhotos, apartmentRobotMessages, apartmentRobotThreads, dealTeamAllowlist, type ApartmentRobotThread } from "../drizzle/schema";
+import { apartmentCommunities, apartmentFloorplans, apartmentInquiries, apartmentPhotos, apartmentRobotMessages, apartmentRobotThreads, dealTeamAllowlist, type ApartmentRobotThread } from "../drizzle/schema";
 import { conversationSoFar, escortOnly } from "../shared/apartmentsRobot";
 import { ROBOT_SETTING, robotListFor, robotMode, robotTakesLead, type DeskCommunity, type RobotMode } from "../shared/apartmentsRobotDesk";
 import { isRealRenter } from "../shared/apartmentsRobotSend";
@@ -54,7 +54,14 @@ export function robotDbStore(db: Db): RobotStore {
     }).from(apartmentCommunities).where(and(eq(apartmentCommunities.status, "live"), eq(apartmentCommunities.market, market))).limit(6000);
     const withPhotos = new Set((await db.selectDistinct({ communityId: apartmentPhotos.communityId }).from(apartmentPhotos).where(eq(apartmentPhotos.active, true))).map((row) => row.communityId));
     const pin = (value: string | null) => { const number = value === null || value.trim() === "" ? Number.NaN : Number(value); return Number.isFinite(number) ? number : null; };
-    return rows.map(({ latText, lngText, ...row }) => ({ ...row, lat: pin(latText), lng: pin(lngText), hasPhotos: withPhotos.has(row.id) }));
+    // Floor plans on file (bedrooms and lowest rent only): a size or a rent counts as confirmed only from these.
+    const plans = new Map<number, Array<{ beds: number; rentMin: number | null }>>();
+    for (const plan of await db.select({ communityId: apartmentFloorplans.communityId, beds: apartmentFloorplans.beds, rentMin: apartmentFloorplans.rentMin }).from(apartmentFloorplans).innerJoin(apartmentCommunities, eq(apartmentCommunities.id, apartmentFloorplans.communityId)).where(and(eq(apartmentCommunities.status, "live"), eq(apartmentCommunities.market, market))).limit(60000)) {
+      const list = plans.get(plan.communityId) ?? [];
+      list.push({ beds: plan.beds, rentMin: plan.rentMin ?? null });
+      plans.set(plan.communityId, list);
+    }
+    return rows.map(({ latText, lngText, ...row }) => ({ ...row, lat: pin(latText), lng: pin(lngText), hasPhotos: withPhotos.has(row.id), plans: plans.get(row.id) ?? [] }));
   };
   return {
     mode: currentRobotMode,

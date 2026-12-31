@@ -80,6 +80,7 @@ import { BULK_MAX_ROWS, buildInquiryNote, isMarket, listPath, listTextMessage, m
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
 import { agentForLead, agentForTeamId, type DealsAgent } from "./dealsClientLinks";
 import { dealsPublicHeaders, isLiveDealSession } from "./dealsService";
+import { photoOkForRenters } from "../shared/apartmentsPhotoSigns";
 import { searchFubPeople, sendFubNote, sendToFub } from "./fub";
 
 /**
@@ -150,18 +151,27 @@ export function photoPath(photoId: number): string {
   return `/api/apartments/photo/${photoId}`;
 }
 
-async function extrasFor(db: Db, communityIds: readonly number[]) {
+/**
+ * Floor plans and photos for a set of communities. `renters` is given on the two renter routes: while the site hides
+ * names, a renter gets a photo only once the sign check has read it and found nothing that gives the community away
+ * (shared/apartmentsPhotoSigns.ts). The office routes leave it out: an agent sees every photo.
+ */
+async function extrasFor(db: Db, communityIds: readonly number[], renters?: { namesHidden: boolean; communities: readonly Pick<ApartmentCommunity, "id" | "name" | "address">[] }) {
   const floorplans = new Map<number, ApartmentFloorplan[]>();
   const photos = new Map<number, PublicPhoto[]>();
   if (!communityIds.length) return { floorplans, photos };
   const ids = [...communityIds];
   const [planRows, photoRows] = await Promise.all([
     db.select().from(apartmentFloorplans).where(inArray(apartmentFloorplans.communityId, ids)).orderBy(asc(apartmentFloorplans.beds), asc(apartmentFloorplans.rentMin)),
-    db.select({ id: apartmentPhotos.id, communityId: apartmentPhotos.communityId, caption: apartmentPhotos.caption, kind: apartmentPhotos.kind })
+    db.select({ id: apartmentPhotos.id, communityId: apartmentPhotos.communityId, caption: apartmentPhotos.caption, kind: apartmentPhotos.kind, signWords: apartmentPhotos.signWords, signReadAt: apartmentPhotos.signReadAt })
       .from(apartmentPhotos).where(and(inArray(apartmentPhotos.communityId, ids), eq(apartmentPhotos.active, true))).orderBy(asc(apartmentPhotos.sortOrder), asc(apartmentPhotos.id)),
   ]);
+  const named = renters?.namesHidden ? new Map(renters.communities.map((row) => [row.id, row])) : null;
   for (const row of planRows) floorplans.set(row.communityId, [...(floorplans.get(row.communityId) ?? []), row]);
-  for (const row of photoRows) photos.set(row.communityId, [...(photos.get(row.communityId) ?? []), { url: photoPath(row.id), caption: row.caption ?? null, kind: row.kind }]);
+  for (const row of photoRows) {
+    if (named && !photoOkForRenters(true, row, named.get(row.communityId) ?? { name: null })) continue;
+    photos.set(row.communityId, [...(photos.get(row.communityId) ?? []), { url: photoPath(row.id), caption: row.caption ?? null, kind: row.kind }]);
+  }
   return { floorplans, photos };
 }
 
@@ -335,7 +345,8 @@ export const apartmentsRouter = router({
     const reveal: RevealMode = who.list ? "named" : await revealMode();
     const rows = (await db.select().from(apartmentCommunities).where(eq(apartmentCommunities.status, "live"))).filter(shownToRenters);
     const chosen = picks ? picks.map((handle) => rows.find((row) => row.handle === handle)).filter((row): row is ApartmentCommunity => Boolean(row)) : rows;
-    const extras = await extrasFor(db, chosen.map((row) => row.id));
+    // A sent list names its communities, but the photos follow the site's own switch: one rule for every renter page.
+    const extras = await extrasFor(db, chosen.map((row) => row.id), { namesHidden: who.list ? (await revealMode()) === "hidden" : reveal === "hidden", communities: chosen });
     const apartments = chosen
       // The list carries three photos a card and no floor plans, only their summary: a price per bedroom count, how many are open and the day they
       // were checked (the detail query has the plans themselves); a sent list is short, so it carries everything.
@@ -368,7 +379,7 @@ export const apartmentsRouter = router({
     const who = input.list || input.p !== undefined ? await attribution(db, ctx.req, { list: input.list, p: input.p }) : null;
     if (who?.via === "agent-page" && !who.subscriber) throw new TRPCError({ code: "NOT_FOUND", message: AGENT_PAGE_CLOSED.sub });
     const reveal: RevealMode = who?.list ? "named" : await revealMode();
-    const extras = await extrasFor(db, [row.id]);
+    const extras = await extrasFor(db, [row.id], { namesHidden: who?.list ? (await revealMode()) === "hidden" : reveal === "hidden", communities: [row] });
     const apartment = toPublicApartment(row, reveal, { floorplans: extras.floorplans.get(row.id), photos: extras.photos.get(row.id) });
     return forRenter(who?.subscriber ? forSubscriberClient(apartment) : apartment);
   }),
@@ -1283,6 +1294,14 @@ export const apartmentsRouter = router({
      */
     /** Paying communities with no photo, and why (names and counts only). */
     photoGaps: adminProcedure.query(async () => photoGapStatus()),
+    /** The sign check (queue item 23): how many photos have been read for words and how many are kept from renters. Counts and one sentence only. */
+    photoSigns: adminProcedure.query(async () => (await import("./apartmentsPhotoSigns")).signStatus((await revealMode()) === "hidden")),
+    /** Reads a few more photos now instead of waiting for the next round. Reads our own copies only; opens no website. */
+    readPhotoSigns: adminProcedure.mutation(async () => {
+      const signs = await import("./apartmentsPhotoSigns");
+      const round = await signs.runDueSignPass({ budgetMs: signs.SIGN_PRESS_BUDGET_MS, limit: signs.SIGN_PRESS_LIMIT });
+      return { round: "skipped" in round ? { read: 0, failed: 0, left: true, busy: true } : { read: round.read, failed: round.failed, left: round.left, busy: false }, status: await signs.signStatus((await revealMode()) === "hidden") };
+    }),
     mapPins: adminProcedure.query(async () => mapPinStatus()),
     placeMapPins: adminProcedure.mutation(async () => placeMapPinsNow()),
     /** The two payment keys: whether each is saved and how it ends. Never a key. */

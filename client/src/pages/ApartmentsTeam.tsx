@@ -426,7 +426,7 @@ export function OfficeScreens() {
   const all = (catalog.data?.apartments ?? []) as LocatorApartment[];
   const matches = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return sortGrid(all.filter((apartment) => matchesFilters(apartment, filters) && (!term || `${apartment.named.name} ${apartment.named.address} ${apartment.city} ${apartment.areaLabel ?? ""} ${apartment.named.managementCompany ?? ""}`.toLowerCase().includes(term))), sort);
+    return sortGrid(all.filter((apartment) => matchesFilters(apartment, filters) && (!term || `${apartment.named.name} ${apartment.named.address} ${apartment.city} ${apartment.areaLabel ?? ""} ${apartment.named.managementCompany ?? ""} ${apartment.ref ?? ""}`.toLowerCase().includes(term))), sort);
   }, [all, filters, search, sort]);
 
   if (me.isLoading) return <main className="deals-light min-h-screen bg-background p-6 text-sm text-muted-foreground">Loading…</main>;
@@ -464,7 +464,7 @@ export function OfficeScreens() {
       {tab === "Communities" && <>
         <OfficeDashboard teamLead={me.data.teamLead} everyone={everyone} onEveryone={setEveryone} onOpen={setTab} paying={catalog.data && include === "paying" ? all.length : null} />
         <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Input aria-label="Search by name or street" placeholder="Search name, street or management" value={search} onChange={(event) => { setSearch(event.target.value); setShown(PAGE); }} className="col-span-2 min-h-12 text-base" />
+          <Input aria-label="Search by name or street" placeholder="Search name, street, management or a renter's # number" value={search} onChange={(event) => { setSearch(event.target.value); setShown(PAGE); }} className="col-span-2 min-h-12 text-base" />
           <select aria-label="Market" className={selectClass} value={filters.market ?? ""} onChange={(event) => setFilters({ ...filters, market: (event.target.value || null) as ApartmentMarket | null })}><option value="">All areas</option>{APARTMENT_MARKETS.map((market) => <option key={market} value={market}>{APARTMENT_MARKET_LABELS[market]}</option>)}</select>
           <select aria-label="Which communities" className={selectClass} value={include} onChange={(event) => setInclude(event.target.value as "paying" | "all")}><option value="paying">{subscriber ? "My pay on file" : "Pay on file"}</option><option value="all">{subscriber ? "All communities" : "All, with drafts"}</option></select>
         </div>

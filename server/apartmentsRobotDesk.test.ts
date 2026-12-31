@@ -4,7 +4,7 @@ import type { ApartmentRobotMessage, ApartmentRobotThread } from "../drizzle/sch
 import { APARTMENTS_CONSENT_TEXT } from "../shared/apartments";
 import { ROBOT_MAX_NUDGES, ROBOT_MAX_STARTS_PER_DAY, NOTHING_KNOWN } from "../shared/apartmentsRobot";
 import {
-  ROBOT_MODES, ROBOT_PRACTICE_LINK, SANDBOX_PHONES, deskView, handBack, inTheirArea, knownFromForm, knownOf, isSandboxPhone, listNoteForPeter, nextOpening, robotListFor, robotMode, robotTakesLead, seesRobotDesk, startsToday, tourTimeText, wantsFromWords,
+  ROBOT_MODES, ROBOT_PRACTICE_LINK, SANDBOX_PHONES, deskConfirmed, deskView, handBack, inTheirArea, knownFromForm, knownOf, isSandboxPhone, listNoteForPeter, nextOpening, robotListFor, robotMode, robotTakesLead, seesRobotDesk, startsToday, tourTimeText, wantsFromWords,
   type DeskCommunity, type DeskLead, type ListPick, type RobotMode,
 } from "../shared/apartmentsRobotDesk";
 import { CLOSED_WEEK, openTimesFrom, readOpenWeek } from "../shared/apartmentsRobotTimes";
@@ -379,6 +379,33 @@ describe("the robot's list", () => {
   const all = [c(1, { rentMin: 900, bedsMax: 2 }), c(2, { rentMin: 1500, bedsMax: 3, sendPercent: 100 }), c(3, { rentMin: 1100, bedsMax: 1, sendPercent: 150 }), c(4, { sendPercent: 75 }), c(5, { rentMin: 2500, bedsMax: 3, sendPercent: 200 }), c(6, { rentMin: 1000, bedsMax: 2, sendPercent: 50 })];
   const names = (pick: ListPick) => pick.names;
 
+  it("says a size or a rent fits only when a floor plan on file says so (queue item 24)", () => {
+    // Four places kept for "4 bedrooms" because nothing is on file about them: the list goes out, but nothing is called a fit.
+    const blank = [c(1, { sendPercent: 100 }), c(2, { sendPercent: 90 }), c(3, { sendPercent: 80 }), c(4, { sendPercent: 70 })];
+    const none = robotListFor({ communityId: null, budget: null, beds: "4 bedrooms" }, blank);
+    expect(none.handles).toHaveLength(4);
+    expect(none).toMatchObject({ fits: false, confirmed: 0 });
+    expect(none.summary).toBe("4 bed; that size is on file for 0 of 4 (not confirmed for the rest: check before you promise one)");
+    // One of them has a four-bedroom plan on file: the list may say it is built from what they said, and Peter is told how many.
+    const one = robotListFor({ communityId: null, budget: null, beds: "4" }, [c(1, { sendPercent: 100, plans: [{ beds: 4, rentMin: null }] }), ...blank.slice(1)]);
+    expect(one).toMatchObject({ fits: true, confirmed: 1 });
+    expect(one.summary).toContain("that size is on file for 1 of 4");
+    // With a budget the plan of that size needs a rent inside it.
+    const priced = [c(1, { sendPercent: 100, bedsMax: 4, plans: [{ beds: 4, rentMin: 3400 }, { beds: 1, rentMin: 1100 }] }), c(2, { sendPercent: 90, plans: [{ beds: 4, rentMin: 2800 }] }), c(3, { sendPercent: 80, plans: [{ beds: 5, rentMin: 2950 }] })];
+    const within = robotListFor({ communityId: null, budget: 3000, beds: "4" }, priced);
+    expect(within).toMatchObject({ fits: true, confirmed: 2 });
+    expect(within.summary).toBe("4 bed; up to 3,000 a month; that size and rent is on file for 2 of 3 (not confirmed for the rest: check before you promise one)");
+    expect(robotListFor({ communityId: null, budget: 3000, beds: "4" }, priced.slice(1)).summary).toBe("4 bed; up to 3,000 a month; that size and rent is on file for all 2");
+    // Nothing asked for: nothing is said about what is on file.
+    expect(robotListFor({ communityId: null, budget: null, beds: null }, priced)).toMatchObject({ fits: false, confirmed: 0, summary: "" });
+    expect(deskConfirmed({ rentMin: 900, plans: [] }, null, 1000)).toBe(true);
+    expect(deskConfirmed({ rentMin: 900, plans: [] }, 2, 1000)).toBe(false);
+    expect(deskConfirmed({ rentMin: null, plans: [{ beds: 2, rentMin: 0 }] }, null, 1000)).toBe(false);
+    expect(deskConfirmed({ rentMin: 900 }, null, null)).toBe(false);
+    // No figure with a dollar sign in what Peter reads.
+    expect(within.summary).not.toContain("$");
+  });
+
   it("keeps to their rent and bedrooms, puts what they asked about first and paying complexes next", () => {
     expect(names(robotListFor({ communityId: null, budget: null, beds: null }, all))).toEqual(["Place 5", "Place 3", "Place 2", "Place 4", "Place 6"]);
     expect(names(robotListFor({ communityId: null, budget: 1600, beds: "2 bedrooms" }, all))).toEqual(["Place 2", "Place 4", "Place 6", "Place 1"]);
@@ -406,8 +433,9 @@ describe("the robot's list", () => {
     expect(inTheirArea("", town)).toBeNull();
     const loose = robotListFor({ communityId: null, budget: 1500, beds: "2", area: "close to my job", baths: "2", move: "next month", farOut: false }, town);
     expect(loose.handles).toHaveLength(5);
-    expect(loose).toMatchObject({ fits: true });
-    expect(loose.summary).toBe('2 bed; 2 bath (not on file, so not filtered); up to 1,500 a month; where: "close to my job" (could not be matched to a part of town, so not filtered); moving: next month');
+    // Nothing is on file for any of them, so the list is not called a fit (queue item 24) and Peter is told so.
+    expect(loose).toMatchObject({ fits: false, confirmed: 0 });
+    expect(loose.summary).toBe('2 bed; 2 bath (not on file, so not filtered); up to 1,500 a month; where: "close to my job" (could not be matched to a part of town, so not filtered); moving: next month; that size and rent is on file for 0 of 5 (not confirmed for the rest: check before you promise one)');
     expect(robotListFor({ communityId: null, budget: null, beds: null, area: "near stone oak" }, town)).toMatchObject({ fits: false });
     expect(robotListFor({ communityId: null, budget: null, beds: null }, town)).toMatchObject({ fits: false, summary: "" });
     expect(robotListFor({ communityId: null, budget: null, beds: null, area: "north", move: "next year", farOut: true }, town).summary).toBe('where: "north"; moving: next year (far out, low priority)');

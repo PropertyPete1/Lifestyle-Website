@@ -330,6 +330,13 @@
       "when": 1798526426595,
       "tag": "0046_apartment_robot_cards",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "5",
+      "when": 1798664091190,
+      "tag": "0047_apartment_photo_signs",
+      "breakpoints": true
     }
   ]
 }

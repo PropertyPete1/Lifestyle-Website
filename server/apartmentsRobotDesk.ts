@@ -114,7 +114,7 @@ export async function robotReceive(store: RobotStore, threadId: number, text: st
   const before = await store.lines(threadId);
   await store.addLines(threadId, [{ direction: "in", kind: "text", body, why: null, status: "received", counts: false }], now);
   await store.updateThread(threadId, { lastInAt: now });
-  const step = robotOnReply(toRobotThread({ ...row, lastInAt: now }, lead, before, now), body, openTimes);
+  const step = robotOnReply(toRobotThread({ ...row, lastInAt: now }, lead, before, now), body, openTimes, undefined, now);
   // A paused conversation still hears "stop" (and their own "start"); anything else is kept and waits for Peter.
   if (row.paused && !step.optOut && !step.optIn) return { ok: true };
   await write(store, { ...row, lastInAt: now }, step, now, "reply", before);

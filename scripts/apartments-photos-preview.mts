@@ -11,6 +11,7 @@ import type { ApartmentCommunity } from "../drizzle/schema";
 import { toLocatorApartment } from "../shared/apartments";
 import { officeSummary } from "../shared/apartmentsOffice";
 import { photoGaps } from "../shared/apartmentsPhotoGaps";
+import { signCountsLine, type SignCounts } from "../shared/apartmentsPhotoSigns";
 
 const out = process.argv[2] ?? ".";
 const base = process.env.PREVIEW_URL ?? "http://localhost:5199";
@@ -20,6 +21,9 @@ const gaps = photoGaps(
   names.map((name, index) => ({ id: index + 1, name, websiteUrl: index === 4 ? null : "https://www.sample-community.com/", photos: index === 11 ? 9 : 0 })),
   { "1": { why: "bot_check", day: "2026-12-28" }, "2": { why: "bot_check", day: "2026-12-28" }, "3": { why: "bot_check", day: "2026-12-28" }, "4": { why: "blocked_by_robots", day: "2026-12-28" }, "6": { why: "none_found", day: "2026-12-28" }, "7": { why: "none_usable", day: "2026-12-28" }, "8": { why: "unavailable", day: "2026-12-28" }, "9": { why: "left_the_site", day: "2026-12-28" } },
 );
+// The sign check, with made-up counts: 40 photos, 12 read at first, 10 more each press.
+let signsRead = 12;
+const signs = () => { const counts: SignCounts = { photos: 40, read: Math.min(40, signsRead), held: 2, waiting: Math.max(0, 40 - signsRead), unreadable: 0, communitiesWithNone: 3, firstPhotoHeld: 1 }; return { counts, line: signCountsLine(counts), namesHidden: true }; };
 const rows = names.slice(0, 3).map((name, index) => ({
   id: index + 1, handle: (index + 1).toString(16).padStart(16, "0"), name, managementCompany: "Sample Management", address: `${1200 + index} Example Pkwy`, city: "San Antonio", state: "TX", zip: "78258", market: "san-antonio", areaLabel: "Stone Oak",
   lat: null, lng: null, websiteUrl: "https://www.sample-community.com/", phone: null, yearBuilt: 2015, bedsMin: 1, bedsMax: 3, rentMin: 1100 + index * 100, rentMax: 2200, sqftMin: null, sqftMax: null, amenities: null, petPolicy: null, specials: null, specialsUpdatedAt: null,
@@ -35,6 +39,7 @@ const small = await sharp({ create: { width: 320, height: 200, channels: 3, back
 const problems: string[] = [];
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined });
 for (const width of [1440, 1024, 390]) {
+  signsRead = 12;
   const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
   const seen = new Set<string>();
   let photos = [
@@ -52,6 +57,8 @@ for (const width of [1440, 1024, 390]) {
       seen.add(path);
       if (path === "apartments.admin.billingKeys") return ok({ secretKey: null, webhookSecret: null, open: false, webhookPath: "/api/apartments/billing/webhook" });
       if (path === "apartments.admin.photoGaps") return ok(gaps);
+      if (path === "apartments.admin.photoSigns") return ok(signs());
+      if (path === "apartments.admin.readPhotoSigns") { signsRead += 10; return ok({ round: { read: 10, failed: 0, left: true, busy: false }, status: signs() }); }
       if (path.startsWith("apartments.admin.")) return { error: superjson.serialize({ message: "preview", code: -32004, data: { code: "NOT_FOUND", httpStatus: 404 } }) };
       if (path === "apartments.locator.me") return ok({ name: "Steven Example", firstName: "Steven", email: "steven@example.com", phoneE164: "+12105550100", fubLinked: true, teamLead: true, broker: false, books: true, linkPath: "/apartments/u/steven" });
       if (path === "apartments.locator.catalog") return ok({ apartments: rows.map((row) => toLocatorApartment(row)), total: 3, withoutPay: 0 });
@@ -83,6 +90,14 @@ for (const width of [1440, 1024, 390]) {
   expectThat(/never gets around/.test(await page.locator('[data-photo-gap-group="bot_check"]').innerText()), "it must say the check is never worked around");
   for (const key of ["asked_not_to", "no_website", "wrong_address", "none_found", "none_usable", "no_answer", "not_read_yet"]) expectThat((await page.locator(`[data-photo-gap-group="${key}"]`).count()) === 1, `the group ${key} should show`);
   expectThat(!/\d+\s?%|\$\d|https?:/.test(said), "no pay figure and no web address belongs on this part of the page");
+  // The sign check: where it stands in one sentence, and a button that checks ten more.
+  const signLine = () => page.locator('[data-photo-signs-line="true"]').innerText();
+  expectThat(/12 of 40 photos have been checked for signs\. 2 show a name, a street number, a phone number or a web address and are kept from renters\. 28 are still waiting/.test(await signLine()), "the sign check should say where it stands");
+  await page.click('[data-photo-signs-read="true"]');
+  await page.waitForSelector('[data-photo-signs-said="true"]');
+  expectThat(/Checked 10 more\. More are waiting\./.test(await page.locator('[data-photo-signs-said="true"]').innerText()), "the button should say what it did");
+  expectThat(/22 of 40 photos/.test(await signLine()), "the count should move after a press");
+  expectThat(!/\d+\s?%|\$\d|https?:/.test(await page.locator("[data-photo-signs]").innerText()), "no pay figure and no web address belongs in the sign check");
   await notWide("owner photos");
   await section.screenshot({ path: `${out}/photos-owner-${width}.png` });
 

@@ -1,3 +1,4 @@
+import { bathsInName, bathsText } from "../shared/apartments";
 /**
  * Reading a community's own public website (Dec 21, 2026): its photos, floor
  * plans and current special. Everything here is pure: text in, facts out, so
@@ -198,7 +199,10 @@ function offerAvailability(offer: Record<string, unknown> | undefined): { availa
 const saneRent = (n: number | null) => (n !== null && n >= 300 && n <= 20000 ? Math.round(n) : null);
 const saneSqft = (n: number | null) => (n !== null && n >= 150 && n <= 6000 ? Math.round(n) : null);
 const saneBeds = (n: number | null) => (n !== null && n >= 0 && n <= 6 ? Math.round(n) : null);
-const bathText = (n: number | null) => (n !== null && n > 0 && n <= 6 ? String(Math.round(n * 2) / 2) : null);
+// Never rounded up: 2.5 baths stays 2.5 (it once showed as 3).
+const bathText = (n: number | null) => bathsText(n);
+/** A bath count stated in words: "2.5 baths", "2 BA". The number is read whole, so "2.75 bath" is never taken as 5. */
+const BATHS_SAID = /(?<![\d.])(\d(?:\.\d{1,2})?)\s*(?:bath(?:room)?s?|ba)\b/i;
 
 function offerPrices(object: Record<string, unknown>): { min: number | null; max: number | null } {
   const prices: number[] = [];
@@ -231,6 +235,17 @@ const cleanPlanName = (raw: string) => decodeEntities(raw).replace(/\s+/g, " ").
 type UnitSeen = { name: string; beds: number; baths: string | null; sqft: number | null; rentMin: number | null; rentMax: number | null; openNow: boolean; from: string | null; stated: number | null };
 
 /** One plan from the units a site lists under it: the lowest and highest rent, how many are listed, and when the first one opens. */
+/**
+ * Baths from a page's own data. A full and a partial count together are full plus a half each (2 full and 1 half is
+ * 2.5, not the 3 a "total" of rooms would say); otherwise the total as stated.
+ */
+function jsonLdBaths(object: Record<string, unknown>): string | null {
+  const full = num(valueOf(object.numberOfFullBathrooms));
+  const partial = num(valueOf(object.numberOfPartialBathrooms));
+  if (full !== null && partial !== null && full >= 0 && partial >= 0 && partial <= 4) return bathText(full + partial * 0.5);
+  return bathText(num(valueOf(object.numberOfBathroomsTotal)) ?? full);
+}
+
 function plansFromUnits(units: UnitSeen[]): SiteFloorplan[] {
   const groups = new Map<string, UnitSeen[]>();
   for (const unit of units) { const key = `${planNameKey(unit.name)}|${unit.beds}`; groups.set(key, [...(groups.get(key) ?? []), unit]); }
@@ -292,7 +307,7 @@ export function findEmbeddedFloorplans(html: string, now: number = Date.now()): 
 
   const plans: SiteFloorplan[] = [];
   const nearby = (from: number) => visibleText(html.slice(from, from + 6_000)).replace(/\s+/g, " ").slice(0, 600);
-  const bathsIn = (text: string) => bathText(num(/(\d(?:\.5)?)\s*(?:bath(?:room)?s?|ba)\b/i.exec(text)?.[1]));
+  const bathsIn = (text: string) => bathText(num(BATHS_SAID.exec(text)?.[1]));
   const sqftIn = (text: string) => saneSqft(num(/(\d[\d,]{2,5})\s*(?:sq\.?\s*ft\.?|square feet|sf)\b/i.exec(text)?.[1]));
 
   // Cards tagged with a title, a bedroom count and a price range.
@@ -331,7 +346,9 @@ export function findEmbeddedFloorplans(html: string, now: number = Date.now()): 
 export function findFloorplans(html: string, now: number = Date.now()): SiteFloorplan[] {
   const plans: SiteFloorplan[] = [];
   const seen = new Set<string>();
-  const add = (plan: SiteFloorplan) => {
+  const add = (found: SiteFloorplan) => {
+    // What the plan's own name says about baths wins over a count kept beside it.
+    const plan = { ...found, baths: bathsInName(found.name) ?? found.baths };
     const key = `${plan.name.toLowerCase()}|${plan.beds}|${plan.sqft ?? ""}`;
     if (seen.has(key) || plans.length >= SITE_FLOORPLAN_LIMIT) return;
     seen.add(key);
@@ -347,7 +364,7 @@ export function findFloorplans(html: string, now: number = Date.now()): SiteFloo
     const offers = Array.isArray(object.offers) ? object.offers[0] : object.offers;
     add({
       name, beds,
-      baths: bathText(num(valueOf(object.numberOfBathroomsTotal) ?? valueOf(object.numberOfFullBathrooms))),
+      baths: jsonLdBaths(object),
       sqft: saneSqft(num(valueOf(object.floorSize))),
       rentMin: prices.min, rentMax: prices.max !== prices.min ? prices.max : null,
       availableFrom: isoDate((offers as Record<string, unknown> | undefined)?.availabilityStarts ?? object.availabilityStarts),
@@ -379,7 +396,7 @@ export function findFloorplans(html: string, now: number = Date.now()): SiteFloo
   for (const line of visibleText(html).split("\n")) {
     if (line.length > 260) continue;
     const bedsMatch = /\b(studio)\b|(\d)\s*(?:bed(?:room)?s?|br|bd)\b/i.exec(line);
-    const bathsMatch = /(\d(?:\.5)?)\s*(?:bath(?:room)?s?|ba)\b/i.exec(line);
+    const bathsMatch = BATHS_SAID.exec(line);
     if (!bedsMatch || !bathsMatch) continue;
     const sqft = saneSqft(num(/(\d[\d,]{2,5})\s*(?:sq\.?\s*ft\.?|square feet|sf)\b/i.exec(line)?.[1]));
     const rents = Array.from(line.matchAll(/\$\s?(\d[\d,]{2,6})/g)).map((m) => saneRent(num(m[1]))).filter((n): n is number => n !== null);

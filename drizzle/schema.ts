@@ -849,6 +849,14 @@ export const apartmentPhotos = mysqlTable(
     width: int("width"),
     height: int("height"),
     active: boolean("active").default(true).notNull(),
+    /**
+     * The sign check (queue item 23, Dec 30 2026): the words a reading pass found in the picture, lowercase and
+     * space-joined ("" when it found none), and when it was read. While renters see no names, a photo is shown to
+     * them only once it has been read and its words do not give the community away. Agents always see every photo.
+     */
+    signWords: text("sign_words"),
+    signReadAt: timestamp("sign_read_at"),
+    signTries: int("sign_tries").default(0).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (t) => [index("idx_apartment_photos_community").on(t.communityId, t.sortOrder)]

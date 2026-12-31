@@ -121,6 +121,16 @@ export default function ApartmentsAdmin() {
   // An answer that is not the list (an older server during a deploy) is shown as "could not be loaded", never as a broken page.
   const gapsData = gapsAsked.data && Array.isArray(gapsAsked.data.groups) ? gapsAsked.data : undefined;
   const gaps = { data: gapsData, isError: gapsAsked.isError || (gapsAsked.isSuccess && !gapsData) };
+  /* The sign check: how many photos have been read for words, and how many are kept from renters. Counts only. */
+  const signs = trpc.apartments.admin.photoSigns.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const [signsSaid, setSignsSaid] = useState<string | null>(null);
+  const readSigns = trpc.apartments.admin.readPhotoSigns.useMutation({
+    onSuccess: (result) => {
+      setSignsSaid(result.round.busy ? "A round is already running. Look again in a minute." : `Checked ${result.round.read} more${result.round.failed ? `; ${result.round.failed} could not be read this time` : ""}. ${result.round.left ? "More are waiting." : "Nothing is waiting."}`);
+      utils.apartments.admin.photoSigns.setData(undefined, result.status);
+    },
+    onError: () => toast.error("That did not work. Try again in a minute."),
+  });
   const sheetWhen = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" }) : null);
   const shell = (children: React.ReactNode) => <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-admin="true">
     <header className="border-b border-border/70 px-4 py-4 sm:px-6"><p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Owner settings</p><p className="font-serif text-xl font-semibold text-foreground">{OFFICE_NAME}</p></header>
@@ -333,6 +343,14 @@ export default function ApartmentsAdmin() {
       <p className="mt-2 text-base text-muted-foreground">Each paying community's own page is read once a day and its photos are copied here. This lists the paying communities that still have no photo, and why. A page that checks its visitors are people is never worked around: it is listed, and another page of theirs is looked for.</p>
       <p className="mt-4 break-words text-lg font-semibold text-foreground" data-photo-gaps-count="true">{gaps.data ? `${gaps.data.withPhotos} of ${gaps.data.paying} paying communities have photos. ${gaps.data.without} have none.` : gaps.isError ? "This list could not be loaded. Reload the page." : "Loading…"}</p>
       {gaps.data && gaps.data.byHand > 0 && <p className="mt-1 break-words text-sm text-foreground">{gaps.data.byHand} of those cannot be filled by the daily read as things stand. Nothing for you to do: the daily build works through them, and each group below says how.</p>}
+      {signs.data && typeof signs.data.line === "string" && <div className="mt-5 rounded-2xl border border-border bg-card p-4" data-photo-signs={String(signs.data.counts.waiting)}>
+        <p className="break-words text-base font-semibold text-foreground">Signs in photos</p>
+        <p className="mt-1 break-words text-sm text-muted-foreground">While renters see no names, a photo reaches them only after it has been checked for words and shows no name, street number, phone number or web address. Agents in the office see every photo. It checks a few every five minutes by itself, the first photo of each community first.</p>
+        <p className="mt-3 break-words text-base text-foreground" data-photo-signs-line="true">{signs.data.line}</p>
+        {!signs.data.namesHidden && <p className="mt-1 break-words text-sm text-muted-foreground">Names are switched on for renters right now, so every photo is shown.</p>}
+        {signs.data.counts.waiting > 0 && <button type="button" disabled={readSigns.isPending} onClick={() => readSigns.mutate()} className="mt-4 min-h-12 rounded-full border border-border bg-background px-5 text-base font-semibold text-foreground disabled:opacity-60" data-photo-signs-read="true">{readSigns.isPending ? "Checking…" : "Check 10 more now"}</button>}
+        {signsSaid && <p className="mt-2 break-words text-sm text-foreground" role="status" data-photo-signs-said="true">{signsSaid}</p>}
+      </div>}
       {gaps.data?.groups.map((group) => <div key={group.key} className="mt-5 rounded-2xl border border-border bg-card p-4" data-photo-gap-group={group.key}>
         <p className="break-words text-base font-semibold text-foreground">{group.title} · {group.names.length}</p>
         <p className="mt-1 break-words text-sm text-muted-foreground">{group.help}</p>

@@ -1,4 +1,5 @@
 import type { ApartmentCommunity, ApartmentFloorplan, ApartmentPhoto } from "../drizzle/schema";
+import { refCode, sideOfTown, type SideOfTown } from "./apartmentsRef";
 
 /**
  * Apartments: the shapes each side is allowed to receive.
@@ -109,6 +110,10 @@ export type PublicPhoto = {
 
 export type PublicApartment = {
   handle: string;
+  /** "#A1274": a short reference a renter can quote, worked out from the handle alone. Never the name, the address or an id from a public source. */
+  ref: string;
+  /** "North", "Central" ...: the side of town, one word. Null when there is no position on file. */
+  side: SideOfTown | null;
   /** "Apartments in Stone Oak" while hidden, the real name once named. */
   title: string;
   city: string;
@@ -143,6 +148,8 @@ export type PublicApartment = {
   plansCheckedOn: string | null;
   /** The lowest rent on file for each bedroom count (0 = studio), fewest bedrooms first. Empty when no plan has a rent. */
   rentByBeds: Array<{ beds: number; from: number }>;
+  /** Every bedroom count (0 = studio) that has a floor plan on file, with a rent or not, fewest first. A size is only "confirmed" when it is in here. */
+  planBeds: number[];
   /** Floor plans the community's site says are open; null when no plan says either way. */
   openPlans: number | null;
 };
@@ -239,11 +246,29 @@ export function hiddenTitle(row: Pick<ApartmentCommunity, "areaLabel" | "city">)
   return `Apartments in ${place}`;
 }
 
+/**
+ * Bathrooms as text, never rounded up: "2.5" stays 2.5 (a loft described as 2.5 baths once showed 3). Halves and
+ * quarters are kept as written; anything finer is cut down to the quarter below. Null when it is not a bath count.
+ */
+export function bathsText(n: number | null | undefined): string | null {
+  if (n === null || n === undefined || !Number.isFinite(n) || n <= 0 || n > 6) return null;
+  const kept = Math.floor(n * 4 + 1e-9) / 4;
+  return kept > 0 ? String(kept) : null;
+}
+
+/** The bath count a floor plan's own name states ("Loft 2 Bed 2.5 Bath", "The Elm 2x2.5"), as written. Null when the name states none. */
+export function bathsInName(name: string | null | undefined): string | null {
+  const text = name ?? "";
+  const found = /(?<![\d.])(\d(?:\.\d{1,2})?)\s*-?\s*(?:bath(?:room)?s?|ba)\b/i.exec(text) ?? /(?<![\d.])[0-6]\s*x\s*(\d(?:\.\d{1,2})?)(?![\d.])/i.exec(text);
+  return found ? bathsText(Number(found[1])) : null;
+}
+
 export function presentFloorplan(row: ApartmentFloorplan): PublicFloorplan {
   return {
     name: row.name,
     beds: row.beds,
-    baths: row.baths ?? null,
+    // What the plan's own name says wins over a count kept beside it, so the two lines of a plan never disagree.
+    baths: bathsInName(row.name) ?? row.baths ?? null,
     sqft: row.sqft ?? null,
     rentMin: row.rentMin ?? null,
     rentMax: row.rentMax ?? null,
@@ -277,8 +302,55 @@ export function moveInSpecial(text: string | null | undefined): string | null {
   // Sentence by sentence: one about referring a friend is dropped, whatever it pays.
   const kept = (special.match(/[^.!?\n]+[.!?*]*\s*/g) ?? [special]).filter((part) => !/\brefer(?:s|red|ral|rals|ring)?\b|\bresident (?:reward|bonus)/i.test(part)).join("").trim();
   if (!kept) return null;
-  // What is left has to be an actual offer: an amount, something free, or a named special. Marketing with no offer is not one.
-  return /\d|\bfree\b|\bspecials?\b|\b(?:one|two|three|half)\b|½/i.test(kept) ? kept : null;
+  // What is left has to be an actual offer: an amount or something free. A headline with no offer in it ("**DECEMBER
+  // MOVE-IN SPECIAL**", "Look & Lease Special") tells a renter nothing and is not shown (outside review, Dec 30 2026);
+  // neither is marketing with no offer. A year or a size ("2026", "2 bedroom") is not an amount.
+  const amounts = kept.replace(/\b20\d\d\b/g, " ").replace(SIZE_PHRASE, " ").replace(/\b[1-5]\s*x\s*[1-4](?:\.5)?\b/gi, " ");
+  return /\d|\bfree\b|\b(?:one|two|three|half)\b|½/i.test(amounts) ? kept : null;
+}
+
+const SIZE_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5 };
+const SIZE_NUMBER = "(?:[1-5]|one|two|three|four|five)";
+/** "2 bedroom", "two- and four-bedroom", "1, 2 & 3 BR", "1 to 3 beds". */
+const SIZE_PHRASE = new RegExp(`(?<![\\d.,$])\\b(${SIZE_NUMBER}(?:\\s*-?\\s*(?:,|and|&|or|/|to|through|thru|-|–)\\s*(?:and\\s+|or\\s+)?${SIZE_NUMBER})*)\\s*-?\\s*(?:bed(?:room)?s?|br|bd)\\b`, "gi");
+
+/**
+ * The home sizes a special names (0 = studio), fewest first; empty when it names none, which means it is for every
+ * size. "Half off two- and four-bedroom homes" is [2, 4]; "1 to 3 bedrooms" is [1, 2, 3]; "2x2" is [2].
+ */
+export function specialSizes(text: string | null | undefined): number[] {
+  const special = text ?? "";
+  const sizes = new Set<number>();
+  if (/\bstudios?\b|\befficienc(?:y|ies)\b/i.test(special)) sizes.add(0);
+  for (const phrase of Array.from(special.matchAll(SIZE_PHRASE))) {
+    const parts = phrase[1].toLowerCase().split(new RegExp(`(${SIZE_NUMBER})`, "i")).filter((part) => part !== "");
+    let last: number | null = null;
+    let range = false;
+    for (const part of parts) {
+      const size = /^[1-5]$/.test(part) ? Number(part) : SIZE_WORDS[part];
+      if (size === undefined) { range = /^\s*(?:to|through|thru|-|–)\s*$/.test(part); continue; }
+      if (range && last !== null) for (let between = Math.min(last, size); between <= Math.max(last, size); between += 1) sizes.add(between);
+      sizes.add(size);
+      last = size;
+      range = false;
+    }
+  }
+  for (const shape of Array.from(special.matchAll(/(?<![\d.$,])\b([1-5])\s*x\s*[1-4](?:\.5)?\b/gi))) sizes.add(Number(shape[1]));
+  return Array.from(sizes).sort((a, b) => a - b);
+}
+
+/**
+ * Whether a community's special is one a renter who picked a home size can use. A special that names sizes counts
+ * only when it names the size picked, or a bigger one that this community has a floor plan for (the filter is
+ * "3+"); a special for two- and four-bedroom homes is not a special on a three-bedroom (outside review, Dec 30
+ * 2026). A special that names no size is for every size. With no size picked, any special counts.
+ */
+export function specialForSize(special: string | null | undefined, beds: number | null | undefined, sizesOnFile: readonly number[] = []): boolean {
+  if (!special) return false;
+  if (beds === null || beds === undefined) return true;
+  const named = specialSizes(special);
+  if (!named.length) return true;
+  return named.some((size) => size === beds || (size > beds && sizesOnFile.includes(size)));
 }
 
 export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, extras: PresentExtras = {}): PublicApartment {
@@ -288,6 +360,8 @@ export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, e
   const area = named ? null : areaCentre(lat, lng);
   return {
     handle: row.handle,
+    ref: refCode(row.handle),
+    side: sideOfTown(row.market, lat, lng),
     title: named ? row.name : hiddenTitle(row),
     city: row.city,
     state: row.state,
@@ -325,6 +399,7 @@ export function toPublicApartment(row: ApartmentCommunity, reveal: RevealMode, e
     moveInPerk: qualifiesForMoveInPerk(row),
     plansCheckedOn: plansCheckedOn(extras.floorplans ?? extras.summaryFloorplans ?? []),
     rentByBeds: rentByBeds(extras.floorplans ?? extras.summaryFloorplans ?? []),
+    planBeds: planBeds(extras.floorplans ?? extras.summaryFloorplans ?? []),
     openPlans: openPlanCount(extras.floorplans ?? extras.summaryFloorplans ?? []),
   };
 }
@@ -339,6 +414,11 @@ export function rentByBeds(plans: readonly Pick<ApartmentFloorplan, "beds" | "re
     if (seen === undefined || plan.rentMin < seen) lowest.set(plan.beds, plan.rentMin);
   }
   return Array.from(lowest.entries()).sort((a, b) => a[0] - b[0]).slice(0, RENT_BY_BEDS_MAX).map(([beds, from]) => ({ beds, from }));
+}
+
+/** The bedroom counts that have a floor plan on file (0 = studio), each once, fewest first. */
+export function planBeds(plans: readonly Pick<ApartmentFloorplan, "beds">[]): number[] {
+  return Array.from(new Set(plans.map((plan) => plan.beds).filter((beds) => Number.isInteger(beds) && beds >= 0 && beds <= 9))).sort((a, b) => a - b);
 }
 
 export function openPlanCount(plans: readonly Pick<ApartmentFloorplan, "availableCount" | "availableFrom">[], today: string = centralDate()): number | null {
@@ -392,16 +472,25 @@ export function qualifiesForMoveInPerk(row: Pick<ApartmentCommunity, "commission
 }
 
 /**
- * Whether a community is a confirmed match for what the renter picked, or only one "we can check": with a max rent
- * picked it needs a rent on file (for the bedrooms picked, when bedrooms are picked too); with nothing picked it
- * needs a photo or a rent. The page lists confirmed ones first and the rest under their own heading.
+ * Whether a community is a CONFIRMED match for what the renter picked, or only one "we can check". The word has to
+ * mean it (outside review, Dec 30 2026: "37 confirmed matches" for 4+ bedrooms while most cards said "Ask for floor
+ * plans"):
+ * - bedrooms picked: a floor plan of that size (or bigger, the filter is "4+") is on file;
+ * - bedrooms and a max rent: a floor plan of that size is on file with a rent inside the budget;
+ * - a max rent alone: a rent on file inside the budget;
+ * - a second-chance box ticked that no community is marked for yet (`unanswered`): nothing is confirmed, whatever else fits;
+ * - nothing picked: a photo or a rent on file.
+ * The page lists confirmed ones first and the rest under their own heading. A photo never confirms a size or a rent.
  */
-export function confirmedFor(apartment: Pick<PublicApartment, "rentMin" | "rentByBeds" | "photos">, filters: Pick<ApartmentFilters, "maxRent" | "beds">): boolean {
-  const beds = filters.beds;
-  if (filters.maxRent) {
-    if (beds !== null && beds !== undefined) return apartment.rentByBeds.some((entry) => entry.beds >= beds && entry.from <= filters.maxRent!);
-    return apartment.rentMin !== null || apartment.rentByBeds.length > 0;
+export function confirmedFor(apartment: Pick<PublicApartment, "rentMin" | "rentByBeds" | "photos"> & Partial<Pick<PublicApartment, "planBeds">>, filters: Pick<ApartmentFilters, "maxRent" | "beds">, unanswered: boolean = false): boolean {
+  if (unanswered) return false;
+  const beds = filters.beds ?? null;
+  const max = filters.maxRent || null;
+  if (beds !== null) {
+    if (max) return apartment.rentByBeds.some((entry) => entry.beds >= beds && entry.from <= max);
+    return (apartment.planBeds ?? apartment.rentByBeds.map((entry) => entry.beds)).some((size) => size >= beds);
   }
+  if (max) return (apartment.rentMin !== null && apartment.rentMin <= max) || apartment.rentByBeds.some((entry) => entry.from <= max);
   return apartment.photos.length > 0 || apartment.rentMin !== null || apartment.rentByBeds.length > 0;
 }
 
@@ -496,9 +585,10 @@ export type ApartmentFilters = {
 };
 
 /** Filters work on the public shape, so the renter's page and the locator's page filter the same way. */
-export function matchesFilters(apartment: Pick<PublicApartment, "market" | "city" | "bedsMin" | "bedsMax" | "rentMin" | "secondChance"> & Partial<Pick<PublicApartment, "moveInPerk" | "specials" | "rentByBeds">>, filters: ApartmentFilters): boolean {
+export function matchesFilters(apartment: Pick<PublicApartment, "market" | "city" | "bedsMin" | "bedsMax" | "rentMin" | "secondChance"> & Partial<Pick<PublicApartment, "moveInPerk" | "specials" | "rentByBeds" | "planBeds">>, filters: ApartmentFilters): boolean {
   if (filters.perk && !apartment.moveInPerk) return false;
-  if (filters.special && !apartment.specials) return false;
+  // "Has a special": with a home size picked, a special that names other sizes only does not count.
+  if (filters.special && !specialForSize(apartment.specials, filters.beds, apartment.planBeds ?? [])) return false;
   if (filters.market && apartment.market !== filters.market) return false;
   if (filters.city && apartment.city.toLowerCase() !== filters.city.toLowerCase()) return false;
   if (filters.beds !== null && filters.beds !== undefined) {

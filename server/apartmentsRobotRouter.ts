@@ -9,9 +9,10 @@ import { currentRobotMode, robotDbStore, robotDeskRows } from "./apartmentsRobot
 import { isRealRenter } from "../shared/apartmentsRobotSend";
 import { approveLine, dropLine, takeBackLine } from "./apartmentsRobotMac";
 import { approveLive, dropLive, takeBackLive } from "./apartmentsRobotSend";
-import { currentSendMode } from "./apartmentsRobotSendLive";
+import { currentPhoneState, currentSendMode } from "./apartmentsRobotSendLive";
 import { macDbStore, macKeyStatus } from "./apartmentsRobotMacLive";
 import { macWatch } from "../shared/apartmentsRobotWatch";
+import { phoneNotice, watchWithPhone } from "../shared/apartmentsRobotPhone";
 import { CARD_LABELS } from "../shared/apartmentsRobotCards";
 import { approveCard, cardView, dropCard, takeBackCard } from "./apartmentsRobotCards";
 import { cardDbStore, cardsForThreads, currentCardMode } from "./apartmentsRobotCardsLive";
@@ -68,7 +69,11 @@ export function makeRobotRouter(requireDesk: (req: Req) => Promise<unknown>) {
         /** Live only: how texts go (each waits for a tap, or on their own). Off in every other mode. */
         send,
         /** Live only: texts are ready and the Mac is not taking them, or replies are not being read. One plain line; no name, no number. */
-        watch: macWatch({ mode, send, mac, threads: rows, lines: rows.flatMap((row) => (lines.get(row.id) ?? []).map((line) => ({ ...line, threadId: row.id }))), now: new Date() }),
+        watch: watchWithPhone(
+          macWatch({ mode, send, mac, threads: rows, lines: rows.flatMap((row) => (lines.get(row.id) ?? []).map((line) => ({ ...line, threadId: row.id }))), now: new Date() }),
+          // His phone not passing texts to the Mac (queue item 31). Read only in live with a way of sending picked.
+          mode === "live" && send !== "off" ? phoneNotice({ mode, send, state: await currentPhoneState(), now: new Date() }) : null,
+        ),
         /** Guest cards that go out by themselves: off (and locked) until Peter's go. */
         cardMode,
         /** Approved guest cards that are not going anywhere (his Gmail not connected or quiet, or the Mac not reading texts). One plain line or null. */

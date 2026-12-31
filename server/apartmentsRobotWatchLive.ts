@@ -4,11 +4,12 @@ import { seesRobotDesk } from "../shared/apartmentsRobotDesk";
 import { macWatch, type MacWatch } from "../shared/apartmentsRobotWatch";
 import { currentRobotMode } from "./apartmentsRobotLive";
 import { macKeyStatus } from "./apartmentsRobotMacLive";
-import { currentSendMode } from "./apartmentsRobotSendLive";
+import { phoneNotice, watchWithPhone } from "../shared/apartmentsRobotPhone";
+import { currentPhoneState, currentSendMode } from "./apartmentsRobotSendLive";
 import { getDb } from "./db";
 
 /**
- * Watching the Mac, on the site's own database (queue item 20, Dec 29, 2026). It reads two site settings and the
+ * Watching the Mac, on the site's own database (queue item 20, Dec 29, 2026). It reads three site settings and the
  * two robot tables and decides whether Peter gets one line at the top of his office. It sends nothing, calls
  * nothing and writes nothing. While the robot is not live the tables are not read at all.
  */
@@ -35,7 +36,8 @@ export async function macWatchNow(db: Db, now: Date = new Date()): Promise<MacWa
     db.select(columns).from(apartmentRobotThreads).where(and(eq(apartmentRobotThreads.sandbox, false), eq(apartmentRobotThreads.paused, false))).limit(500),
   ]);
   const threads = Array.from(new Map([...owners, ...open].map((thread) => [thread.id, thread])).values());
-  return macWatch({ mode, send, mac, threads, lines, now });
+  // The Mac-quiet line comes first; with the Mac asking on time, his phone not passing texts to it is said instead (queue item 31).
+  return watchWithPhone(macWatch({ mode, send, mac, threads, lines, now }), phoneNotice({ mode, send, state: await currentPhoneState(), now }));
 }
 
 /**

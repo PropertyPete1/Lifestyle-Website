@@ -2,9 +2,10 @@ import { and, eq, inArray } from "drizzle-orm";
 import { apartmentClientLists, apartmentCommunities, apartmentRobotMessages, dealTeamAllowlist } from "../drizzle/schema";
 import { ROBOT_OWNER_EMAIL } from "../shared/apartmentsRobotDesk";
 import { ROBOT_SEND_SETTING, isRealRenter, sendMode, type SendMode } from "../shared/apartmentsRobotSend";
+import { PHONE_SETTING, readPhoneState, type PhoneState } from "../shared/apartmentsRobotPhone";
 import { listPath, newToken } from "./apartmentsService";
 import type { LiveExtras } from "./apartmentsRobotSend";
-import { getDb, getSiteSettings } from "./db";
+import { getDb, getSiteSettings, setSiteSetting } from "./db";
 
 /**
  * The real-send side on the site's own database (queue item 11, Dec 28, 2026): how texts go, changing one text's
@@ -21,12 +22,19 @@ export async function currentSendMode(): Promise<SendMode> {
   return sendMode(row?.value);
 }
 
+/** What the site knows about Peter's phone passing texts to his Mac (queue item 31): one small setting, no table. */
+export async function currentPhoneState(): Promise<PhoneState> {
+  const [row] = await getSiteSettings([PHONE_SETTING]);
+  return readPhoneState(row?.value);
+}
+
 /** The site's own address, for the link in a list text. Never taken from a request. */
 const siteOrigin = () => (process.env.DEALS_SITE_ORIGIN?.trim() || "https://lifestyledesignrealty.com").replace(/\/+$/, "");
 
 export function liveExtras(db: Db): LiveExtras {
   return {
     send: currentSendMode,
+    phone: { read: currentPhoneState, write: async (state) => { await setSiteSetting(PHONE_SETTING, JSON.stringify(state)); } },
     setLine: async (id, change) => { if (Object.keys(change).length) await db.update(apartmentRobotMessages).set(change).where(eq(apartmentRobotMessages.id, id)); },
     // The renter's real list, made under Peter's own name on the team (the robot is his assistant). Live communities only; a made-up practice renter never gets one.
     makeList: async (row, handles) => {

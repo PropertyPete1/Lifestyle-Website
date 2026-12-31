@@ -36,6 +36,8 @@ const BOT_NAME = "LifestyleDesignRealtyBot";
 const DRY = process.argv.includes("--dry");
 const MAX = (() => { const i = process.argv.indexOf("--max"); const n = i >= 0 ? Number(process.argv[i + 1]) : NaN; return Number.isInteger(n) && n > 0 ? n : 200; })();
 const TEXT_MAX = 80_000;
+/** The site's door takes 300 KB a call; a report is kept under this so a long page is cut, never refused whole. */
+const BODY_MAX_BYTES = 280_000;
 const PAGE_TIMEOUT_MS = 35_000;
 const GAP_MS = 2_500;
 
@@ -57,6 +59,18 @@ async function door(key, body) {
   try { json = await response.json(); } catch { /* not json */ }
   if (!response.ok || !json || json.ok !== true) throw new Error(`the site answered ${response.status}${json && json.error ? ` (${json.error})` : ""}`);
   return json;
+}
+
+/** Cuts the longest page's words until the whole report fits the door. The start of a page is kept: floor plans come before the footer. */
+export function fitPages(pages, maxBytes = BODY_MAX_BYTES, extra = {}) {
+  const fitted = pages.map((page) => ({ url: page.url, text: String(page.text || "") }));
+  const size = () => Buffer.byteLength(JSON.stringify({ ...extra, pages: fitted }), "utf8");
+  for (let round = 0; round < 60 && size() > maxBytes; round += 1) {
+    const longest = fitted.reduce((best, page) => (page.text.length > best.text.length ? page : best), fitted[0]);
+    if (!longest || longest.text.length < 200) break;
+    longest.text = longest.text.slice(0, Math.floor(longest.text.length * 0.85));
+  }
+  return fitted;
 }
 
 /* ── robots.txt, read the way the site's own reader reads it ───────── */
@@ -176,9 +190,12 @@ async function readCommunity(browser, community) {
 async function main() {
   const key = readKey();
   const { chromium } = await import("playwright-core");
-  const listed = (await door(key, { do: "list" })).communities || [];
+  const asked = await door(key, { do: "list" });
+  const listed = asked.communities || [];
   const list = listed.slice(0, MAX);
   say(`${list.length} communities to read today${DRY ? " (dry run: nothing is sent to the site)" : ""}`);
+  // The site hands out a community only after its own reader has been let in there in the last few days.
+  if (asked.waiting > 0) say(`${asked.waiting} more are held back until the site's own daily reader has been let in at their page (up to a day after a deploy; a page that never lets it in is never opened here)`);
   if (!list.length) return;
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   const totals = { read: 0, plans: 0, rents: 0, open: 0, check: 0, robots: 0, unavailable: 0, empty: 0, failed: 0 };
@@ -194,7 +211,7 @@ async function main() {
           totals.read += 1;
           say(`#${community.id}  opened ${result.pages.length} page(s), ${result.pages.reduce((n, p) => n + p.text.length, 0)} characters shown`);
         } else {
-          const answer = await door(key, { do: "read", id: community.id, pages: result.pages });
+          const answer = await door(key, { do: "read", id: community.id, pages: fitPages(result.pages, BODY_MAX_BYTES, { do: "read", id: community.id }) });
           totals.read += 1;
           if (answer.skipped === "check") totals.check += 1;
           else if (answer.plans > 0) { totals.plans += 1; if (answer.rents > 0) totals.rents += 1; if (answer.open > 0) totals.open += 1; } else totals.empty += 1;

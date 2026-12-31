@@ -131,6 +131,9 @@ export default function ApartmentsAdmin() {
     },
     onError: () => toast.error("That did not work. Try again in a minute."),
   });
+  /* Floor plans read by the Mac from pages a real browser has to open. Counts only. */
+  const reader = trpc.apartments.admin.reader.useQuery(undefined, { retry: false, refetchOnWindowFocus: false });
+  const readerLines = reader.data && Array.isArray(reader.data.lines) ? reader.data.lines.filter((line): line is string => typeof line === "string") : null;
   const sheetWhen = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" }) : null);
   const shell = (children: React.ReactNode) => <main className="deals-light min-h-screen max-w-full overflow-x-clip bg-background" data-apartments-admin="true">
     <header className="border-b border-border/70 px-4 py-4 sm:px-6"><p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Owner settings</p><p className="font-serif text-xl font-semibold text-foreground">{OFFICE_NAME}</p></header>
@@ -356,6 +359,13 @@ export default function ApartmentsAdmin() {
         <p className="mt-1 break-words text-sm text-muted-foreground">{group.help}</p>
         <ul className="mt-3 grid gap-x-6 gap-y-1 text-sm text-foreground sm:grid-cols-2">{group.names.map((name, index) => <li key={`${name}-${index}`} className="min-w-0 break-words">{name}</li>)}</ul>
       </div>)}
+    </section>
+
+    <section className="mt-12 border-t border-border pt-8" data-page-reader={readerLines ? String(readerLines.length) : "loading"}>
+      <h2 className="font-serif text-2xl font-semibold leading-tight text-foreground">Floor plans from your Mac</h2>
+      <p className="mt-2 text-base text-muted-foreground">Some communities' floor plan pages only fill in inside a real browser, so the site's own daily reader finds no floor plans there. Once a day your Mac opens those same public pages, reads the words a visitor sees and sends them here. It signs in nowhere and clicks nothing. A page that checks its visitors are people, or asks not to be read, is never opened this way.</p>
+      {readerLines ? <ul className="mt-4 space-y-2" data-page-reader-lines="true">{readerLines.map((line, index) => <li key={line} className={`break-words text-foreground ${index === 0 ? "text-lg font-semibold" : "text-base"}`}>{line}</li>)}</ul> : <p className="mt-4 break-words text-lg font-semibold text-foreground">{reader.isError ? "This could not be loaded. Reload the page." : "Loading…"}</p>}
+      <p className="mt-3 text-xs text-muted-foreground">It writes floor plans, rents and openings only. Pay, photos, contacts and anything typed by hand are never touched. The day the site's own reader can read a page itself, its floor plans replace these.</p>
     </section>
 
     <section className="mt-12 border-t border-border pt-8" data-campaign={campaign.data ? (campaign.data.on ? "on" : "off") : "loading"}>

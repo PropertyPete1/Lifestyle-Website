@@ -4,7 +4,7 @@ import { apartmentCommunities, apartmentFloorplans } from "../drizzle/schema";
 import { centralDate } from "@shared/apartments";
 import { PHOTO_READS_SETTING, readPhotoReads } from "@shared/apartmentsPhotoGaps";
 import { MAC_KEY_SETTING } from "../shared/apartmentsRobotMac";
-import { READER_DOOR_MAX_BYTES, READER_DOOR_PATH, READER_NOTES_SETTING, SHOWN_SOURCE, SITE_REFUSALS_SETTING, handleReaderCall, readReaderNotes, readSiteRefusals, readerSummary, type ReaderDeps, type ReaderStore } from "./apartmentsReader";
+import { READER_DOOR_MAX_BYTES, READER_DOOR_PATH, READER_NOTES_SETTING, SHOWN_SOURCE, SITE_CLEAN_READS_SETTING, SITE_REFUSALS_SETTING, afterSiteVisit, handleReaderCall, readReaderNotes, readSiteCleanReads, readSiteRefusals, readerLines, readerPlan, readerSummary, recentlyClean, type ReaderDeps, type ReaderStore } from "./apartmentsReader";
 import { macBearer } from "./apartmentsRobotMac";
 import { rangesFromFloorplans } from "./apartmentsSiteParse";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
@@ -42,6 +42,7 @@ export function readerDbStore(db: Db): ReaderStore {
       for (const id of Object.keys(readSiteRefusals(await setting(SITE_REFUSALS_SETTING)))) ids.add(Number(id));
       return ids;
     },
+    cleanlyRead: async (now) => recentlyClean(readSiteCleanReads(await setting(SITE_CLEAN_READS_SETTING)), now),
     notes: async () => readReaderNotes(await setting(READER_NOTES_SETTING)),
     saveNotes: async (notes) => { await setSiteSetting(READER_NOTES_SETTING, JSON.stringify(notes)); },
     replacePlans: async (communityId, plans, now) => {
@@ -60,17 +61,18 @@ export function readerDbStore(db: Db): ReaderStore {
 }
 
 /**
- * The site's own reader calls this after every visit: a community where it met a person check or a robots.txt
- * "no" goes on the refused list (and so never on the Mac's list); a clean visit takes it off.
+ * The site's own reader calls this after every visit that got an answer: a community where it met a person check
+ * or a robots.txt "no" goes on the refused list (and so never on the Mac's list); a visit that was let in takes it
+ * off and notes today as a clean visit. The Mac is handed only communities with a recent clean visit, so a site
+ * our reader has not been let in at is never opened with a real browser instead.
  */
 export async function noteSiteRefusal(communityId: number, refused: boolean) {
   try {
-    const before = readSiteRefusals((await getSiteSettings([SITE_REFUSALS_SETTING]))[0]?.value);
-    const key = String(communityId);
-    if (refused === Boolean(before[key])) return;
-    const after = { ...before };
-    if (refused) after[key] = centralDate(new Date()); else delete after[key];
-    await setSiteSetting(SITE_REFUSALS_SETTING, JSON.stringify(after));
+    const settings = await getSiteSettings([SITE_REFUSALS_SETTING, SITE_CLEAN_READS_SETTING]);
+    const value = (key: string) => settings.find((row) => row.key === key)?.value ?? null;
+    const next = afterSiteVisit(readSiteRefusals(value(SITE_REFUSALS_SETTING)), readSiteCleanReads(value(SITE_CLEAN_READS_SETTING)), communityId, refused, centralDate(new Date()));
+    if (next.refusals) await setSiteSetting(SITE_REFUSALS_SETTING, JSON.stringify(next.refusals));
+    if (next.cleanReads) await setSiteSetting(SITE_CLEAN_READS_SETTING, JSON.stringify(next.cleanReads));
   } catch { /* a note that cannot be saved never fails the read */ }
 }
 
@@ -127,8 +129,12 @@ export function registerReaderDoor(app: Express) {
   });
 }
 
-/** The owner's screen: what the Mac's reader has covered. Counts only. */
+/** The owner's screen: what the Mac's reader has covered, and how many communities it may open, is waiting on, or will never open. Counts only. */
 export async function readerStatus() {
+  const now = new Date();
   const notes = readReaderNotes((await getSiteSettings([READER_NOTES_SETTING]))[0]?.value);
-  return readerSummary(notes, new Date());
+  const db = await getDb();
+  const plan = db ? await readerPlan(readerDbStore(db), now).catch(() => null) : null;
+  const status = { ...readerSummary(notes, now), mayOpen: plan ? plan.mayOpen : null, dueNow: plan ? plan.list.length : null, waiting: plan ? plan.waiting : null, refused: plan ? plan.refused : null };
+  return { ...status, lines: readerLines(status, now) };
 }

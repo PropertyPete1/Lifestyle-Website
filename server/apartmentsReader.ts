@@ -32,6 +32,14 @@ export const READER_LIST_MAX = 80;
 export const READER_PAGES_MAX = 3;
 export const READER_NOTES_SETTING = "apartments.readerNotes";
 export const SITE_REFUSALS_SETTING = "apartments.siteRefusals";
+/** The day the site's own reader last opened each community's page and was let in (no person check, no robots.txt "no", the page answered). */
+export const SITE_CLEAN_READS_SETTING = "apartments.siteCleanReads";
+/**
+ * The Mac may open a page only when the site's own reader was let in there within this many days. Without that
+ * a site that turns our reader away (or simply never answers it) could still be opened by a real browser, which
+ * is getting around the refusal. No clean visit on record = not on the Mac's list.
+ */
+export const READER_CLEAN_DAYS = 3;
 /** Floor plans this door wrote carry this mark; the site's own reader replaces them the day it can read the page itself. */
 export const SHOWN_SOURCE = "site:shown:";
 /** Two empty reads in a row and the plans this door wrote are taken down: a plan nobody can confirm is not shown. */
@@ -74,6 +82,43 @@ export function readSiteRefusals(raw: string | null | undefined): Record<string,
  * inside a bigger site (a management company's "/communities/tx/san-antonio/brooksfield/"), the page must
  * sit at or under that address: the company's other communities live on the same site.
  */
+/** The ids the site's own reader was let in at, by day (same shape as the refusals). */
+export const readSiteCleanReads = readSiteRefusals;
+
+/** The ids whose clean visit is recent enough to count. A day is a Central date; a day of slack covers the clock change at midnight. */
+export function recentlyClean(cleanReads: Record<string, string>, now: Date): Set<number> {
+  const oldest = now.getTime() - (READER_CLEAN_DAYS + 1) * 24 * 3_600_000;
+  const ids = new Set<number>();
+  for (const [id, day] of Object.entries(cleanReads)) {
+    const at = Date.parse(`${day}T00:00:00Z`);
+    if (Number.isFinite(at) && at >= oldest && at <= now.getTime() + 24 * 3_600_000) ids.add(Number(id));
+  }
+  return ids;
+}
+
+/**
+ * What one visit by the site's own reader changes on the two lists. Refused: on the refusals, off the clean
+ * visits. Let in: off the refusals, today on the clean visits. Clean visits older than 30 days are dropped.
+ * Returns null for a list that does not change, so nothing is written for it.
+ */
+export function afterSiteVisit(refusals: Record<string, string>, cleanReads: Record<string, string>, communityId: number, refused: boolean, today: string): { refusals: Record<string, string> | null; cleanReads: Record<string, string> | null } {
+  const key = String(communityId);
+  let nextRefusals: Record<string, string> | null = null;
+  let nextClean: Record<string, string> | null = null;
+  if (refused) {
+    if (!refusals[key]) nextRefusals = { ...refusals, [key]: today };
+    if (cleanReads[key]) { nextClean = { ...cleanReads }; delete nextClean[key]; }
+  } else {
+    if (refusals[key]) { nextRefusals = { ...refusals }; delete nextRefusals[key]; }
+    if (cleanReads[key] !== today) {
+      const cutoff = Date.parse(`${today}T00:00:00Z`) - 30 * 24 * 3_600_000;
+      nextClean = Object.fromEntries(Object.entries(cleanReads).filter(([, day]) => Date.parse(`${day}T00:00:00Z`) >= cutoff));
+      nextClean[key] = today;
+    }
+  }
+  return { refusals: nextRefusals, cleanReads: nextClean };
+}
+
 export function pageBelongs(websiteUrl: string | null | undefined, pageUrl: string | null | undefined): boolean {
   const home = safeSiteUrl(websiteUrl);
   const page = safeSiteUrl(pageUrl);
@@ -102,6 +147,8 @@ export type ReaderStore = {
   candidates: () => Promise<ReaderCandidate[]>;
   /** Communities the site's own reader was refused at. */
   refused: () => Promise<Set<number>>;
+  /** Communities the site's own reader was let in at within the last few days (READER_CLEAN_DAYS). */
+  cleanlyRead: (now: Date) => Promise<Set<number>>;
   notes: () => Promise<ReaderNotes>;
   saveNotes: (notes: ReaderNotes) => Promise<void>;
   replacePlans: (communityId: number, plans: SiteFloorplan[], now: Date) => Promise<void>;
@@ -110,14 +157,38 @@ export type ReaderStore = {
 export type ReaderDeps = { keyHash: string | null; store: ReaderStore };
 export type ReaderAnswer = { status: number; json: Record<string, unknown> };
 
-/** The communities the Mac may open today: the site's reader found no plans there and was not refused. */
+export type ReaderPlan = {
+  list: Array<{ id: number; url: string }>;
+  /** Paying communities with no floor plans from the site's own reader that the Mac is allowed to open (due today or not). */
+  mayOpen: number;
+  /** Paying communities with no floor plans that the site's own reader has not been let in at lately: held back until it has. */
+  waiting: number;
+  /** Paying communities with no floor plans where the site's own reader was refused: never opened another way. */
+  refused: number;
+};
+
+/**
+ * The communities the Mac may open today: the site's own reader found no plans there, was not refused, AND was
+ * let in within the last few days. The last part is what makes "not refused" a fact instead of a guess.
+ */
+export async function readerPlan(store: ReaderStore, now: Date): Promise<ReaderPlan> {
+  const [candidates, refused, clean, notes] = await Promise.all([store.candidates(), store.refused(), store.cleanlyRead(now), store.notes()]);
+  const noPlans = candidates.filter((c) => c.plansFromSiteReader === 0 && safeSiteUrl(c.websiteUrl) !== null);
+  const open = noPlans.filter((c) => !refused.has(c.id) && clean.has(c.id));
+  return {
+    list: open
+      .filter((c) => readerDue(notes[String(c.id)], now))
+      .sort((a, b) => (notes[String(a.id)]?.at ?? "").localeCompare(notes[String(b.id)]?.at ?? "") || a.id - b.id)
+      .slice(0, READER_LIST_MAX)
+      .map((c) => ({ id: c.id, url: safeSiteUrl(c.websiteUrl)!.toString() })),
+    mayOpen: open.length,
+    waiting: noPlans.filter((c) => !refused.has(c.id) && !clean.has(c.id)).length,
+    refused: noPlans.filter((c) => refused.has(c.id)).length,
+  };
+}
+
 export async function readerList(store: ReaderStore, now: Date): Promise<Array<{ id: number; url: string }>> {
-  const [candidates, refused, notes] = await Promise.all([store.candidates(), store.refused(), store.notes()]);
-  return candidates
-    .filter((c) => c.plansFromSiteReader === 0 && !refused.has(c.id) && safeSiteUrl(c.websiteUrl) !== null && readerDue(notes[String(c.id)], now))
-    .sort((a, b) => (notes[String(a.id)]?.at ?? "").localeCompare(notes[String(b.id)]?.at ?? "") || a.id - b.id)
-    .slice(0, READER_LIST_MAX)
-    .map((c) => ({ id: c.id, url: safeSiteUrl(c.websiteUrl)!.toString() }));
+  return (await readerPlan(store, now)).list;
 }
 
 export async function handleReaderCall(deps: ReaderDeps | null, token: string | null, rawBody: string, now: Date): Promise<ReaderAnswer> {
@@ -127,14 +198,17 @@ export async function handleReaderCall(deps: ReaderDeps | null, token: string | 
   try { const parsed = JSON.parse(rawBody) as unknown; if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("shape"); body = parsed as Record<string, unknown>; } catch { return { status: 400, json: { ok: false, error: "bad_json" } }; }
   const { store } = deps;
 
-  if (body.do === "list") return { status: 200, json: { ok: true, communities: await readerList(store, now) } };
+  if (body.do === "list") {
+    const plan = await readerPlan(store, now);
+    return { status: 200, json: { ok: true, communities: plan.list, waiting: plan.waiting } };
+  }
 
   const id = typeof body.id === "number" && Number.isInteger(body.id) && body.id > 0 ? body.id : null;
   if (id === null) return { status: 400, json: { ok: false, error: "bad_id" } };
-  const [candidates, refused, notes] = await Promise.all([store.candidates(), store.refused(), store.notes()]);
+  const [candidates, refused, clean, notes] = await Promise.all([store.candidates(), store.refused(), store.cleanlyRead(now), store.notes()]);
   const community = candidates.find((c) => c.id === id);
   // The same test the list uses, again: the Mac can only write to a community it was allowed to open.
-  if (!community || community.plansFromSiteReader !== 0 || refused.has(id)) return { status: 409, json: { ok: false, error: "not_on_the_list" } };
+  if (!community || community.plansFromSiteReader !== 0 || refused.has(id) || !clean.has(id)) return { status: 409, json: { ok: false, error: "not_on_the_list" } };
   const before = notes[String(id)];
   if (before && (before.skip === "check" || before.skip === "robots") && !readerDue(before, now)) return { status: 409, json: { ok: false, error: "not_on_the_list" } };
   const save = async (note: ReaderNote) => { await store.saveNotes({ ...(await store.notes()), [String(id)]: note }); };
@@ -192,4 +266,26 @@ export function readerSummary(notes: ReaderNotes, now: Date): { read: number; wi
     readToday: all.filter((n) => new Date(n.at).getTime() > dayAgo).length,
     lastAt: all.reduce<string | null>((latest, n) => (!latest || n.at > latest ? n.at : latest), null),
   };
+}
+
+export type ReaderStatus = ReturnType<typeof readerSummary> & { mayOpen: number | null; dueNow: number | null; waiting: number | null; refused: number | null };
+
+const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;
+
+/** The owner's screen, in plain sentences. Counts only: no community is named and no page address is shown. */
+export function readerLines(status: ReaderStatus, now: Date): string[] {
+  const lines: string[] = [];
+  if (!status.lastAt) lines.push("The reader on your Mac has not sent anything yet.");
+  else {
+    const when = new Date(status.lastAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" });
+    lines.push(`From your Mac's reader: floor plans for ${many(status.withPlans, "community", "communities")}, ${status.withRents} with a rent, ${status.withOpenings} with openings. Last read ${when}; ${status.readToday} read in the last day.`);
+    if (now.getTime() - new Date(status.lastAt).getTime() > 36 * 3_600_000) lines.push("It has not read anything for over a day and a half. Check that your Mac is on and its daily reader ran.");
+  }
+  if (status.mayOpen !== null && status.waiting !== null && status.refused !== null) {
+    lines.push(`It may open ${many(status.mayOpen, "community's page", "communities' pages")}${status.dueNow ? ` (${status.dueNow} due now)` : ""}: paying communities where the site's own reader was let in and found no floor plans.`);
+    if (status.waiting > 0) lines.push(`${many(status.waiting, "more is", "more are")} held back until the site's own daily reader has been let in at ${status.waiting === 1 ? "its" : "their"} page. A page that never lets it in is never opened from your Mac.`);
+    if (status.refused > 0) lines.push(`${many(status.refused, "is", "are")} never opened: ${status.refused === 1 ? "its page" : "their pages"} turned the site's reader away (a check that the visitor is a person, or a request not to be read).`);
+  }
+  if (status.stoppedAtCheck > 0) lines.push(`${many(status.stoppedAtCheck, "page", "pages")} showed your Mac a check that the visitor is a person, or asked not to be read. It stopped there and leaves ${status.stoppedAtCheck === 1 ? "it" : "them"} alone for ${READER_REFUSAL_DAYS} days.`);
+  return lines;
 }

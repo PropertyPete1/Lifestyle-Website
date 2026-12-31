@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { findFloorplansInText } from "./apartmentsRenderedText";
-import { READER_NOTES_SETTING, handleReaderCall, looksLikePersonCheck, pageBelongs, readReaderNotes, readerDue, readerList, readerSummary, type ReaderCandidate, type ReaderNotes, type ReaderStore } from "./apartmentsReader";
+import { readFileSync } from "node:fs";
+import { READER_CLEAN_DAYS, READER_DOOR_MAX_BYTES, READER_NOTES_SETTING, afterSiteVisit, handleReaderCall, looksLikePersonCheck, pageBelongs, readReaderNotes, readSiteCleanReads, readerDue, readerLines, readerList, readerPlan, readerSummary, recentlyClean, type ReaderCandidate, type ReaderNotes, type ReaderStore } from "./apartmentsReader";
 import { hashMacKey } from "./apartmentsRobotMac";
 import type { SiteFloorplan } from "./apartmentsSiteParse";
 
@@ -73,11 +74,12 @@ describe("which pages belong to a community", () => {
   });
 });
 
-function memoryStore(candidates: ReaderCandidate[], refusedIds: number[] = [], start: ReaderNotes = {}) {
+/** `cleanIds`: where the site's own reader was let in lately. Left out, it was let in everywhere. */
+function memoryStore(candidates: ReaderCandidate[], refusedIds: number[] = [], start: ReaderNotes = {}, cleanIds: number[] = candidates.map((c) => c.id)) {
   let notes: ReaderNotes = start;
   const plans = new Map<number, SiteFloorplan[]>();
   const store: ReaderStore = {
-    candidates: async () => candidates, refused: async () => new Set(refusedIds), notes: async () => notes, saveNotes: async (next) => { notes = next; },
+    candidates: async () => candidates, refused: async () => new Set(refusedIds), cleanlyRead: async () => new Set(cleanIds), notes: async () => notes, saveNotes: async (next) => { notes = next; },
     replacePlans: async (id, list) => { plans.set(id, list); }, clearPlans: async (id) => { plans.delete(id); },
   };
   return { store, plans, notes: () => notes };
@@ -101,7 +103,7 @@ describe("the reader's door", () => {
     const { store } = memoryStore(three, [3]);
     expect(await readerList(store, at)).toEqual([{ id: 1, url: "https://one-apts.com/" }]);
     const answer = await handleReaderCall(deps(store), KEY, '{"do":"list"}', at);
-    expect(answer).toEqual({ status: 200, json: { ok: true, communities: [{ id: 1, url: "https://one-apts.com/" }] } });
+    expect(answer).toEqual({ status: 200, json: { ok: true, communities: [{ id: 1, url: "https://one-apts.com/" }], waiting: 0 } });
   });
 
   it("saves the plans a page shows, and does not list that community again the same day", async () => {
@@ -164,5 +166,114 @@ describe("the reader's door", () => {
     expect(readReaderNotes("{bad")).toEqual({});
     expect(readerDue(undefined, at)).toBe(true);
     expect(READER_NOTES_SETTING).toBe("apartments.readerNotes");
+  });
+
+  it("hands the Mac no page the site's own reader has not been let in at lately, and takes no report for one", async () => {
+    // 1: let in. 3: no clean visit on record (never visited since tracking began, or it never answers our reader).
+    const { store, plans, notes } = memoryStore(three, [], {}, [1]);
+    expect(await readerPlan(store, at)).toEqual({ list: [{ id: 1, url: "https://one-apts.com/" }], mayOpen: 1, waiting: 1, refused: 0 });
+    expect((await handleReaderCall(deps(store), KEY, '{"do":"list"}', at)).json).toEqual({ ok: true, communities: [{ id: 1, url: "https://one-apts.com/" }], waiting: 1 });
+    expect((await handleReaderCall(deps(store), KEY, JSON.stringify({ do: "read", id: 3, pages: [{ url: "https://three-apts.com/", text: CARDS }] }), at)).status).toBe(409);
+    expect((await handleReaderCall(deps(store), KEY, JSON.stringify({ do: "skip", id: 3, why: "unavailable" }), at)).status).toBe(409);
+    expect(plans.size).toBe(0);
+    expect(notes()).toEqual({});
+    // Nobody let in anywhere (the first day after a deploy): the Mac is handed nothing at all.
+    const none = memoryStore(three, [], {}, []);
+    expect(await readerPlan(none.store, at)).toEqual({ list: [], mayOpen: 0, waiting: 2, refused: 0 });
+    // A refused community is counted as refused, never as waiting.
+    expect(await readerPlan(memoryStore(three, [3], {}, [1, 3]).store, at)).toMatchObject({ mayOpen: 1, waiting: 0, refused: 1 });
+  });
+});
+
+describe("what a visit by the site's own reader changes", () => {
+  it("notes a clean visit by day, and a refusal takes the clean visit away", () => {
+    const first = afterSiteVisit({}, {}, 7, false, "2026-12-30");
+    expect(first).toEqual({ refusals: null, cleanReads: { "7": "2026-12-30" } });
+    // The same day again writes nothing.
+    expect(afterSiteVisit({}, first.cleanReads!, 7, false, "2026-12-30")).toEqual({ refusals: null, cleanReads: null });
+    const refused = afterSiteVisit({}, { "7": "2026-12-30", "8": "2026-12-30" }, 7, true, "2026-12-31");
+    expect(refused).toEqual({ refusals: { "7": "2026-12-31" }, cleanReads: { "8": "2026-12-30" } });
+    // Let in again: off the refusals, on the clean visits. A clean visit over 30 days old is dropped.
+    expect(afterSiteVisit({ "7": "2026-12-31" }, { "8": "2026-11-01" }, 7, false, "2027-01-02")).toEqual({ refusals: {}, cleanReads: { "7": "2027-01-02" } });
+    // Refused twice: nothing more to write.
+    expect(afterSiteVisit({ "7": "2026-12-31" }, {}, 7, true, "2027-01-01")).toEqual({ refusals: null, cleanReads: null });
+  });
+
+  it("counts a clean visit for a few days only", () => {
+    const now = new Date(Date.UTC(2026, 11, 31, 2, 0, 0));
+    const clean = readSiteCleanReads(JSON.stringify({ "1": "2026-12-30", "2": "2026-12-28", "3": "2026-12-26", "4": "2027-03-01", x: "2026-12-30", "5": "soon" }));
+    expect(READER_CLEAN_DAYS).toBe(3);
+    expect([...recentlyClean(clean, now)].sort()).toEqual([1, 2]);
+    expect(recentlyClean({}, now).size).toBe(0);
+  });
+});
+
+describe("the owner's screen for the Mac's reader", () => {
+  const none = { read: 0, withPlans: 0, withRents: 0, withOpenings: 0, stoppedAtCheck: 0, readToday: 0, lastAt: null };
+  it("says so when nothing has been sent, and how many pages wait or are never opened", () => {
+    const lines = readerLines({ ...none, mayOpen: 0, dueNow: 0, waiting: 37, refused: 34 }, at);
+    expect(lines[0]).toBe("The reader on your Mac has not sent anything yet.");
+    expect(lines.join(" ")).toContain("It may open 0 communities' pages");
+    expect(lines.join(" ")).toContain("37 more are held back until the site's own daily reader has been let in at their page.");
+    expect(lines.join(" ")).toContain("34 are never opened");
+  });
+  it("gives the coverage in counts, flags a reader gone quiet, and names no community, address or pay", () => {
+    const status = { read: 30, withPlans: 23, withRents: 19, withOpenings: 7, stoppedAtCheck: 1, readToday: 30, lastAt: new Date(NOW - 3_600_000).toISOString(), mayOpen: 37, dueNow: 4, waiting: 1, refused: 0 };
+    const lines = readerLines(status, at);
+    expect(lines[0]).toContain("floor plans for 23 communities, 19 with a rent, 7 with openings");
+    expect(lines.join(" ")).toContain("It may open 37 communities' pages (4 due now)");
+    expect(lines.join(" ")).toContain("1 more is held back");
+    expect(lines.join(" ")).toContain("1 page showed your Mac a check");
+    expect(lines.join(" ")).not.toMatch(/https?:|\$|%|commission|bonus/i);
+    expect(readerLines(status, new Date(NOW + 2 * 86_400_000)).join(" ")).toContain("has not read anything for over a day and a half");
+    // The plan could not be worked out (no database): the coverage line still shows, the page counts do not.
+    expect(readerLines({ ...status, mayOpen: null, dueNow: null, waiting: null, refused: null }, at).join(" ")).not.toContain("It may open");
+  });
+});
+
+describe("the page reader on the Mac", async () => {
+  const file = new URL("../scripts/apartments-page-reader-mac.mjs", import.meta.url);
+  const script = readFileSync(file, "utf8");
+  // @ts-expect-error a plain script with no types
+  const mac = (await import("../scripts/apartments-page-reader-mac.mjs")) as { robotsAllows: (robots: string | null, path: string) => boolean; pageBelongs: (home: URL, page: URL) => boolean; pickPlansLink: (home: URL, links: Array<[string, string]>) => URL | null; fitPages: (pages: Array<{ url: string; text: string }>, maxBytes?: number, extra?: Record<string, unknown>) => Array<{ url: string; text: string }> };
+
+  it("obeys robots.txt: our own group first, then everyone's, the longest rule wins", () => {
+    expect(mac.robotsAllows(null, "/floor-plans")).toBe(true);
+    expect(mac.robotsAllows("User-agent: *\nDisallow: /", "/")).toBe(false);
+    expect(mac.robotsAllows("User-agent: *\nDisallow: /private/\nAllow: /private/floor-plans", "/private/floor-plans")).toBe(true);
+    expect(mac.robotsAllows("User-agent: *\nDisallow: /floor", "/floor-plans")).toBe(false);
+    expect(mac.robotsAllows("User-agent: LifestyleDesignRealtyBot\nDisallow: /\n\nUser-agent: *\nAllow: /", "/floor-plans")).toBe(false);
+    expect(mac.robotsAllows("User-agent: otherbot\nDisallow: /\n\nUser-agent: *\nDisallow: /admin", "/floor-plans")).toBe(true);
+    expect(mac.robotsAllows("User-agent: *\nDisallow: /*.pdf$", "/brochure.pdf")).toBe(false);
+  });
+
+  it("follows only the community's own floor-plan link", () => {
+    const home = new URL("https://mgmt.com/communities/tx/san-antonio/brooks-1004/");
+    expect(mac.pickPlansLink(home, [["https://mgmt.com/communities/il/west-dundee/canter-2000/floor-plans", "Floor Plans"], ["https://other.com/floor-plans", "Floor Plans"], ["https://mgmt.com/communities/tx/san-antonio/brooks-1004/brochure.pdf", "Floor plans"], ["https://mgmt.com/communities/tx/san-antonio/brooks-1004/gallery", "Gallery"]])).toBeNull();
+    expect(mac.pickPlansLink(home, [["https://mgmt.com/communities/tx/san-antonio/brooks-1004/availability", "Availability"], ["https://mgmt.com/communities/tx/san-antonio/brooks-1004/floor-plans#top", "Floor Plans"]])?.toString()).toBe("https://mgmt.com/communities/tx/san-antonio/brooks-1004/floor-plans");
+    expect(mac.pageBelongs(new URL("https://www.one-apts.com/"), new URL("https://one-apts.com/floorplans"))).toBe(true);
+    expect(mac.pageBelongs(new URL("https://www.one-apts.com/"), new URL("http://one-apts.com/floorplans"))).toBe(false);
+  });
+
+  it("cuts a long page to fit the door instead of having the whole report refused", () => {
+    const long = "A1\n1 Bed\n".repeat(20_000); // every line break is two bytes on the wire
+    const fitted = mac.fitPages([{ url: "https://one-apts.com/", text: "Welcome home" }, { url: "https://one-apts.com/floor-plans", text: long }], 280_000, { do: "read", id: 1 });
+    expect(Buffer.byteLength(JSON.stringify({ do: "read", id: 1, pages: fitted }), "utf8")).toBeLessThanOrEqual(280_000);
+    expect(280_000).toBeLessThan(READER_DOOR_MAX_BYTES);
+    expect(fitted[0].text).toBe("Welcome home");
+    expect(long.startsWith(fitted[1].text)).toBe(true);
+    expect(fitted[1].text.length).toBeGreaterThan(50_000);
+    const short = [{ url: "https://one-apts.com/", text: "Welcome home" }];
+    expect(mac.fitPages(short)).toEqual(short);
+  });
+
+  it("only looks: it clicks nothing, types nothing, signs in nowhere, and starts no other program", () => {
+    const code = script.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    expect(code).not.toMatch(/\.(?:click|dblclick|tap|fill|type|press|check|selectOption|setInputFiles|dragTo|hover)\(/);
+    expect(code).not.toMatch(/keyboard|mouse\.|addCookies|storageState|setExtraHTTPHeaders|userAgent\s*:|proxy|stealth|child_process|execFile|spawn\(|writeFile/);
+    // It reads the key from the texting robot's file and never prints it.
+    expect(code).not.toMatch(/console\.log\([^)]*key/i);
+    // One door on the site, and nothing else is ever posted to.
+    expect(code.match(/method:\s*"POST"/g)?.length).toBe(1);
   });
 });

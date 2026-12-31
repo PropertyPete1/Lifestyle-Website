@@ -1231,6 +1231,8 @@ export const apartmentsRouter = router({
      * nothing else). The plain key is shown once, here, and only its hash is kept. A new key ends the old one.
      */
     robotMac: adminProcedure.query(async () => macKeyStatus()),
+    /** What the Mac's page reader has covered (floor plans from pages a real browser has to open). Counts only. */
+    reader: adminProcedure.query(async () => (await import("./apartmentsReaderLive")).readerStatus()),
     makeRobotMacKey: adminProcedure.mutation(async () => makeMacKey()),
     removeRobotMacKey: adminProcedure.mutation(async () => { await removeMacKey(); return macKeyStatus(); }),
     /** Clears what the robot wrote to real renters while practising and sets those conversations back to new. Practice renters and anyone who said stop are left alone. */

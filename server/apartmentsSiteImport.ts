@@ -7,6 +7,7 @@ import { LEASING_EMAILS_SETTING, leasingEmailToWrite, noteLeasingEmail, readLeas
 import { centralDate } from "@shared/apartments";
 import { PHOTO_READS_SETTING, notePhotoRead, photoGaps, readPhotoReads, type PhotoGaps, type PhotoReadOutcome } from "@shared/apartmentsPhotoGaps";
 import { noteSiteVisit } from "./apartmentsReaderLive";
+import { signedRequestHeaders } from "./apartmentsBotAuth";
 import { getDb } from "./db";
 import { storagePut } from "./storage";
 
@@ -74,7 +75,7 @@ async function readCapped(response: Response, max: number): Promise<Buffer> {
   return Buffer.concat(chunks, length);
 }
 
-/** One GET with our user agent: host checked, redirects by hand (three at most), size capped. `stay` keeps redirects on one site. */
+/** One GET with our user agent, signed with our own published key (apartmentsBotAuth.ts): host checked, redirects by hand (three at most, each signed for its own host), size capped. `stay` keeps redirects on one site. */
 /**
  * A refusal that is a check for a person ("Just a moment...", a puzzle to solve) rather than a plain "no".
  * It is only ever recognised so the community can be listed for a person to add photos by hand.
@@ -96,7 +97,7 @@ export async function politeGet(raw: string, options: { accept: string; maxBytes
   for (let hop = 0; hop <= 3; hop += 1) {
     await assertPublicHost(url, resolve);
     let response: Response;
-    try { response = await fetcher(url, { redirect: "manual", signal, headers: { "user-agent": SITE_USER_AGENT, accept: options.accept } }); } catch { throw new SiteVisitError("unavailable"); }
+    try { response = await fetcher(url, { redirect: "manual", signal, headers: { "user-agent": SITE_USER_AGENT, accept: options.accept, ...signedRequestHeaders(url) } }); } catch { throw new SiteVisitError("unavailable"); }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       await response.body?.cancel();
       const next = safeSiteUrl(response.headers.get("location"), url.toString());

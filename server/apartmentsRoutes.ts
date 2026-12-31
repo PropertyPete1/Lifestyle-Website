@@ -1,3 +1,4 @@
+import { registerBotDirectory } from "./apartmentsBotAuth";
 import { createHash, randomBytes } from "crypto";
 import { AGENT_PAGE_PREFIX, agentSearchPath, validAgentSlug } from "../shared/apartmentsAgentPage";
 import express, { type Express, type Request, type RequestHandler, type Response } from "express";
@@ -235,6 +236,8 @@ export function agentPageRedirect(typed: unknown): string {
 }
 
 export function registerApartmentsRoutes(app: Express) {
+  // Our reader's public key, so a site can check that a request signed in our name is really ours (queue item 38).
+  registerBotDirectory(app);
   app.get("/apartments/u/:slug", locatorLinkHandler);
   app.get(`${AGENT_PAGE_PREFIX}:slug`, (req, res) => res.redirect(302, agentPageRedirect(req.params.slug)));
   app.post(COMMISSIONS_IMPORT_PATH, commissionsImportHandler);

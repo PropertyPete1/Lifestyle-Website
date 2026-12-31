@@ -246,3 +246,52 @@ export function signCountsLine(counts: SignCounts): string {
   if (left) parts.push(left);
   return parts.join(" ");
 }
+
+/* ── how the last rounds went (queue item 36, Dec 31 2026) ─────────────────────────────────────────────────────── */
+
+/**
+ * One round of the check that touched a photo, as it is kept for the owner's page: counts and milliseconds only.
+ * `cut` = photos that were still being read when the scheduler's call ended and did not finish; they go again and
+ * the try is not held against them.
+ */
+export type SignRound = { at: string; read: number; failed: number; cut: number; listMs: number; fetchMs: number; resizeMs: number; readMs: number };
+export const SIGN_ROUNDS_SETTING = "apartments.photoSignRounds";
+export const SIGN_ROUNDS_KEPT = 12;
+
+const wholeCount = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : 0);
+
+/** The kept rounds, newest first. Anything that is not a round is dropped; a broken setting reads as none. */
+export function readSignRounds(text: string | null | undefined): SignRound[] {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text ?? "[]"); } catch { return []; }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && typeof (item as { at?: unknown }).at === "string" && Number.isFinite(Date.parse((item as { at: string }).at)))
+    .map((item) => ({ at: String(item.at), read: wholeCount(item.read), failed: wholeCount(item.failed), cut: wholeCount(item.cut), listMs: wholeCount(item.listMs), fetchMs: wholeCount(item.fetchMs), resizeMs: wholeCount(item.resizeMs), readMs: wholeCount(item.readMs) }))
+    .slice(0, SIGN_ROUNDS_KEPT);
+}
+
+/** A round that touched no photo is not kept: an idle check every few minutes would push the real ones out. */
+export function addSignRound(rounds: readonly SignRound[], round: SignRound): SignRound[] {
+  if (!round.read && !round.failed && !round.cut) return rounds.slice(0, SIGN_ROUNDS_KEPT);
+  return [round, ...rounds].slice(0, SIGN_ROUNDS_KEPT);
+}
+
+const seconds = (ms: number) => { const value = ms / 1000; return value < 10 ? String(Math.round(value * 10) / 10) : String(Math.round(value)); };
+
+/**
+ * One or two sentences on how the last rounds went, so the pace is a measured fact and not a guess: how long a
+ * photo took and where the time went. Counts and seconds only. Null when no round is on record.
+ */
+export function signRoundsLine(rounds: readonly SignRound[]): string | null {
+  if (!rounds.length) return null;
+  const total = rounds.reduce((sum, round) => ({ read: sum.read + round.read, failed: sum.failed + round.failed, cut: sum.cut + round.cut, listMs: sum.listMs + round.listMs, fetchMs: sum.fetchMs + round.fetchMs, resizeMs: sum.resizeMs + round.resizeMs, readMs: sum.readMs + round.readMs }), { read: 0, failed: 0, cut: 0, listMs: 0, fetchMs: 0, resizeMs: 0, readMs: 0 });
+  const said = rounds.length === 1 ? "The last round" : `The last ${rounds.length} rounds`;
+  const parts: string[] = [];
+  if (total.read) {
+    const each = (ms: number) => seconds(ms / total.read);
+    parts.push(`${said} checked ${total.read.toLocaleString("en-US")} ${total.read === 1 ? "photo" : "photos"}: about ${each(total.fetchMs + total.resizeMs + total.readMs)} seconds a photo (${each(total.fetchMs)} to fetch our copy, ${each(total.resizeMs)} to resize it, ${each(total.readMs)} to read it), and about ${seconds(total.listMs / rounds.length)} seconds a round to find what is next.`);
+  } else parts.push(`${said} did not finish a photo.`);
+  if (total.cut) parts.push(`${total.cut.toLocaleString("en-US")} ${total.cut === 1 ? "was" : "were"} still being read when the scheduler's call ended; ${total.cut === 1 ? "it goes" : "they go"} again and it is not held against ${total.cut === 1 ? "it" : "them"}.`);
+  if (total.failed) parts.push(`${total.failed.toLocaleString("en-US")} could not be read that time.`);
+  return parts.join(" ");
+}

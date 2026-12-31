@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   runPendingDealsFubJobs: vi.fn(),
   enqueueDailyActivityNote: vi.fn(),
   runScheduledDealPhotoDrain: vi.fn(),
+  signCheckInCall: vi.fn(),
+}));
+vi.mock("./apartmentsPhotoSigns", () => ({
+  SIGN_CALL_ANSWER_MS: 24_000,
+  SIGN_RIDES_PHOTO_CALLS: true,
+  signCheckInCall: (...args: unknown[]) => mocks.signCheckInCall(...args),
 }));
 
 vi.mock("./_core/sdk", () => ({
@@ -103,6 +109,7 @@ beforeEach(() => {
   mocks.chicagoDay.mockReturnValue("2026-10-18");
   mocks.refreshDueCommunitiesBatch.mockResolvedValue({ checked: 0, ok: 0, failed: 0, remaining: 0, stoppedForTime: false, digest: "waiting", results: [] });
   mocks.revalidateDealIncentives.mockResolvedValue({ ok: true });
+  mocks.signCheckInCall.mockResolvedValue({ skipped: "nothing_waiting" });
 });
 
 afterEach(() => {
@@ -158,6 +165,25 @@ describe("Builder Deals scheduled handler helpers", () => {
     expect(mocks.getDb).not.toHaveBeenCalled();
   });
 
+  it("gives a photo call's spare time to the apartments sign check, after the drain, and answers with the drain's own result", async () => {
+    const order: string[] = [];
+    mocks.runScheduledDealPhotoDrain.mockImplementation(async () => { order.push("drain"); return { processed: 0, retried: 0, skipped: 0 }; });
+    mocks.signCheckInCall.mockImplementation(async () => { order.push("signs"); return { read: 2, failed: 0, left: true, stopped: "time" }; });
+    const { response, json } = responseRecorder();
+    await scheduledDealsHandler({ body: { job: "photos" } } as Request, response);
+    expect(order).toEqual(["drain", "signs"]);
+    // Nearly the whole call is left when the drain had nothing to do.
+    const window = mocks.signCheckInCall.mock.calls.at(-1)![0] as number;
+    expect(window).toBeGreaterThan(20_000);
+    expect(window).toBeLessThanOrEqual(24_000);
+    expect(json).toHaveBeenCalledWith({ ok: true, result: { processed: 0, retried: 0, skipped: 0 } });
+    // A sign check that breaks never costs the photo call its answer.
+    mocks.signCheckInCall.mockRejectedValue(new Error("boom"));
+    const again = responseRecorder();
+    await scheduledDealsHandler({ body: { job: "photos" } } as Request, again.response);
+    expect(again.json).toHaveBeenCalledWith({ ok: true, result: { processed: 0, retried: 0, skipped: 0 } });
+  });
+
   it("answers the photo and catalog calls within 26 s (inside the host's 30 s limit) even when their work hangs", async () => {
     expect(SCHEDULED_RESPOND_MS).toBeLessThanOrEqual(26_000);
     vi.useFakeTimers();
@@ -170,6 +196,8 @@ describe("Builder Deals scheduled handler helpers", () => {
       await vi.advanceTimersByTimeAsync(1);
       await photoCall;
       expect(photos.json).toHaveBeenCalledWith({ ok: true, result: expect.objectContaining({ partial: true }) });
+      // The drain used the whole call: the sign check is offered no time at all.
+      expect(mocks.signCheckInCall.mock.calls.at(-1)![0]).toBeLessThanOrEqual(0);
 
       mocks.chicagoClock.mockReturnValue({ hour: 9, minute: 1, weekday: "Mon" });
       mocks.refreshDueCommunitiesBatch.mockReturnValue(new Promise(() => undefined));

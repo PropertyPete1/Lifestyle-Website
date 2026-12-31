@@ -18,6 +18,10 @@ import { safeSiteUrl, sameSite, type SiteFloorplan } from "./apartmentsSiteParse
  *     asked not to be read, is NEVER on the list: opening it in a real browser instead would be getting
  *     around the check. The Mac also stops at any such page it meets and reports it; that community then
  *     stays off the list for 30 days.
+ *   - The NEWEST visit by the site's own reader decides. A page that let it in on Monday and gave it nothing on
+ *     Tuesday (no answer, an error) is off the list until the next clean visit.
+ *   - Floor plans it wrote come down when the Mac may no longer look at that page: at once where the site's
+ *     reader was turned away, after a few days anywhere else it has left the list.
  *   - It takes page words only for a page on the community's own site (and, on a management company's site,
  *     only under that community's own address), so one place's plans are never saved onto another.
  *   - It writes floor plans only (marked "site:shown:"), the same columns the site's reader writes. Plans a
@@ -96,25 +100,33 @@ export function recentlyClean(cleanReads: Record<string, string>, now: Date): Se
   return ids;
 }
 
+/** How a visit by the site's own reader went: let in, turned away (a person check or robots.txt), or no page to read (no answer, an error, a wrong address). */
+export type SiteVisitOutcome = "let_in" | "refused" | "no_page";
+
 /**
- * What one visit by the site's own reader changes on the two lists. Refused: on the refusals, off the clean
- * visits. Let in: off the refusals, today on the clean visits. Clean visits older than 30 days are dropped.
- * Returns null for a list that does not change, so nothing is written for it.
+ * What one visit by the site's own reader changes on the two lists. The NEWEST visit decides.
+ * Refused: on the refusals, off the clean visits. Let in: off the refusals, today on the clean visits.
+ * No page (the site did not answer our reader today, answered with an error, or the address is wrong): off the
+ * clean visits and nothing else. A page that let our reader in on Monday and gave it nothing on Tuesday is not
+ * opened with a real browser on Tuesday night: only the next clean visit puts it back on the Mac's list.
+ * Clean visits older than 30 days are dropped. Returns null for a list that does not change, so nothing is
+ * written for it. (true and false are the older way of saying refused and let in.)
  */
-export function afterSiteVisit(refusals: Record<string, string>, cleanReads: Record<string, string>, communityId: number, refused: boolean, today: string): { refusals: Record<string, string> | null; cleanReads: Record<string, string> | null } {
+export function afterSiteVisit(refusals: Record<string, string>, cleanReads: Record<string, string>, communityId: number, visit: SiteVisitOutcome | boolean, today: string): { refusals: Record<string, string> | null; cleanReads: Record<string, string> | null } {
+  const outcome: SiteVisitOutcome = visit === true ? "refused" : visit === false ? "let_in" : visit;
   const key = String(communityId);
   let nextRefusals: Record<string, string> | null = null;
   let nextClean: Record<string, string> | null = null;
-  if (refused) {
-    if (!refusals[key]) nextRefusals = { ...refusals, [key]: today };
-    if (cleanReads[key]) { nextClean = { ...cleanReads }; delete nextClean[key]; }
-  } else {
+  if (outcome === "let_in") {
     if (refusals[key]) { nextRefusals = { ...refusals }; delete nextRefusals[key]; }
     if (cleanReads[key] !== today) {
       const cutoff = Date.parse(`${today}T00:00:00Z`) - 30 * 24 * 3_600_000;
       nextClean = Object.fromEntries(Object.entries(cleanReads).filter(([, day]) => Date.parse(`${day}T00:00:00Z`) >= cutoff));
       nextClean[key] = today;
     }
+  } else {
+    if (outcome === "refused" && !refusals[key]) nextRefusals = { ...refusals, [key]: today };
+    if (cleanReads[key]) { nextClean = { ...cleanReads }; delete nextClean[key]; }
   }
   return { refusals: nextRefusals, cleanReads: nextClean };
 }
@@ -187,6 +199,38 @@ export async function readerPlan(store: ReaderStore, now: Date): Promise<ReaderP
   };
 }
 
+/** Floor plans the Mac wrote are taken down when the Mac has not been allowed to look again for this many days. */
+export const READER_UNCONFIRMED_DAYS = 3;
+
+/**
+ * "A plan nobody can confirm is not shown." Floor plans the Mac wrote stay up only while the Mac may still open
+ * that page to check them. A community that has left its list (the site's own reader was turned away there, has
+ * not been let in lately, the community was paused or stopped paying, or its address was taken off) keeps the
+ * Mac's plans for a few days and then loses them; a floor plan that may have been leased last week is worse than
+ * none. A community still on the list is never touched here, however old its note: the Mac reads it again today.
+ * Returns the ids whose plans were taken down.
+ */
+export async function takeDownUnconfirmed(store: ReaderStore, now: Date): Promise<number[]> {
+  const [candidates, refused, clean, notes] = await Promise.all([store.candidates(), store.refused(), store.cleanlyRead(now), store.notes()]);
+  const mayOpen = new Set(candidates.filter((c) => c.plansFromSiteReader === 0 && safeSiteUrl(c.websiteUrl) !== null && !refused.has(c.id) && clean.has(c.id)).map((c) => c.id));
+  const oldest = now.getTime() - READER_UNCONFIRMED_DAYS * 24 * 3_600_000;
+  const gone: number[] = [];
+  for (const [key, note] of Object.entries(notes)) {
+    const id = Number(key);
+    if (note.plans === 0 || mayOpen.has(id)) continue;
+    // The site's own reader turned away: at once. Anything else: once the Mac's last look is a few days old.
+    if (!refused.has(id) && !(new Date(note.at).getTime() < oldest)) continue;
+    await store.clearPlans(id);
+    gone.push(id);
+  }
+  if (gone.length) {
+    const fresh = await store.notes();
+    for (const id of gone) { const note = fresh[String(id)]; if (note) fresh[String(id)] = { ...note, plans: 0, rents: 0, open: 0 }; }
+    await store.saveNotes(fresh);
+  }
+  return gone;
+}
+
 export async function readerList(store: ReaderStore, now: Date): Promise<Array<{ id: number; url: string }>> {
   return (await readerPlan(store, now)).list;
 }
@@ -200,6 +244,7 @@ export async function handleReaderCall(deps: ReaderDeps | null, token: string | 
 
   if (body.do === "list") {
     const plan = await readerPlan(store, now);
+    await takeDownUnconfirmed(store, now);
     return { status: 200, json: { ok: true, communities: plan.list, waiting: plan.waiting } };
   }
 

@@ -4,7 +4,7 @@ import { apartmentCommunities, apartmentFloorplans } from "../drizzle/schema";
 import { centralDate } from "@shared/apartments";
 import { PHOTO_READS_SETTING, readPhotoReads } from "@shared/apartmentsPhotoGaps";
 import { MAC_KEY_SETTING } from "../shared/apartmentsRobotMac";
-import { READER_DOOR_MAX_BYTES, READER_DOOR_PATH, READER_NOTES_SETTING, SHOWN_SOURCE, SITE_CLEAN_READS_SETTING, SITE_REFUSALS_SETTING, afterSiteVisit, handleReaderCall, readReaderNotes, readSiteCleanReads, readSiteRefusals, readerLines, readerPlan, readerSummary, recentlyClean, type ReaderDeps, type ReaderStore } from "./apartmentsReader";
+import { READER_DOOR_MAX_BYTES, READER_DOOR_PATH, READER_NOTES_SETTING, SHOWN_SOURCE, SITE_CLEAN_READS_SETTING, SITE_REFUSALS_SETTING, afterSiteVisit, handleReaderCall, readReaderNotes, readSiteCleanReads, readSiteRefusals, readerLines, readerPlan, readerSummary, recentlyClean, type ReaderDeps, type ReaderStore, type SiteVisitOutcome } from "./apartmentsReader";
 import { macBearer } from "./apartmentsRobotMac";
 import { rangesFromFloorplans } from "./apartmentsSiteParse";
 import { getDb, getSiteSettings, setSiteSetting } from "./db";
@@ -61,20 +61,28 @@ export function readerDbStore(db: Db): ReaderStore {
 }
 
 /**
- * The site's own reader calls this after every visit that got an answer: a community where it met a person check
- * or a robots.txt "no" goes on the refused list (and so never on the Mac's list); a visit that was let in takes it
- * off and notes today as a clean visit. The Mac is handed only communities with a recent clean visit, so a site
- * our reader has not been let in at is never opened with a real browser instead.
+ * The site's own reader calls this after every visit, however it went. Met a person check or a robots.txt "no":
+ * on the refused list (never on the Mac's list), and floor plans the Mac wrote there earlier come down at once.
+ * Let in: off the refused list, today noted as a clean visit. No page to read (no answer, an error, a wrong
+ * address): the clean visit is taken away. The Mac is handed only communities whose NEWEST visit by our own
+ * reader was let in, so a site that turns our reader away today is not opened with a real browser tonight.
  */
-export async function noteSiteRefusal(communityId: number, refused: boolean) {
+export async function noteSiteVisit(communityId: number, outcome: SiteVisitOutcome) {
   try {
     const settings = await getSiteSettings([SITE_REFUSALS_SETTING, SITE_CLEAN_READS_SETTING]);
     const value = (key: string) => settings.find((row) => row.key === key)?.value ?? null;
-    const next = afterSiteVisit(readSiteRefusals(value(SITE_REFUSALS_SETTING)), readSiteCleanReads(value(SITE_CLEAN_READS_SETTING)), communityId, refused, centralDate(new Date()));
+    const next = afterSiteVisit(readSiteRefusals(value(SITE_REFUSALS_SETTING)), readSiteCleanReads(value(SITE_CLEAN_READS_SETTING)), communityId, outcome, centralDate(new Date()));
     if (next.refusals) await setSiteSetting(SITE_REFUSALS_SETTING, JSON.stringify(next.refusals));
     if (next.cleanReads) await setSiteSetting(SITE_CLEAN_READS_SETTING, JSON.stringify(next.cleanReads));
+    if (outcome === "refused") {
+      const db = await getDb();
+      if (db) await db.delete(apartmentFloorplans).where(and(eq(apartmentFloorplans.communityId, communityId), like(apartmentFloorplans.sourceKey, `${SHOWN_SOURCE}%`)));
+    }
   } catch { /* a note that cannot be saved never fails the read */ }
 }
+
+/** The older name: true = refused, false = let in. */
+export const noteSiteRefusal = (communityId: number, refused: boolean) => noteSiteVisit(communityId, refused ? "refused" : "let_in");
 
 async function doorDeps(): Promise<ReaderDeps | null> {
   const db = await getDb();

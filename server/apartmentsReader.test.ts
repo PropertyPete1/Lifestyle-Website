@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { findFloorplansInText } from "./apartmentsRenderedText";
 import { readFileSync } from "node:fs";
-import { READER_CLEAN_DAYS, READER_DOOR_MAX_BYTES, READER_NOTES_SETTING, afterSiteVisit, handleReaderCall, looksLikePersonCheck, pageBelongs, readReaderNotes, readSiteCleanReads, readerDue, readerLines, readerList, readerPlan, readerSummary, recentlyClean, type ReaderCandidate, type ReaderNotes, type ReaderStore } from "./apartmentsReader";
+import { READER_CLEAN_DAYS, READER_DOOR_MAX_BYTES, READER_NOTES_SETTING, afterSiteVisit, handleReaderCall, looksLikePersonCheck, pageBelongs, readReaderNotes, readSiteCleanReads, readerDue, readerLines, readerList, readerPlan, readerSummary, recentlyClean, takeDownUnconfirmed, READER_UNCONFIRMED_DAYS, type ReaderCandidate, type ReaderNotes, type ReaderStore } from "./apartmentsReader";
 import { hashMacKey } from "./apartmentsRobotMac";
 import type { SiteFloorplan } from "./apartmentsSiteParse";
 
@@ -185,6 +185,41 @@ describe("the reader's door", () => {
   });
 });
 
+describe("floor plans the Mac wrote that nobody can confirm any more", () => {
+  const five: ReaderCandidate[] = [1, 2, 3, 4, 5].map((id) => ({ id, websiteUrl: `https://apts-${id}.com/`, plansFromSiteReader: id === 5 ? 6 : 0 }));
+  const daysAgo = (days: number) => new Date(NOW - days * 24 * 3_600_000).toISOString();
+  const withPlans = (days: number) => ({ at: daysAgo(days), plans: 3, rents: 2, open: 1, empties: 0 });
+  const plan: SiteFloorplan = findFloorplansInText(CARDS, NOW)[0];
+
+  it("takes them down at once where the site's reader was turned away, after a few days where it has not been let in, and never while the Mac may still look", async () => {
+    expect(READER_UNCONFIRMED_DAYS).toBe(3);
+    // 1: still on the Mac's list, an old note. 2: the site's reader was turned away yesterday. 3: not let in lately, the Mac looked 4 days ago.
+    // 4: not let in lately, the Mac looked yesterday. 5: the site's own reader holds plans now. 9: no longer a paying community with a page.
+    const { store, plans, notes } = memoryStore(five, [2], { "1": withPlans(9), "2": withPlans(1), "3": withPlans(4), "4": withPlans(1), "5": withPlans(5), "9": withPlans(6) }, [1, 2, 5]);
+    for (const id of [1, 2, 3, 4, 5, 9]) plans.set(id, [plan]);
+    expect((await takeDownUnconfirmed(store, at)).sort()).toEqual([2, 3, 5, 9]);
+    expect([...plans.keys()].sort()).toEqual([1, 4]);
+    expect(notes()["2"]).toMatchObject({ plans: 0, rents: 0, open: 0, at: daysAgo(1) });
+    expect(notes()["1"]).toMatchObject({ plans: 3, rents: 2 });
+    expect(notes()["4"]).toMatchObject({ plans: 3 });
+    // Nothing left to take down: nothing is written.
+    expect(await takeDownUnconfirmed(store, at)).toEqual([]);
+    // The owner's counts follow: only the two that still stand.
+    expect(readerSummary(notes(), at).withPlans).toBe(2);
+    // Three days on, with the Mac still not allowed back at 4: those come down too. 1 is still the Mac's to read.
+    expect(await takeDownUnconfirmed(store, new Date(NOW + 3 * 24 * 3_600_000))).toEqual([4]);
+    expect([...plans.keys()]).toEqual([1]);
+  });
+
+  it("does it when the Mac asks for its list, and hands the Mac none of those pages", async () => {
+    const { store, plans } = memoryStore(five, [2], { "2": withPlans(1), "3": withPlans(4) }, [1, 2]);
+    plans.set(2, [plan]); plans.set(3, [plan]);
+    const answer = await handleReaderCall(deps(store), KEY, '{"do":"list"}', at);
+    expect(answer.json).toMatchObject({ ok: true, communities: [{ id: 1, url: "https://apts-1.com/" }] });
+    expect(plans.size).toBe(0);
+  });
+});
+
 describe("what a visit by the site's own reader changes", () => {
   it("notes a clean visit by day, and a refusal takes the clean visit away", () => {
     const first = afterSiteVisit({}, {}, 7, false, "2026-12-30");
@@ -197,6 +232,29 @@ describe("what a visit by the site's own reader changes", () => {
     expect(afterSiteVisit({ "7": "2026-12-31" }, { "8": "2026-11-01" }, 7, false, "2027-01-02")).toEqual({ refusals: {}, cleanReads: { "7": "2027-01-02" } });
     // Refused twice: nothing more to write.
     expect(afterSiteVisit({ "7": "2026-12-31" }, {}, 7, true, "2027-01-01")).toEqual({ refusals: null, cleanReads: null });
+  });
+
+  it("lets the newest visit decide: a visit that got no page takes the clean visit away and is not a refusal", () => {
+    // Let in on the 30th, no answer (or an error, or a wrong address) on the 31st: no longer "let in".
+    const none = afterSiteVisit({}, { "7": "2026-12-30", "8": "2026-12-30" }, 7, "no_page", "2026-12-31");
+    expect(none).toEqual({ refusals: null, cleanReads: { "8": "2026-12-30" } });
+    expect(recentlyClean(none.cleanReads!, new Date(Date.UTC(2026, 11, 31, 20))).has(7)).toBe(false);
+    // Nothing on record: nothing to write. A refusal on record stays one.
+    expect(afterSiteVisit({}, {}, 7, "no_page", "2026-12-31")).toEqual({ refusals: null, cleanReads: null });
+    expect(afterSiteVisit({ "7": "2026-12-29" }, {}, 7, "no_page", "2026-12-31")).toEqual({ refusals: null, cleanReads: null });
+    // The next clean visit puts it back.
+    expect(afterSiteVisit({}, none.cleanReads!, 7, "let_in", "2027-01-01").cleanReads).toEqual({ "8": "2026-12-30", "7": "2027-01-01" });
+    // The words and the older true / false say the same thing.
+    expect(afterSiteVisit({}, { "7": "2026-12-30" }, 7, "refused", "2026-12-31")).toEqual(afterSiteVisit({}, { "7": "2026-12-30" }, 7, true, "2026-12-31"));
+    expect(afterSiteVisit({ "7": "2026-12-30" }, {}, 7, "let_in", "2026-12-31")).toEqual(afterSiteVisit({ "7": "2026-12-30" }, {}, 7, false, "2026-12-31"));
+  });
+
+  it("notes every visit by the site's own reader, however it went", () => {
+    const source = readFileSync(new URL("./apartmentsSiteImport.ts", import.meta.url), "utf8");
+    // A failed visit is noted whatever the reason; only the two refusals count as refused.
+    expect(source).toContain('await noteSiteVisit(community.id, reason === "bot_check" || reason === "blocked_by_robots" ? "refused" : "no_page");');
+    expect(source).toContain('await noteSiteVisit(community.id, "let_in");');
+    expect(source).not.toMatch(/if \([^)]*bot_check[^)]*\)\s*await noteSite/);
   });
 
   it("counts a clean visit for a few days only", () => {

@@ -6,7 +6,7 @@ import { SITE_PAGE_BUDGET, SITE_USER_AGENT, findPages, isPrivateAddress, mergeRe
 import { LEASING_EMAILS_SETTING, leasingEmailToWrite, noteLeasingEmail, readLeasingEmails } from "../shared/apartmentsLeasingEmail";
 import { centralDate } from "@shared/apartments";
 import { PHOTO_READS_SETTING, notePhotoRead, photoGaps, readPhotoReads, type PhotoGaps, type PhotoReadOutcome } from "@shared/apartmentsPhotoGaps";
-import { noteSiteRefusal } from "./apartmentsReaderLive";
+import { noteSiteVisit } from "./apartmentsReaderLive";
 import { getDb } from "./db";
 import { storagePut } from "./storage";
 
@@ -225,7 +225,8 @@ export async function refreshCommunityFromSite(communityId: number, options: { f
     await db.update(apartmentCommunities).set({ lastSyncAt: new Date() }).where(eq(apartmentCommunities.id, community.id));
     if (!(await hasPhotos(community.id))) await recordPhotoRead(community.id, { ok: false, reason });
     // A site that asked our reader to prove it is a person, or said no in robots.txt, is never opened another way (the Mac's reader skips it).
-    if (reason === "bot_check" || reason === "blocked_by_robots") await noteSiteRefusal(community.id, true);
+    // Any other visit that got no page (no answer, an error, a wrong address) takes away the "let in" note: the newest visit decides.
+    await noteSiteVisit(community.id, reason === "bot_check" || reason === "blocked_by_robots" ? "refused" : "no_page");
     return { ok: false, reason, message: SITE_VISIT_MESSAGES[reason] };
   }
   const { reading } = visit;
@@ -266,7 +267,7 @@ export async function refreshCommunityFromSite(communityId: number, options: { f
     ...(specialChanged ? { specials: reading.special, specialsUpdatedAt: now } : {}),
   }).where(eq(apartmentCommunities.id, community.id));
   await recordPhotoRead(community.id, { ok: true, found: reading.photos.length, total: existing.length + photosAdded });
-  await noteSiteRefusal(community.id, false);
+  await noteSiteVisit(community.id, "let_in");
   await fillLeasingEmail(community.id, community.leasingContactEmail, reading.email ?? null);
   return { ok: true, pages: visit.pages.length, floorplans: reading.floorplans.length, photosAdded, photosKept: existing.length, special: reading.special, specialChanged };
 }

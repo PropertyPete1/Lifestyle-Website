@@ -258,7 +258,7 @@ async function handleScheduledDealsCall(req: Request, res: Response, job: string
       void import("./apartmentsRobotLive").then(({ runDueRobot }) => runDueRobot()).catch(() => undefined);
       // The daily read of the commission sheet rides here as well: once a day from 5:30 AM Central, and nothing at all until the owner turns it on.
       void import("./apartmentsSheetSyncLive").then(({ runDueSheetSyncLive }) => runDueSheetSyncLive()).catch(() => undefined);
-      // The sign check rides here too (queue item 23): a few stored photos a round are read for words, from our own copies, so a photo
+      // The sign check rides here too (queue items 23 and 32): stored photos are read for words for up to four and a half minutes a round, from our own copies, so a photo
       // that shows a community's name is kept from renters. It runs behind the answer, one round at a time, and stops when nothing is left.
       void import("./apartmentsPhotoSigns").then(({ runDueSignPass }) => runDueSignPass()).catch(() => undefined);
       if (hour < DAILY_FIRST_HOUR || hour >= DAILY_LAST_HOUR) return res.json({ ok: true, result: { skipped: "outside_apartment_hours_chicago" } });

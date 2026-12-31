@@ -23,7 +23,7 @@ const gaps = photoGaps(
 );
 // The sign check, with made-up counts: 40 photos, 12 read at first, 10 more each press.
 let signsRead = 12;
-const signs = () => { const counts: SignCounts = { photos: 40, read: Math.min(40, signsRead), held: 2, waiting: Math.max(0, 40 - signsRead), unreadable: 0, communitiesWithNone: 3, firstPhotoHeld: 1 }; return { counts, line: signCountsLine(counts), namesHidden: true }; };
+const signs = () => { const counts: SignCounts = { photos: 40, read: Math.min(40, signsRead), held: 2, waiting: Math.max(0, 40 - signsRead), unreadable: 0, communitiesWithNone: 3, firstPhotoHeld: 1, communitiesWaiting: 3, readLastHour: 12 }; return { counts, line: signCountsLine(counts), namesHidden: true }; };
 const rows = names.slice(0, 3).map((name, index) => ({
   id: index + 1, handle: (index + 1).toString(16).padStart(16, "0"), name, managementCompany: "Sample Management", address: `${1200 + index} Example Pkwy`, city: "San Antonio", state: "TX", zip: "78258", market: "san-antonio", areaLabel: "Stone Oak",
   lat: null, lng: null, websiteUrl: "https://www.sample-community.com/", phone: null, yearBuilt: 2015, bedsMin: 1, bedsMax: 3, rentMin: 1100 + index * 100, rentMax: 2200, sqftMin: null, sqftMax: null, amenities: null, petPolicy: null, specials: null, specialsUpdatedAt: null,

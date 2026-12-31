@@ -231,8 +231,14 @@ async function handleScheduledDealsCall(req: Request, res: Response, job: string
     // Nov 17, 2026: the call also spends up to 6 s measuring older photos for their outside score (see
     // backfillExteriorScores). It runs beside the drain, never after it, so the 24 s answer is not pushed later.
     if (job === "photos") {
+      const began = Date.now();
       void import("./dealsPhotoExterior").then((m) => m.backfillExteriorScores()).catch(() => null);
-      return res.json({ ok: true, result: await answerWithin(runScheduledDealPhotoDrain(), () => ({ partial: true, detail: "answered before the drain finished" })) });
+      const result = await answerWithin(runScheduledDealPhotoDrain(), () => ({ partial: true, detail: "answered before the drain finished" }));
+      // Dec 31, 2026 (apartments queue item 36): the drain comes first and is answered exactly as before. When it is done
+      // early (nothing pending, which is every call since the backlog was cleared), the rest of this call's time goes to
+      // the apartments sign check, which only makes headway while a call is open. It gives back by 24 s from the start.
+      await import("./apartmentsPhotoSigns").then((signs) => signs.SIGN_RIDES_PHOTO_CALLS ? signs.signCheckInCall(signs.SIGN_CALL_ANSWER_MS - (Date.now() - began)) : null).catch(() => null);
+      return res.json({ ok: true, result });
     }
     // 1:30 AM Chicago: one FUB activity note per lead for the previous day's views and tour requests.
     if (job === "activity") return res.json({ ok: true, result: await answerLate(whenDue(dueAt(1, 30), "builder-deals-activity-note", () => enqueueDailyActivityNote())) });
@@ -258,11 +264,13 @@ async function handleScheduledDealsCall(req: Request, res: Response, job: string
       void import("./apartmentsRobotLive").then(({ runDueRobot }) => runDueRobot()).catch(() => undefined);
       // The daily read of the commission sheet rides here as well: once a day from 5:30 AM Central, and nothing at all until the owner turns it on.
       void import("./apartmentsSheetSyncLive").then(({ runDueSheetSyncLive }) => runDueSheetSyncLive()).catch(() => undefined);
-      // The sign check rides here too (queue items 23 and 32): stored photos are read for words for up to four and a half minutes a round, from our own copies, so a photo
-      // that shows a community's name is kept from renters. It runs behind the answer, one round at a time, and stops when nothing is left.
-      void import("./apartmentsPhotoSigns").then(({ runDueSignPass }) => runDueSignPass()).catch(() => undefined);
-      if (hour < DAILY_FIRST_HOUR || hour >= DAILY_LAST_HOUR) return res.json({ ok: true, result: { skipped: "outside_apartment_hours_chicago" } });
-      return res.json({ ok: true, result: await answerWithin(refreshDueApartmentSites(), () => ({ partial: true, detail: "answered before the batch finished; the site in flight finishes after the answer" })) });
+      // The sign check rides here too (queue items 23, 32 and 36): stored photos are read for words from our own copies, so a photo that
+      // shows a community's name is kept from renters. It runs INSIDE this call, at any hour, and the call stays open for it (the host gives
+      // the server little or no processor behind an answer); it gives back by 24 s, one round at a time, and costs one look when nothing is left.
+      const signs = import("./apartmentsPhotoSigns").then((m) => m.signCheckInCall(m.SIGN_CALL_ANSWER_MS)).catch(() => null);
+      if (hour < DAILY_FIRST_HOUR || hour >= DAILY_LAST_HOUR) { await signs; return res.json({ ok: true, result: { skipped: "outside_apartment_hours_chicago" } }); }
+      const [result] = await Promise.all([answerWithin(refreshDueApartmentSites(), () => ({ partial: true, detail: "answered before the batch finished; the site in flight finishes after the answer" })), signs]);
+      return res.json({ ok: true, result });
     }
     return res.status(400).json({ error: "unknown_job" });
   } catch (error) {

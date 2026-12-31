@@ -2,9 +2,13 @@ import { readFileSync } from "node:fs";
 import sharp from "sharp";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-  SIGN_CHARS_KEPT, SIGN_MAX_TRIES, SIGN_WORDS_KEPT, keepSignWords, photoOkForRenters, signCounts, signCountsLine, signGivesAway, signReadOrder, signTimeLeftLine, signTermsFor, signTokens,
+  SIGN_CHARS_KEPT, SIGN_MAX_TRIES, SIGN_ROUNDS_KEPT, SIGN_WORDS_KEPT, addSignRound, keepSignWords, photoOkForRenters, readSignRounds, signCounts, signCountsLine, signGivesAway, signReadOrder, signRoundsLine, signTimeLeftLine, signTermsFor, signTokens,
+  type SignRound,
 } from "../shared/apartmentsPhotoSigns";
-import { SIGN_ROUND_BUDGET_MS, SIGN_ROUND_LIMIT, SIGN_RSS_STOP_MB, pictureForReading, runSignPass, type SignPassDeps, type SignPhoto } from "./apartmentsPhotoSigns";
+import {
+  SIGN_CALL_ANSWER_MS, SIGN_FIRST_MS, SIGN_IDLE_MS, SIGN_MIN_WINDOW_MS, SIGN_ROUND_LIMIT, SIGN_RSS_STOP_MB, SIGN_TYPICAL_MS, behindTheCutOff, emptySignNotes, pictureForReading, resetSignCheckForTests, runSignPass,
+  signCheckInCall, signStartBudget, typicalPhotoMs, type SignPassDeps, type SignPassOptions, type SignPhoto,
+} from "./apartmentsPhotoSigns";
 import { photoOpenTo } from "./apartmentsRoutes";
 
 /* Made-up communities and made-up pictures only. No website is opened and nothing is sent anywhere. */
@@ -153,13 +157,28 @@ describe("where the check stands, for the owner's page", () => {
     expect(signReadOrder([], communities)).toEqual([]);
   });
 
-  it("a round runs for most of the five minutes between the scheduler's calls, and never two at once", () => {
-    expect(SIGN_ROUND_BUDGET_MS).toBeGreaterThanOrEqual(4 * 60_000);
-    expect(SIGN_ROUND_BUDGET_MS).toBeLessThan(5 * 60_000);
+  it("the check runs inside the scheduler's calls and never behind their answer, one round at a time", () => {
+    // The host's scheduler gives up on a call at 30 s; the handler answers by 26 s; the check gives back before that.
+    expect(SIGN_CALL_ANSWER_MS).toBeLessThanOrEqual(24_000);
+    expect(SIGN_MIN_WINDOW_MS).toBeLessThan(SIGN_CALL_ANSWER_MS);
     expect(SIGN_ROUND_LIMIT).toBeGreaterThanOrEqual(30);
     const pass = readFileSync(new URL("./apartmentsPhotoSigns.ts", import.meta.url), "utf8");
-    expect(pass).toContain('if (roundRunning) return { skipped: "busy" };');
-    expect(pass).toContain("signReadOrder(rows, named).slice(0, limit)");
+    expect(pass).toContain('if (current) return { skipped: "busy" };');
+    expect(pass).toContain("signReadOrder(rows, named)");
+    const handler = readFileSync(new URL("./scheduledDealsHandler.ts", import.meta.url), "utf8");
+    // Both calls WAIT for the check; nothing starts it and walks away.
+    expect(handler).not.toMatch(/void import\("\.\/apartmentsPhotoSigns"\)/);
+    expect(handler.match(/signCheckInCall\(/g)).toHaveLength(2);
+    expect(handler).not.toContain("runDueSignPass");
+    // On the Builder Deals photo call the drain is finished and answered for first; the check only gets what is left.
+    const photos = handler.slice(handler.indexOf('if (job === "photos")'), handler.indexOf('if (job === "activity")'));
+    expect(photos.indexOf("runScheduledDealPhotoDrain()")).toBeGreaterThan(0);
+    expect(photos.indexOf("signCheckInCall(")).toBeGreaterThan(photos.indexOf("runScheduledDealPhotoDrain()"));
+    expect(photos).toContain("SIGN_CALL_ANSWER_MS - (Date.now() - began)");
+    expect(photos).toContain("return res.json({ ok: true, result });");
+    // The apartments call waits for the check at any hour, also when no community's site is due to be read.
+    expect(handler).toContain('{ await signs; return res.json({ ok: true, result: { skipped: "outside_apartment_hours_chicago" } }); }');
+    expect(handler).toMatch(/Promise\.all\(\[answerWithin\(refreshDueApartmentSites\(\)[^\n]*, signs\]\)/);
   });
 });
 
@@ -231,6 +250,128 @@ describe("the reading pass", () => {
   it("never throws, even when the list of photos cannot be read", async () => {
     const w = passWorld();
     expect(await runSignPass({ ...w.deps, next: async () => { throw new Error("database down"); } })).toEqual({ read: 0, failed: 0, left: false, stopped: "done" });
+  });
+});
+
+/* ── inside a scheduler call (queue item 36) ───────────────────────── */
+
+describe("the check inside a scheduler call", () => {
+  it("a photo cut off by the end of the call keeps its tries and steps behind the others; one that fails while the call is open loses one", async () => {
+    // 9 s a photo, the call answers at 24 s: the third photo starts at 18 s and fails at 27 s, after the answer.
+    const cut = passWorld({ photos: 3, unreadable: [3], msPerPhoto: 9_000 });
+    const notes = emptySignNotes();
+    expect(await runSignPass(cut.deps, { answerByMs: 24_000, budgetMs: 20_000, notes })).toEqual({ read: 2, failed: 0, left: true, stopped: "done" });
+    expect(notes).toMatchObject({ cut: 1, cutIds: [3] });
+    expect(cut.rows[2]).toMatchObject({ signTries: 0, signReadAt: null });
+    // It goes again, first in line, and this time it is read.
+    cut.rows[2].storageKey = "apartments/photos/33.webp";
+    expect(await runSignPass(cut.deps, { answerByMs: 24_000, budgetMs: 20_000 })).toMatchObject({ read: 1, failed: 0 });
+
+    // A photo slower than a whole call fails after the answer every time: it never loses a try for that ...
+    const slow = passWorld({ photos: 1, unreadable: [1], msPerPhoto: 30_000 });
+    for (let round = 0; round < 5; round += 1) expect(await runSignPass(slow.deps, { answerByMs: 24_000, budgetMs: 20_000 })).toMatchObject({ read: 0, failed: 0, left: true });
+    expect(slow.rows[0].signTries).toBe(0);
+    // ... and it cannot hold up the line: once cut off it goes behind the photos that never were, in their own order.
+    expect(behindTheCutOff([7, 3, 9, 4], new Map([[7, 2], [9, 1]]))).toEqual([3, 4, 9, 7]);
+    expect(behindTheCutOff([7, 3, 9], new Map())).toEqual([7, 3, 9]);
+    const pass = readFileSync(new URL("./apartmentsPhotoSigns.ts", import.meta.url), "utf8");
+    expect(pass).toContain("behindTheCutOff(signReadOrder(rows, named)).slice(0, limit)");
+    // The picture already fetched and resized for a cut-off photo is used again, so its next go is the reading alone.
+    expect(pass).toContain("if (ready?.key === storageKey) return ready.picture;");
+
+    // A failure while the call is still open is a real try wherever the photo started.
+    const quick = passWorld({ photos: 3, unreadable: [3], msPerPhoto: 2_000 });
+    expect(await runSignPass(quick.deps, { answerByMs: 24_000, budgetMs: 20_000 })).toMatchObject({ read: 2, failed: 1 });
+    expect(quick.rows[2].signTries).toBe(1);
+    // The owner's button waits for its round, so nothing is ever cut off there.
+    const pressed = passWorld({ photos: 1, unreadable: [1], msPerPhoto: 40_000 });
+    expect(await runSignPass(pressed.deps, { budgetMs: 22_000 })).toMatchObject({ failed: 1 });
+  });
+
+  it("times each photo, and leaves out one that finished after the answer", async () => {
+    const w = passWorld({ photos: 3, msPerPhoto: 9_000 });
+    const notes = emptySignNotes();
+    await runSignPass(w.deps, { answerByMs: 20_000, budgetMs: 19_000, notes });
+    // Three were read (the third started at 18 s and ended at 27 s), but only the two that ended inside the call are timed.
+    expect(w.rows.filter((row) => row.signReadAt)).toHaveLength(3);
+    expect(notes).toMatchObject({ readMs: 18_000, slowestMs: 9_000, cut: 0 });
+  });
+
+  it("starts no photo that is not expected to finish before the answer", () => {
+    expect(typicalPhotoMs([])).toBe(SIGN_TYPICAL_MS);
+    expect(typicalPhotoMs([30_000, 4_000, 9_000, 6_000])).toBe(9_000);
+    expect(signStartBudget(24_000, 9_000)).toBe(14_000);
+    // Photos slower than the whole call: the first one may still start, so the check can never stand still.
+    expect(signStartBudget(24_000, 40_000)).toBe(SIGN_FIRST_MS);
+  });
+
+  it("gives back within the call's time, skips with no time or nothing waiting, and waits for a round left from an earlier call", async () => {
+    resetSignCheckForTests();
+    const asked: SignPassOptions[] = [];
+    const run = async (options: SignPassOptions) => { asked.push(options); return { read: 2, failed: 0, left: true, stopped: "time" as const }; };
+    expect(await signCheckInCall(SIGN_MIN_WINDOW_MS - 1, run)).toEqual({ skipped: "no_time" });
+    expect(await signCheckInCall(-2_000, run)).toEqual({ skipped: "no_time" });
+    expect(asked).toHaveLength(0);
+
+    expect(await signCheckInCall(24_000, run)).toMatchObject({ read: 2 });
+    expect(asked[0]).toMatchObject({ answerByMs: 24_000, budgetMs: signStartBudget(24_000, SIGN_TYPICAL_MS), limit: SIGN_ROUND_LIMIT });
+
+    // Slow photos were timed here: the next round stops starting them sooner.
+    resetSignCheckForTests({ recentMs: [15_000] });
+    await signCheckInCall(24_000, run);
+    expect(asked[1].budgetMs).toBe(8_000);
+
+    // Nothing was waiting at the last look: the scheduler's calls cost nothing for a while.
+    resetSignCheckForTests({ idleUntil: Date.now() + SIGN_IDLE_MS });
+    expect(await signCheckInCall(24_000, run)).toEqual({ skipped: "nothing_waiting" });
+    expect(asked).toHaveLength(2);
+
+    // A round that never ends: the call still gets its answer in time.
+    resetSignCheckForTests();
+    const began = Date.now();
+    expect(await signCheckInCall(SIGN_MIN_WINDOW_MS, () => new Promise(() => undefined))).toEqual({ partial: true });
+    expect(Date.now() - began).toBeLessThan(SIGN_MIN_WINDOW_MS + 2_000);
+
+    // A round from an earlier call is still on its last photo: this call stays open for it, then starts its own with what is left.
+    let finish: () => void = () => undefined;
+    resetSignCheckForTests({ current: new Promise<void>((resolve) => { finish = () => { resetSignCheckForTests(); resolve(); }; }) });
+    let clock = 0;
+    const waiting = signCheckInCall(24_000, run, () => clock);
+    await Promise.resolve();
+    expect(asked).toHaveLength(2);
+    clock = 6_000; finish();
+    expect(await waiting).toMatchObject({ read: 2 });
+    expect(asked[2].answerByMs).toBe(18_000);
+    // ... and when too little is left after the wait, it starts nothing.
+    resetSignCheckForTests({ current: new Promise<void>((resolve) => { finish = () => { resetSignCheckForTests(); resolve(); }; }) });
+    clock = 0;
+    const late = signCheckInCall(24_000, run, () => clock);
+    await Promise.resolve();
+    clock = 20_000; finish();
+    expect(await late).toEqual({ skipped: "busy" });
+    expect(asked).toHaveLength(3);
+    resetSignCheckForTests();
+  }, 20_000);
+
+  it("keeps how the last rounds went as counts and seconds, and says it in plain words", () => {
+    const round = (over: Partial<SignRound> = {}): SignRound => ({ at: "2026-12-31T15:00:00.000Z", read: 2, failed: 0, cut: 0, listMs: 800, fetchMs: 3_000, resizeMs: 1_000, readMs: 14_000, ...over });
+    expect(signRoundsLine([])).toBeNull();
+    expect(signRoundsLine([round()])).toBe("The last round checked 2 photos: about 9 seconds a photo (1.5 to fetch our copy, 0.5 to resize it, 7 to read it), and about 0.8 seconds a round to find what is next.");
+    const three = signRoundsLine([round(), round({ cut: 1 }), round({ read: 0, failed: 1, fetchMs: 0, resizeMs: 0, readMs: 0 })])!;
+    expect(three).toMatch(/^The last 3 rounds checked 4 photos: about 9 seconds a photo/);
+    expect(three).toContain("1 was still being read when the scheduler's call ended; it goes again and it is not held against it.");
+    expect(three).toContain("1 could not be read that time.");
+    expect(signRoundsLine([round({ read: 0, cut: 2, fetchMs: 0, resizeMs: 0, readMs: 0 })])).toMatch(/^The last round did not finish a photo\. 2 were still being read/);
+    // A round that touched nothing is not kept; the newest twelve are.
+    expect(addSignRound([round()], round({ read: 0 }))).toHaveLength(1);
+    let kept: SignRound[] = [];
+    for (let index = 0; index < 20; index += 1) kept = addSignRound(kept, round({ at: new Date(Date.UTC(2026, 11, 31, 15, index)).toISOString() }));
+    expect(kept).toHaveLength(SIGN_ROUNDS_KEPT);
+    expect(kept[0].at).toBe("2026-12-31T15:19:00.000Z");
+    // A broken or made-up setting reads as nothing, and never as text for the page.
+    expect(readSignRounds("not json")).toEqual([]);
+    expect(readSignRounds(JSON.stringify([{ at: "never", read: 1 }, "x", null, { at: "2026-12-31T15:00:00.000Z", read: "9", readMs: -4, note: "Sample Ridge" }]))).toEqual([{ at: "2026-12-31T15:00:00.000Z", read: 0, failed: 0, cut: 0, listMs: 0, fetchMs: 0, resizeMs: 0, readMs: 0 }]);
+    for (const line of [three, signRoundsLine([round()])!]) expect(line).not.toMatch(/\$|%|https?:|Sample|Ridge/);
   });
 });
 

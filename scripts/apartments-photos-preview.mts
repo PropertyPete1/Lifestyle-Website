@@ -11,7 +11,7 @@ import type { ApartmentCommunity } from "../drizzle/schema";
 import { toLocatorApartment } from "../shared/apartments";
 import { officeSummary } from "../shared/apartmentsOffice";
 import { photoGaps } from "../shared/apartmentsPhotoGaps";
-import { signCountsLine, type SignCounts } from "../shared/apartmentsPhotoSigns";
+import { signCountsLine, signRoundsLine, type SignCounts } from "../shared/apartmentsPhotoSigns";
 import { readerLines, type ReaderStatus } from "../server/apartmentsReader";
 
 const out = process.argv[2] ?? ".";
@@ -24,7 +24,7 @@ const gaps = photoGaps(
 );
 // The sign check, with made-up counts: 40 photos, 12 read at first, 10 more each press.
 let signsRead = 12;
-const signs = () => { const counts: SignCounts = { photos: 40, read: Math.min(40, signsRead), held: 2, waiting: Math.max(0, 40 - signsRead), unreadable: 0, communitiesWithNone: 3, firstPhotoHeld: 1, communitiesWaiting: 3, readLastHour: 12 }; return { counts, line: signCountsLine(counts), namesHidden: true }; };
+const signs = () => { const counts: SignCounts = { photos: 40, read: Math.min(40, signsRead), held: 2, waiting: Math.max(0, 40 - signsRead), unreadable: 0, communitiesWithNone: 3, firstPhotoHeld: 1, communitiesWaiting: 3, readLastHour: 12 }; return { counts, line: signCountsLine(counts), namesHidden: true, pace: signRoundsLine([{ at: NOW.toISOString(), read: 2, failed: 0, cut: 1, listMs: 900, fetchMs: 3_200, resizeMs: 1_100, readMs: 13_400 }, { at: NOW.toISOString(), read: 1, failed: 0, cut: 0, listMs: 700, fetchMs: 1_500, resizeMs: 600, readMs: 6_900 }]) }; };
 // The Mac's page reader, with made-up counts.
 const readerStatus: ReaderStatus = { read: 30, withPlans: 23, withRents: 19, withOpenings: 7, stoppedAtCheck: 1, readToday: 30, lastAt: new Date(NOW.getTime() - 3_600_000).toISOString(), mayOpen: 37, dueNow: 4, waiting: 2, refused: 34 };
 const rows = names.slice(0, 3).map((name, index) => ({
@@ -97,6 +97,8 @@ for (const width of [1440, 1024, 390]) {
   // The sign check: where it stands in one sentence, and a button that checks ten more.
   const signLine = () => page.locator('[data-photo-signs-line="true"]').innerText();
   expectThat(/12 of 40 photos have been checked for signs\. 2 show a name, a street number, a phone number or a web address and are kept from renters\. 28 are still waiting/.test(await signLine()), "the sign check should say where it stands");
+  const pace = await page.locator('[data-photo-signs-pace="true"]').innerText();
+  expectThat(/^The last 2 rounds checked 3 photos: about [\d.]+ seconds a photo/.test(pace) && /it goes again/.test(pace), "the sign check should say how the last rounds went");
   await page.click('[data-photo-signs-read="true"]');
   await page.waitForSelector('[data-photo-signs-said="true"]');
   expectThat(/Checked 10 more\. More are waiting\./.test(await page.locator('[data-photo-signs-said="true"]').innerText()), "the button should say what it did");

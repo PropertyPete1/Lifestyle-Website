@@ -1,7 +1,7 @@
 import { createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
-import { BOT_AUTH_AGENT, BOT_AUTH_DIRECTORY_PATH, BOT_AUTH_DIRECTORY_TYPE, authorityOf, botDirectoryHandler, botKey, directoryBody, jwkThumbprint, signedDirectoryHeaders, signedRequestHeaders } from "./apartmentsBotAuth";
+import { BOT_AUTH_AGENT, BOT_AUTH_DIRECTORY_PATH, BOT_AUTH_DIRECTORY_TYPE, authorityOf, botDirectoryHandler, botKey, directoryAuthority, directoryBody, jwkThumbprint, signedDirectoryHeaders, signedRequestHeaders } from "./apartmentsBotAuth";
 import { politeGet, type SiteDeps } from "./apartmentsSiteImport";
 import { SITE_USER_AGENT } from "./apartmentsSiteParse";
 
@@ -78,7 +78,7 @@ describe("a signed request", () => {
 });
 
 describe("the key directory", () => {
-  function ask(host: string | undefined, secret = SECRET) {
+  function ask(host: string | undefined, secret = SECRET, forwarded?: string) {
     const out: { status?: number; headers: Record<string, string>; body?: string } = { headers: {} };
     const res = {
       status(code: number) { out.status = code; return res; },
@@ -86,7 +86,7 @@ describe("the key directory", () => {
       type(t: string) { out.headers["Content-Type"] = t; return res; },
       send(body: string) { out.body = body; return res; },
     };
-    botDirectoryHandler({ ...fixed, secret })({ headers: { host } } as never, res as never);
+    botDirectoryHandler({ ...fixed, secret })({ headers: { host, ...(forwarded ? { "x-forwarded-host": forwarded } : {}) } } as never, res as never);
     return out;
   }
 
@@ -102,10 +102,27 @@ describe("the key directory", () => {
     expect(got.headers["Set-Cookie"]).toBeUndefined();
   });
 
-  it("is not there when the server has no secret or the host is not a plain host", () => {
+  it("is not there when the server has no secret", () => {
     expect(ask("lifestyledesignrealty.com", "").status).toBe(404);
-    expect(ask("bad host").status).toBe(404);
     expect(signedDirectoryHeaders(undefined, fixed)).toBeNull();
+  });
+
+  it("signs for the public name even when the server is asked by its inside name (behind the host's proxy)", () => {
+    const key = botKey(SECRET)!;
+    const created = NOW / 1000;
+    const inner = `("@authority";req);created=${created};keyid="${key.keyid}";alg="ed25519";expires=${created + 300};nonce="bm9uY2U=";tag="http-message-signatures-directory"`;
+    for (const got of [ask("abc-123.a.run.app", SECRET, "lifestyledesignrealty.com"), ask("abc-123.a.run.app"), ask("bad host"), ask("10.0.0.7:3000", SECRET, "evil.example")]) {
+      expect(got.status).toBe(200);
+      expect(verifies(got.body!, `"@authority";req: lifestyledesignrealty.com\n"@signature-params": ${inner}`, got.headers.Signature)).toBe(true);
+    }
+    const www = ask("abc-123.a.run.app", SECRET, "WWW.lifestyledesignrealty.com, 10.0.0.1");
+    expect(verifies(www.body!, `"@authority";req: www.lifestyledesignrealty.com\n"@signature-params": ${inner}`, www.headers.Signature)).toBe(true);
+    expect(directoryAuthority({ host: "lifestyledesignrealty.com:443" })).toBe("lifestyledesignrealty.com");
+    expect(directoryAuthority({})).toBe("lifestyledesignrealty.com");
+  });
+
+  it("is never kept by a cache, so its short-lived signature is always fresh", () => {
+    expect(ask("lifestyledesignrealty.com").headers["Cache-Control"]).toBe("no-store");
   });
 
   it("is at the well-known address and on the agent's own site", () => {

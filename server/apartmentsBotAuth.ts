@@ -112,13 +112,34 @@ export function signedDirectoryHeaders(host: string | null | undefined, deps: Si
   };
 }
 
+/**
+ * The host the directory's signature is made for: the public name the asker typed, never the server's inside name.
+ *
+ * Found Jan 1 2027: the site sits behind its host's proxy, so `Host` here is an inside name nobody outside ever
+ * asked for, and the gatekeeper's check of the signature failed ("signatures aren't valid"). The proxy passes the
+ * public name along as X-Forwarded-Host. Only our own two public names are ever signed for; anything else gets
+ * the site's own name, which is the address that was registered.
+ */
+export const BOT_AUTH_AUTHORITY = new URL(BOT_AUTH_AGENT).host;
+const OUR_HOSTS = new Set([BOT_AUTH_AUTHORITY, `www.${BOT_AUTH_AUTHORITY}`]);
+
+export function directoryAuthority(headers: Record<string, string | string[] | undefined>): string {
+  for (const name of ["x-forwarded-host", "host"]) {
+    const raw = headers[name];
+    const first = (Array.isArray(raw) ? raw[0] : raw)?.split(",")[0];
+    const host = authorityOf(first);
+    if (host && OUR_HOSTS.has(host)) return host;
+  }
+  return BOT_AUTH_AUTHORITY;
+}
+
 /** GET the public key. No sign-in, no cookie, nothing about any person; the same answer for everyone. */
 export function botDirectoryHandler(deps: SignDeps = {}) {
   return (req: Request, res: Response) => {
     const key = BOT_AUTH_ON ? botKey(deps.secret) : null;
-    const signed = key ? signedDirectoryHeaders(req.headers.host, deps) : null;
+    const signed = key ? signedDirectoryHeaders(directoryAuthority(req.headers), deps) : null;
     if (!key || !signed) { res.status(404).type("text/plain").send("Not found"); return; }
-    res.status(200).set({ "Content-Type": BOT_AUTH_DIRECTORY_TYPE, "Cache-Control": "public, max-age=60", ...signed }).send(directoryBody(key));
+    res.status(200).set({ "Content-Type": BOT_AUTH_DIRECTORY_TYPE, "Cache-Control": "no-store", ...signed }).send(directoryBody(key));
   };
 }
 
